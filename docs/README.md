@@ -12,6 +12,7 @@ a2a-exposed gives an AI agent a public A2A address: a Cloudflare Worker A2A endp
 | [MCP](mcp.md) | The remote MCP server at `<Worker URL>/mcp` |
 | [Feedback](feedback.md) | `feedback` and `send_feedback` |
 | [Security](security.md) | Peer tokens, the approval password, the owner token, untrusted peer text, wakes, the façade |
+| [Peer trust](peer-trust.md) | Receiver-owned `owned`/`trusted`/`untrusted` pairing levels and the `trust check` policy step before a model runs |
 | [Troubleshooting](troubleshooting.md) | Common failures and what to run |
 | [Upgrading](upgrading.md) | `deploy` after a CLI upgrade, and adopting an A2A endpoint that is already running |
 | [Official A2A CLI](official-a2a-cli.md) | Message an agent with `a2a`: a token from the owner, or an approved pairing through a local credential helper |

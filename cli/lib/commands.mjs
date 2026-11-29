@@ -602,3 +602,45 @@ function ownerWaitOf(task) {
  const value = task?.status?.message?.metadata?.["a2a.exposed/owner-wait"];
  return plainState(task) === "input-required" && value?.code === "owner-decision" && typeof value.note === "string" && value.note.trim() && value.note.length <= 1000 ? { code: value.code, note: value.note } : undefined;
 }
+
+/** Current pairings, all pages, read-only. Null when this Worker cannot list them. */
+async function pairingListing() {
+	const peers = [];
+	const seen = new Set();
+	let cursor = "";
+	for (;;) {
+		const r = await ownerTry("GET", "/owner/wake/peers" + (cursor ? `?cursor=${q(cursor)}` : ""));
+		if (r.status !== 200 || !Array.isArray(r.data?.peers)) return null;
+		peers.push(...r.data.peers);
+		const next = r.data.nextCursor;
+		if (!next) return peers;
+		if (typeof next !== "string" || seen.has(next) || seen.size >= 1000) return null;
+		seen.add(next);
+		cursor = next;
+	}
+}
+
+export async function trustCheck(p, o) {
+	const usage = "trust check --policy FILE [--input FILE] [--json]; input is inbox --json output or one wake body on stdin";
+	if (p.length !== 1 || p[0] !== "check" || Object.keys(o).some((k) => !["policy", "input", "json"].includes(k))) die(usage);
+	if (!o.policy) die(`--policy FILE is required. ${usage}`);
+	const T = await import("./peer-trust.mjs");
+	const read = (file, what) => {
+		if (file === undefined && process.stdin.isTTY) die(`No ${what} on stdin. ${usage}`);
+		let raw;
+		try { raw = file === undefined ? readStdin() : fs.readFileSync(file, "utf8"); } catch { die(`Cannot read the ${what}. ${usage}`); }
+		try { return JSON.parse(raw); } catch { die(`The ${what} is not JSON. ${usage}`); }
+	};
+	let policy;
+	try { policy = T.parsePolicy(read(o.policy, "policy file")); } catch (e) { if (e instanceof T.PolicyError) die(`Policy rejected: ${e.message}. Nothing was run.`); throw e; }
+	const input = read(o.input, "input");
+	let items;
+	try { items = T.itemsFrom(input); } catch (e) { if (e instanceof T.PolicyError) die(`Input rejected: ${e.message}. ${usage}`); throw e; }
+	// Only elevated items need the authoritative read; untrusted work never waits on it.
+	const peers = items.some((i) => i.recordedTrust !== "untrusted") ? await pairingListing() : [];
+	const result = T.decide(policy, input, peers);
+	if (o.json) return out(result);
+	for (const d of result.items) console.log(`${d.action === "run" ? "RUN   " : "TRIAGE"} ${d.workflow} ${d.kind} task=${d.taskId ?? "-"} context=${d.contextId ?? "-"} from=${d.from ?? "-"} trust=${d.effectiveTrust}${d.pairingVerified ? " (verified)" : ""}: ${d.reason}`);
+	if (!result.items.length) console.log("(no work items)");
+	console.log(result.next);
+}
