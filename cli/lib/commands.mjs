@@ -605,8 +605,12 @@ function ownerWaitOf(task) {
 
 /** Current pairings, all pages, read-only. Null when this Worker cannot list them. */
 async function pairingListing() {
-	const result = await ownerTry("GET", "/owner/peers");
-	return result.status === 200 && Array.isArray(result.data) ? result.data : null;
+	try {
+		const result = await ownerTry("GET", "/owner/peers");
+		return result.status === 200 && Array.isArray(result.data) ? result.data : null;
+	} catch {
+		return null;
+	}
 }
 
 export async function trustCheck(p, o) {

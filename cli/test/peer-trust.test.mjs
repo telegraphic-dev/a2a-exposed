@@ -136,9 +136,11 @@ test('policy validation refuses implicit or untrusted elevation', () => {
 test('trust check CLI reads only the pairing listing, and only when an item claims elevation', async t => {
  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'peer-trust-cli-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
  const requests = [];
+ let disconnect = false;
  const server = http.createServer(async (req, res) => {
   for await (const _ of req);
   requests.push(`${req.method} ${req.url}`);
+  if (disconnect) return req.socket.destroy();
   res.setHeader('content-type', 'application/json');
   const u = new URL(req.url, 'http://example.com');
   if (u.pathname !== '/owner/peers') { res.statusCode = 404; res.end('{}'); return; }
@@ -165,6 +167,12 @@ test('trust check CLI reads only the pairing listing, and only when an item clai
  const human = (await run(['--input', input])).stdout;
  assert.match(human, /^RUN {4}build-status inbound .* trust=trusted \(verified\)/m);
  assert.match(human, /^TRIAGE triage inbound .* trust=untrusted/m);
+
+ disconnect = true;
+ const unavailable = JSON.parse((await run(['--input', input, '--json'])).stdout);
+ assert.deepEqual(unavailable.items.map(i => [i.action, i.effectiveTrust]), [['triage', 'untrusted'], ['triage', 'untrusted']]);
+ assert.match(unavailable.items[0].reason, /current pairing listing unavailable/);
+ assert.equal(requests.at(-1), 'GET /owner/peers');
 
  fs.writeFileSync(policyFile, JSON.stringify({ version: 1, workflows: { x: { levels: ['untrusted'] } }, routes: [] }));
  const before = requests.length;
