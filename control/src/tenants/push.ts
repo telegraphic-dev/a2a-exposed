@@ -30,10 +30,12 @@ export interface OwnerCall {
 	/**
 	 * Tool arguments for `POST /owner/mcp/send`, `POST /owner/mcp/reply`, `POST /owner/mcp/mark_working`,
 	 * and `POST /owner/mcp/announce_address` (which refuses `reissue`). `PUT /owner/outbound-peers/:alias`, `PUT /owner/address-forward`,
-	 * and `POST /owner/peers/announce` also take a body. Any other call refuses a body.
+	 * and `POST /owner/peers/announce` also take a body. With pairing trust enabled,
+	 * a human can select `peerTrust` on pairing approval or downgrade it on
+	 * `PUT /owner/peers/:label/trust` with the current `peerIncarnation`.
 	 */
 	body?: unknown;
-	/** Approve or deny after a recent sign-in. */
+	/** Approve, deny, or downgrade pairing trust after a recent sign-in. */
 	actor?: "human";
 }
 

@@ -35,8 +35,7 @@ before passing it to this command. The command classifies the supplied data and 
 For each item it:
 
 1. Reads `peerTrust`. Missing or unknown is `untrusted`.
-2. For an `owned` or `trusted` item, reads the current pairing listing (`GET /owner/wake/peers`, read-only,
-   every page). The item keeps its level only when a current pairing has the same `peerIncarnation`, the
+2. For an `owned` or `trusted` item, reads the current pairing listing (`GET /owner/peers`, read-only). The item keeps its level only when a current pairing has the same `peerIncarnation`, the
    same peer label and the same direction. The effective level is the lower of the recorded and current
    levels. Queued or replayed work therefore never keeps a level the pairing no longer has, and a later
    raise does not upgrade work that was already queued. If the listing cannot be read, the item is
@@ -92,5 +91,5 @@ Prompt wording alone does not enforce any of this. Enforcement exists only where
 | --- | --- |
 | `trust check` (CLI) | Policy, per-item classification, current-pairing re-check, groups |
 | `peerTrust` and `peerIncarnation` on owner inbox rows and wake bodies | Supplied by the receiving Worker or hosted service once that release is deployed. Until then every item is `untrusted`. |
-| Current trust in `GET /owner/wake/peers` | The same: entries without `peerTrust` count as `untrusted`. |
+| Current trust in `GET /owner/peers` | The same: entries without `peerTrust` count as `untrusted`. |
 | Setting a pairing's level | Owner-only, on the receiving Worker or hosted dashboard. Not part of this command. |

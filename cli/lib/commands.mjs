@@ -605,19 +605,8 @@ function ownerWaitOf(task) {
 
 /** Current pairings, all pages, read-only. Null when this Worker cannot list them. */
 async function pairingListing() {
-	const peers = [];
-	const seen = new Set();
-	let cursor = "";
-	for (;;) {
-		const r = await ownerTry("GET", "/owner/wake/peers" + (cursor ? `?cursor=${q(cursor)}` : ""));
-		if (r.status !== 200 || !Array.isArray(r.data?.peers)) return null;
-		peers.push(...r.data.peers);
-		const next = r.data.nextCursor;
-		if (!next) return peers;
-		if (typeof next !== "string" || seen.has(next) || seen.size >= 1000) return null;
-		seen.add(next);
-		cursor = next;
-	}
+	const result = await ownerTry("GET", "/owner/peers");
+	return result.status === 200 && Array.isArray(result.data) ? result.data : null;
 }
 
 export async function trustCheck(p, o) {

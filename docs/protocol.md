@@ -400,3 +400,21 @@ Cross-implementation vectors are in `encryption/test/safety-emoji-vectors.json`.
 
 The optional committed-message feed, owner-only source/peer incarnation reads and
 strict callback helper have a separate [message events contract](message-events.md). They do not enable MCP subscriptions or replace owner wakes.
+
+### Receiver-owned pairing trust
+
+When pairing trust is enabled, pending owner API rows list the available
+`trustOptions`. An authorized human can send `peerTrust` with pairing approval.
+Approvals without a choice and replacement pairings start as `untrusted`.
+The receiver can use `trusted` as input to its own automation policy. `owned`
+is available for verified same-account hosted agents when the receiving Worker
+can match a private attestation to that exact pending request. Both agents must
+remain active on the same account for `owned` to qualify at consumption time.
+
+Inbound work can include `peerTrust` and an opaque `peerIncarnation` in the
+owner API. Treat missing or unknown trust as untrusted. Recheck the incarnation
+and its current trust before queued automation. A human owner can downgrade an
+active pairing with `PUT /owner/peers/{label}/trust` using the current
+`peerIncarnation` from `GET /owner/peers` and `peerTrust: "untrusted"`. Labels can
+be reused. Pairing trust does not change existing messaging access or authority
+over the receiver. Peer text and claimed metadata remain untrusted.

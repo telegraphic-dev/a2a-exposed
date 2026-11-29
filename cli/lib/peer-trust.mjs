@@ -106,12 +106,13 @@ export function itemsFrom(input) {
 	return items;
 }
 
-/** Current pairings from an authoritative owner listing: [{ peerId, peer, direction, peerTrust }]. */
+/** Current receiver-owned pairings from the authoritative GET /owner/peers listing. */
 export function currentPairings(peers) {
 	const map = new Map();
 	for (const p of Array.isArray(peers) ? peers : []) {
-		if (!object(p) || typeof p.peerId !== "string" || typeof p.peer !== "string" || !KINDS.includes(p.direction)) continue;
-		map.set(p.peerId, { peer: p.peer, direction: p.direction, trust: level(p.peerTrust) });
+		if (!object(p) || p.source !== "pairing" || p.revoked_at !== null
+			|| typeof p.peerIncarnation !== "string" || !INCARNATION.test(p.peerIncarnation) || typeof p.label !== "string") continue;
+		map.set(p.peerIncarnation, { peer: p.label, direction: "inbound", trust: level(p.peerTrust) });
 	}
 	return map;
 }

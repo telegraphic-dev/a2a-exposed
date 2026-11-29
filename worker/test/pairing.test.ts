@@ -1372,3 +1372,81 @@ test("pair-back suggestions retain the claimed card without using it as a verifi
 	await s.owner("DELETE", `/owner/peers/${token.data.peer_label}`);
 	assert.equal((await s.owner("GET", "/owner/peers")).data[0].continuation, null);
 });
+
+test("pairing trust is chosen by the owner, bound to the authenticated message, and reset on replacement", async (t) => {
+ const s = setup({ PAIRING_TRUST_ENABLED: "1", WAKE_PRESET: "openbot", WAKE_HMAC_SECRET: "synthetic-wake-signing-secret" }); t.after(s.restore);
+ const d = (await s.start({client_name: "Barry", peerTrust: "owned"}, "203.0.113.51")).data;
+ const approve = `/owner/pairing/${d.user_code}/approve`;
+ assert.deepEqual((await s.owner("GET", "/owner/pairing")).data.pending[0].trustOptions, ["untrusted", "trusted"]);
+ assert.equal((await s.owner("POST", approve, {peerTrust: "owned"})).status, 422);
+ assert.equal((await s.call("POST", approve, {json: {peerTrust: "trusted"}})).status, 401);
+ assert.equal((await s.owner("POST", approve, {peerTrust: "trusted"})).data.peerTrust, "trusted");
+ const first = (await s.poll(d.device_code)).data;
+ const peer = (await s.owner("GET", "/owner/peers")).data[0];
+ assert.equal(peer.peerTrust, "trusted");
+ assert.match(peer.peerIncarnation, /^[a-f0-9]{32}$/);
+
+ const send = (accessToken: string, messageId: string) => s.call("POST", "/", {
+  headers: {authorization: `Bearer ${accessToken}`},
+  json: {jsonrpc: "2.0", id: 1, method: "message/send", params: {message: {
+   role: "user", messageId, contextId: "trust-context", parts: [{kind: "text", text: "hello"}],
+   metadata: {peerTrust: "owned", peerIncarnation: "forged"},
+  }}},
+ });
+ const checkView = async (expected: string, incarnation: string) => {
+  const inbox = (await s.owner("GET", "/owner/inbox?all=1")).data;
+  const history = (await s.owner("GET", "/owner/history/trust-context")).data;
+  for (const row of [inbox[0], history[0]]) {
+   assert.equal(row.peerTrust, expected);
+   assert.equal(row.peerIncarnation, incarnation);
+  }
+ };
+ const sent = await send(first.access_token, "trust-message-1");
+ assert.ok(sent.data.result, sent.text);
+ assert.equal(sent.data.result.peerTrust, undefined);
+ const workWake = s.wakes.find((wake) => wake.body.data?.kind === "inbound")?.body.data;
+ assert.equal(workWake?.peerTrust, "trusted");
+ assert.equal(workWake?.peerIncarnation, peer.peerIncarnation);
+ await checkView("trusted", peer.peerIncarnation);
+ const edit = `/owner/peers/${peer.label}/trust`;
+ assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, peerTrust: "untrusted"})).status, 200);
+ assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, peerTrust: "trusted"})).status, 400);
+ await checkView("untrusted", peer.peerIncarnation);
+
+ const replacement = await s.call("POST", "/oauth/device_authorization", {form: {client_name: "Barry"},
+  ip: "203.0.113.52", headers: {authorization: `Bearer ${first.access_token}`}});
+ assert.equal(replacement.data.replaces_label, peer.label);
+ assert.deepEqual((await s.owner("GET", "/owner/pairing")).data.pending[0].trustOptions, ["untrusted"]);
+ const replace = `/owner/pairing/${replacement.data.user_code}/approve`;
+ assert.equal((await s.owner("POST", replace, {peerTrust: "trusted"})).status, 422);
+ assert.equal((await s.owner("POST", replace)).data.peerTrust, "untrusted");
+ const second = (await s.poll(replacement.data.device_code)).data;
+ assert.equal(second.replaced, true);
+ const current = (await s.owner("GET", "/owner/peers")).data[0];
+ assert.notEqual(current.peerIncarnation, peer.peerIncarnation);
+ assert.equal(current.peerTrust, "untrusted");
+ assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, peerTrust: "untrusted"})).status, 409);
+ assert.equal((await send(first.access_token, "trust-message-old")).status, 401);
+ assert.ok((await send(second.access_token, "trust-message-new")).data.result);
+ const history = (await s.owner("GET", "/owner/history/trust-context")).data;
+ assert.deepEqual(history.map((row: any) => [row.peerTrust, row.peerIncarnation]), [
+  ["untrusted", peer.peerIncarnation], ["untrusted", current.peerIncarnation],
+ ]);
+});
+
+test("pairing trust is omitted by default and legacy and unknown values are untrusted when enabled", async (t) => {
+ const s = setup(); t.after(s.restore);
+ const d = (await s.start()).data;
+ const approve = `/owner/pairing/${d.user_code}/approve`;
+ assert.equal((await s.owner("GET", "/owner/pairing")).data.pending[0].trustOptions, undefined);
+ assert.equal((await s.owner("POST", approve, {peerTrust: "trusted"})).status, 400);
+ assert.equal((await s.owner("POST", approve)).data.peerTrust, undefined);
+ await s.poll(d.device_code);
+ assert.equal((await s.owner("GET", "/owner/peers")).data[0].peerTrust, undefined);
+ s.env.PAIRING_TRUST_ENABLED = "1";
+ const [legacy] = (await s.owner("GET", "/owner/peers")).data;
+ assert.equal(legacy.peerTrust, "untrusted");
+ assert.equal(legacy.peerIncarnation, undefined);
+ await s.DB.prepare("UPDATE peers SET peer_incarnation=?, peer_trust='unknown' WHERE label=?").bind("1".repeat(32), legacy.label).run();
+ assert.equal((await s.owner("GET", "/owner/peers")).data[0].peerTrust, "untrusted");
+});

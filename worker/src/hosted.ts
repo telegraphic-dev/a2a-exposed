@@ -1,4 +1,5 @@
 import { messageEventTarget } from "./message-events.ts";
+import { recordPairingOwnership, type PairingOwnershipAttestation } from "./pairing-ownership.ts";
 // Optional entrypoint. Used only when the deploy sets TENANCY=host (see cloudflare.config.ts).
 // With that set and a TENANT_DO binding, `<name>.<TENANT_DOMAIN>` is looked up in the KV directory and forwarded
 // to that name's SQLite Durable Object. The object runs the same inbox as a single deploy (`dispatch` in index.ts)
@@ -488,6 +489,13 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 			});
 		}
 		return this.#owner(input);
+	}
+
+	/** Private DO RPC. Public inbox routes cannot create ownership attestations. */
+	async attestPairingOwner(input: PairingOwnershipAttestation): Promise<boolean> {
+		if (this.#row?.status !== "active") return false;
+		const tenant = await this.#tenant();
+		return tenant ? recordPairingOwnership(tenant, input) : false;
 	}
 
 	async #owner(input: OwnerRpcRequest): Promise<OwnerRpcResult> {

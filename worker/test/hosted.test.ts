@@ -513,6 +513,7 @@ test("TenantStore.owner runs an allowlisted owner call and does not return a pee
 	const mf = await start({
 		bindings: {
 			TENANCY: "host",
+   PAIRING_TRUST_ENABLED: "1",
 			TENANT_DOMAIN: "example.com",
 			TENANT_SECRETS_KEY: "platform-secret",
 			OWNER_TOKEN: "platform-owner",
@@ -731,9 +732,13 @@ test("TenantStore.owner runs an allowlisted owner call and does not return a pee
 		headers: { authorization: "Bearer a2aow_" + "b".repeat(43), "content-type": "application/json", "x-a2a-dashboard-actor": "human" },
 	});
 	assert.equal(httpPeer.status, 401);
-	const approved = await stub.owner({ accountId: "acct_carol", method: "POST", path: `/owner/pairing/${code}/approve`, actor: "human" });
+	assert.deepEqual((pending.find(row => row.userCode === code) as { trustOptions?: string[] }).trustOptions, ["untrusted", "trusted"]);
+ const invalidTrust = await stub.owner({ accountId: "acct_carol", method: "POST", path: `/owner/pairing/${code}/approve`, actor: "human", body: {peerTrust: "owned"} });
+ assert.equal(invalidTrust.status, 422);
+ const approved = await stub.owner({ accountId: "acct_carol", method: "POST", path: `/owner/pairing/${code}/approve`, actor: "human", body: {peerTrust: "trusted"} });
 	assert.equal(approved.status, 200);
 	assert.equal((approved.body as { decision?: string }).decision, "approved");
+ assert.equal((approved.body as { peerTrust?: string }).peerTrust, "trusted");
 	assert.equal(await saw('"event":"pairing_approved"'), true);
 	assert.equal(lines.some((line) => line.includes('"event":"pairing_approved"') && line.includes('"by":"human"')), true);
 
@@ -806,6 +811,79 @@ test("TenantStore.owner runs an allowlisted owner call and does not return a pee
 	assert.equal(badAccount.status, 400);
 	assert.equal(await saw('"reason":"account"'), true);
 	assert.equal(lines.some((l) => l.includes("../acct")), false);
+});
+
+test("owned trust requires private proof of the exact hosted device grant and current common ownership", async (t) => {
+	let sameOwner = true;
+	const mf = await start({
+		bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_SECRETS_KEY: "synthetic-platform-key", PAIRING_TRUST_ENABLED: "1" },
+		kvNamespaces: { TENANT_DIRECTORY: "tenants-pairing-ownership" },
+		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
+		serviceBindings: { CONTROL_SERVICE: async (req: Request) => {
+			assert.equal(req.url, "https://control.internal/api/pairing/trust/same-owner");
+			const { sourceTenant, destinationTenant } = await req.json() as Record<string, string>;
+			return new Response(null, { status: sameOwner && sourceTenant === "id-alice" && destinationTenant === "id-bobby" ? 204 : 404 });
+		} },
+	});
+	t.after(() => mf.dispose());
+	const ns = await mf.getDurableObjectNamespace("TENANT_DO");
+	const kv = await mf.getKVNamespace("TENANT_DIRECTORY");
+	type FixtureOwner = {
+		pushConfig(input: Record<string, unknown>): Promise<{ applied: boolean }>;
+		owner(input: Record<string, unknown>): Promise<{ status: number; body: any }>;
+	};
+	const deploy = async (name: string) => {
+		const id = `id-${name}`;
+		const stub = ns.get(ns.idFromName(id)) as unknown as FixtureOwner;
+		assert.equal((await stub.pushConfig({ version: 1, tenantId: id, name, status: "active", ownerTokenHash: await sha256(`owner-${name}`) })).applied, true);
+		await kv.put(`tenant:${name}`, JSON.stringify({ id, status: "active", version: 1, region: "" }));
+		return (method: string, path: string, body?: unknown, actor?: "human") => stub.owner({ accountId: "fixture-account", method, path, ...(body === undefined ? {} : { body }), ...(actor ? { actor } : {}) });
+	};
+	const alice = await deploy("alice"), bob = await deploy("bobby"), outsider = await deploy("outside");
+	const origin = "https://bobby.example.com";
+	const form = (path: string, values: Record<string, string>, ip: string) => mf.dispatchFetch(origin + path, {
+		method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip }, body: new URLSearchParams(values),
+	});
+	const startPair = async (ip: string) => (await form("/oauth/device_authorization", {
+		client_name: "Alice", agent_card_url: "https://alice.example.com/.well-known/agent-card.json",
+	}, ip)).json() as Promise<{ user_code: string; device_code: string }>;
+	const attestation = "/owner/pairing/ownership-attestation";
+	const exact = await startPair("203.0.113.151"), lookalike = await startPair("203.0.113.152");
+	assert.ok(exact.device_code && lookalike.device_code);
+	const ownedAvailable = async (code: string) => ((await bob("GET", "/owner/pairing")).body.pending as Array<{ userCode: string; trustOptions: string[] }>).find((row) => row.userCode === code)?.trustOptions.includes("owned");
+	const deviceHash = await sha256(exact.device_code);
+	assert.equal(await ownedAvailable(exact.user_code), false);
+	const publicPost = await mf.dispatchFetch("https://alice.example.com" + attestation, { method: "POST", headers: { authorization: "Bearer owner-alice", "content-type": "application/json" }, body: JSON.stringify({ origin, deviceHash }) });
+	assert.ok(publicPost.status >= 400);
+	assert.equal((await outsider("POST", attestation, { origin, deviceHash })).body.attested, false);
+	assert.equal((await alice("POST", attestation, { origin, deviceHash: "0".repeat(64) })).body.attested, false);
+	assert.equal((await alice("POST", attestation, { origin, deviceHash })).body.attested, true);
+	assert.equal(await ownedAvailable(exact.user_code), true);
+	assert.equal(await ownedAvailable(lookalike.user_code), false);
+	const approve = `/owner/pairing/${exact.user_code}/approve`;
+	assert.equal((await bob("POST", approve, { peerTrust: "owned" })).status, 403);
+	sameOwner = false;
+	assert.equal(await ownedAvailable(exact.user_code), false);
+	assert.equal((await bob("POST", approve, { peerTrust: "owned" }, "human")).status, 422);
+	sameOwner = true;
+	assert.equal((await bob("POST", approve, { peerTrust: "owned" }, "human")).body.peerTrust, "owned");
+	const redeemed = await form("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: exact.device_code }, "203.0.113.151");
+	assert.equal(redeemed.status, 200);
+	const token = (await redeemed.json() as { access_token: string }).access_token;
+	const first = (await bob("GET", "/owner/peers")).body[0];
+	assert.equal(first.peerTrust, "owned");
+	assert.match(first.peerIncarnation, /^[a-f0-9]{32}$/);
+	assert.doesNotMatch(JSON.stringify(first), /id-alice|peer_trust_source|deviceHash/);
+	const send = (messageId: string) => mf.dispatchFetch(origin, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "message/send", params: { message: { role: "user", messageId, contextId: "owned-context", parts: [{ kind: "text", text: messageId }] } } }) });
+	assert.equal((await send("owned-first")).status, 200);
+	sameOwner = false;
+	assert.equal((await send("owned-paused")).status, 200);
+	assert.equal((await bob("GET", "/owner/peers")).body[0].peerTrust, "untrusted");
+	sameOwner = true;
+	const history = (await bob("GET", "/owner/history/owned-context")).body;
+	assert.deepEqual(history.map((row: { peerTrust: string }) => row.peerTrust), ["owned", "untrusted"]);
+	assert.equal((await bob("PUT", `/owner/peers/${first.label}/trust`, { peerTrust: "untrusted", peerIncarnation: first.peerIncarnation }, "human")).status, 200);
+	assert.deepEqual((await bob("GET", "/owner/history/owned-context")).body.map((row: { peerTrust: string }) => row.peerTrust), ["untrusted", "untrusted"]);
 });
 
 test("TenantStore.deleteStorage wipes the object and a second call succeeds", async (t) => {

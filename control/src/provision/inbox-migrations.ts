@@ -1,3 +1,4 @@
+import m0026 from "../../../worker/migrations/0026_pairing_trust.sql?raw";
 import m0025 from "../../../worker/migrations/0025_mcp_observations.sql?raw";
 import m0024 from "../../../worker/migrations/0024_mcp_tasks.sql?raw";
 import m0023 from "../../../worker/migrations/0023_peer_wake_batch.sql?raw";
@@ -56,4 +57,5 @@ export const INBOX_MIGRATIONS: InboxMigration[] = [
  { name: "0023_peer_wake_batch.sql", sql: m0023 },
 	{ name: "0024_mcp_tasks.sql", sql: m0024 },
 	{ name: "0025_mcp_observations.sql", sql: m0025 },
+	{ name: "0026_pairing_trust.sql", sql: m0026 },
 ];

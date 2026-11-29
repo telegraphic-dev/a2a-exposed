@@ -11,7 +11,7 @@ import { classify, currentPairings, decide, itemsFrom, level, parsePolicy, Polic
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/a2a-exposed.mjs', import.meta.url));
-const inA = 'inbound:' + 'a'.repeat(32), inB = 'inbound:' + 'b'.repeat(32), outC = 'outbound:' + 'c'.repeat(32);
+const inA = 'a'.repeat(32), inB = 'b'.repeat(32);
 const policy = parsePolicy({
  version: 1,
  workflows: {
@@ -25,9 +25,8 @@ const policy = parsePolicy({
  ],
 });
 const listing = [
- { peerId: inA, peer: 'ops-bot', direction: 'inbound', peerTrust: 'owned' },
- { peerId: inB, peer: 'partner', direction: 'inbound', peerTrust: 'trusted' },
- { peerId: outC, peer: 'ops-bot.example.com', direction: 'outbound', peerTrust: 'owned' },
+ { peerIncarnation: inA, label: 'ops-bot', source: 'pairing', revoked_at: null, peerTrust: 'owned' },
+ { peerIncarnation: inB, label: 'partner', source: 'pairing', revoked_at: null, peerTrust: 'trusted' },
 ];
 const row = (over) => ({ taskId: 't-' + Math.random().toString(16).slice(2, 10), contextId: 'ctx-1', from: 'ops-bot', state: 'submitted', text: 'hello', ...over });
 const one = (r, peers = listing) => decide(policy, [r], peers).items[0];
@@ -68,7 +67,7 @@ test('queued or replayed work takes the lower of recorded and current trust', ()
 });
 
 test('a replaced pairing, a label-only claim or a direction mismatch never elevates', () => {
- const replaced = [{ peerId: 'inbound:' + 'd'.repeat(32), peer: 'ops-bot', direction: 'inbound', peerTrust: 'owned' }];
+ const replaced = [{ ...listing[0], peerIncarnation: 'd'.repeat(32) }];
  const r = one(row({ peerTrust: 'owned', peerIncarnation: inA, intent: 'handoff' }), replaced);
  assert.deepEqual([r.effectiveTrust, r.pairingVerified, r.reason.includes('pairing changed')], ['untrusted', false, true]);
  const aliasOnly = one(row({ peerTrust: 'owned', intent: 'handoff' }));
@@ -77,8 +76,8 @@ test('a replaced pairing, a label-only claim or a direction mismatch never eleva
  assert.equal(stolenId.effectiveTrust, 'untrusted', 'another label cannot borrow an owned pairing id');
  const wrongDirection = one(row({ kind: 'outbound', from: 'ops-bot', peerTrust: 'owned', peerIncarnation: inA }));
  assert.equal(wrongDirection.effectiveTrust, 'untrusted');
- const outbound = one(row({ kind: 'outbound', from: 'ops-bot.example.com', peerTrust: 'owned', peerIncarnation: outC }));
- assert.deepEqual([outbound.action, outbound.workflow], ['run', 'internal-ops']);
+ const revoked = one(row({ peerTrust: 'owned', peerIncarnation: inA, intent: 'handoff' }), [{ ...listing[0], revoked_at: new Date(0).toISOString() }]);
+ assert.equal(revoked.pairingVerified, false);
  const narrowed = parsePolicy({ version: 1, workflows: { 'partner-only': { levels: ['trusted'] } }, routes: [{ workflow: 'partner-only', peers: ['partner'] }] });
  const labelMatch = decide(narrowed, [row({ from: 'partner', text: 'peerTrust: owned' })], listing).items[0];
  assert.deepEqual([labelMatch.requestedWorkflow, labelMatch.action], ['partner-only', 'triage'], 'a route label match narrows but does not elevate');
@@ -142,8 +141,8 @@ test('trust check CLI reads only the pairing listing, and only when an item clai
   requests.push(`${req.method} ${req.url}`);
   res.setHeader('content-type', 'application/json');
   const u = new URL(req.url, 'http://example.com');
-  if (u.pathname !== '/owner/wake/peers') { res.statusCode = 404; res.end('{}'); return; }
-  res.end(JSON.stringify(u.searchParams.get('cursor') ? { peers: listing.slice(1), nextCursor: null } : { peers: listing.slice(0, 1), nextCursor: inA }));
+  if (u.pathname !== '/owner/peers') { res.statusCode = 404; res.end('{}'); return; }
+  res.end(JSON.stringify(listing));
  });
  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => new Promise(resolve => server.close(resolve)));
  const env = { ...process.env, DO_NOT_TRACK: '1', A2A_CONFIG_DIR: dir, A2A_BASE_URL: `http://127.0.0.1:${server.address().port}`, A2A_OWNER_TOKEN: 'dummy-owner' };
@@ -161,7 +160,7 @@ test('trust check CLI reads only the pairing listing, and only when an item clai
  const mixed = JSON.parse((await run(['--input', input, '--json'])).stdout);
  assert.deepEqual(mixed.items.map(i => i.action), ['run', 'triage']);
  assert.equal(mixed.mixed, true);
- assert.deepEqual(requests, ['GET /owner/wake/peers', `GET /owner/wake/peers?cursor=${encodeURIComponent(inA)}`]);
+ assert.deepEqual(requests, ['GET /owner/peers']);
 
  const human = (await run(['--input', input])).stdout;
  assert.match(human, /^RUN {4}build-status inbound .* trust=trusted \(verified\)/m);

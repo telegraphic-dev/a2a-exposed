@@ -88,6 +88,7 @@ export interface ControlFetcher {
 export interface WorkerBindings extends ConfigFields {
 	/** Deployment-only guard; tenant overlays cannot grant staging enforcement. */
 	WAKE_ROUTING_ENV?: string;
+	PAIRING_TRUST_ENABLED?: string;
 	DB: SqlDb;
 	HTTP_RELAY_ENABLED?: string;
 	HTTP_RELAY?: DoNamespace;
@@ -165,7 +166,10 @@ export interface KvNamespace {
 /** Enough of a Durable Object namespace to address a tenant. `jurisdiction` is optional on older typings. */
 export interface DoNamespace {
 	idFromName(name: string): unknown;
-	get(id: unknown): { fetch(req: Request, init?: RequestInit): Promise<Response> };
+	get(id: unknown): {
+		fetch(req: Request, init?: RequestInit): Promise<Response>;
+		attestPairingOwner?(input: import("./pairing-ownership.ts").PairingOwnershipAttestation): Promise<boolean>;
+	};
 	jurisdiction?(loc: string): DoNamespace;
 }
 
@@ -390,6 +394,7 @@ function pickConfig(src: ConfigFields | Record<string, string | undefined> | und
  * `mode: "single"` is every self-host deploy and any process that has not been handed a hosted overlay.
  */
 export class TenantContext implements ConfigFields {
+	readonly pairingTrustEnabled: boolean;
 	readonly stagingWakeRouting: boolean;
 	readonly id: string;
 	readonly configVersion: number;
@@ -470,12 +475,13 @@ export class TenantContext implements ConfigFields {
 	#peerKey: Promise<CryptoKey | null> | null = null;
 
 	constructor(init: {
-		stagingWakeRouting?: boolean; configVersion?: number; id: string; mode: TenancyMode; status: string; db: SqlDb; publicUrl: string;
+		pairingTrustEnabled?: boolean; stagingWakeRouting?: boolean; configVersion?: number; id: string; mode: TenancyMode; status: string; db: SqlDb; publicUrl: string;
 		gates: FeatureGates; limits: Record<string, unknown>; approval: Record<string, unknown>;
 		config: ConfigFields; ownerToken?: string; ownerTokenHash?: string; secretsKey?: string;
 		approvalClientSecret?: string; controlService?: ControlFetcher; messageEventIngressOrigin?: string;
 		tenantDirectory?: KvNamespace; tenantNamespace?: DoNamespace; relayNamespace?: DoNamespace; relayRegion?: DataRegion; httpRelayNamespace?: DoNamespace; httpRelayRegion?: DataRegion;
 	}) {
+		this.pairingTrustEnabled = init.pairingTrustEnabled === true;
 		this.stagingWakeRouting = init.stagingWakeRouting === true;
 		this.id = init.id;
 		this.configVersion = init.configVersion ?? 0;
@@ -583,6 +589,7 @@ export function resolveTenant(env: WorkerBindings, req?: Request): TenantContext
 	const { gates } = parseGates(env);
 	const publicUrl = req ? A.publicOrigin(env.PUBLIC_URL, req.url) : (env.PUBLIC_URL || "");
 	return new TenantContext({
+		pairingTrustEnabled: env.PAIRING_TRUST_ENABLED === "1",
 		stagingWakeRouting: env.WAKE_ROUTING_ENV === "staging", id: "", mode: "single", status: "active", db: env.DB, publicUrl, gates,
 		limits: {}, approval: {}, config: pickConfig(env, CONFIG_KEYS),
 		ownerToken: env.OWNER_TOKEN, secretsKey: undefined,
@@ -613,6 +620,7 @@ export function hostedTenantContext(env: WorkerBindings, overlay: HostedOverlay)
 	// Hosted approval is the pushed tenant object only. Worker APPROVAL_OIDC_* does not approve a tenant.
 	const approval = approvalFromRecord(overlay.approval);
 	return new TenantContext({
+		pairingTrustEnabled: env.PAIRING_TRUST_ENABLED === "1",
 		stagingWakeRouting: env.WAKE_ROUTING_ENV === "staging", httpRelayRegion: overlay.httpRelayRegion, relayRegion: overlay.relayRegion, configVersion: overlay.configVersion, id: overlay.id, mode: "host", status: overlay.status || "active", db: overlay.db,
 		publicUrl: overlay.publicUrl, gates: { ...parsed.gates, approvalOidc: approval.gate },
 		limits: overlay.limits || {}, approval: approval.publicRecord,

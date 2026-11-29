@@ -19,6 +19,9 @@ test("deployment configuration composes hosted and relay bindings with explicit 
 	const wakeOnly = config({ A2A_WAKE_RELAY: "1" }); assert.equal(wakeOnly.env.HTTP_RELAY, undefined); assert.ok(wakeOnly.exports.WakeRelay);
 	for (const value of ["0", "true", "yes"]) assert.equal(config({ A2A_HTTP_RELAY: value }).env.HTTP_RELAY, undefined);
 	for (const mode of [{}, { TENANCY: "host" }]) {
+		assert.equal(config(mode).env.PAIRING_TRUST_ENABLED, undefined);
+		assert.equal(config({ ...mode, PAIRING_TRUST_ENABLED: "1" }).env.PAIRING_TRUST_ENABLED.value, "1");
+		for (const value of ["0", "true", " 1", "1 "]) assert.equal(config({ ...mode, PAIRING_TRUST_ENABLED: value }).env.PAIRING_TRUST_ENABLED, undefined);
 		assert.equal(config(mode).env.A2A_SEALED_ENABLED, undefined);
 		assert.equal(config({ ...mode, A2A_SEALED_ENABLED: "0" }).env.A2A_SEALED_ENABLED, undefined);
 		assert.equal(config({ ...mode, A2A_SEALED_ENABLED: "1" }).env.A2A_SEALED_ENABLED.value, "1");

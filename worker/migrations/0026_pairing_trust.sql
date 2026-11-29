@@ -1,0 +1,12 @@
+ALTER TABLE device_requests ADD COLUMN peer_trust TEXT;
+ALTER TABLE device_requests ADD COLUMN peer_trust_source TEXT;
+ALTER TABLE peers ADD COLUMN peer_incarnation TEXT;
+ALTER TABLE peers ADD COLUMN peer_trust TEXT;
+ALTER TABLE peers ADD COLUMN peer_trust_source TEXT;
+CREATE UNIQUE INDEX peers_incarnation ON peers(peer_incarnation);
+ALTER TABLE tasks ADD COLUMN peer_incarnation TEXT;
+ALTER TABLE tasks ADD COLUMN peer_trust TEXT;
+ALTER TABLE history ADD COLUMN peer_incarnation TEXT;
+ALTER TABLE history ADD COLUMN peer_trust TEXT;
+ALTER TABLE peer_wake_batch ADD COLUMN peer_incarnation TEXT;
+ALTER TABLE peer_wake_batch ADD COLUMN peer_trust TEXT;
