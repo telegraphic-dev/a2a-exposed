@@ -18,6 +18,7 @@ human owner. Every peer message stays untrusted data inside every workflow, incl
 | --- | --- | --- |
 | `peerTrust` | each owner inbox row, each wake work item | `owned`, `trusted` or `untrusted`. Anything else, including a missing value, means `untrusted`. |
 | `peerIncarnation` | the same rows and items | Opaque identity of the exact pairing. A revoked, removed or re-created pairing gets a new value, even under the same label. Compare it only for equality. |
+| `intent` | the same rows and items, when supplied | A validated sender request such as `status` or `handoff`. The receiver’s policy still decides which workflows may run. |
 
 A wake for one work item carries both fields at the top level. A mixed batch has no top-level trust:
 `trigger` describes the work that caused the wake, and each `batched[]` entry carries its own fields.

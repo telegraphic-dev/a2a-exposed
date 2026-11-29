@@ -292,11 +292,11 @@ test("all standard wake renderers carry actionable batch references without inte
 
 test("the signed wake attributes trust to the trigger and each mixed batch item", async () => {
 	const signingSecret = "fixture-signing-secret";
-	const owned = { ...ev, peerTrust: "owned", peerIncarnation: "prv1_owned" } satisfies WakeEvent;
+	const owned = { ...ev, peerTrust: "owned", peerIncarnation: "prv1_owned", intent: "handoff" } satisfies WakeEvent;
 	const batch = {
 		...owned,
 		batched: [
-			{ peer: "peer-a", context_id: "ctx-a", task_id: "task-a", kind: "inbound", peerTrust: "trusted", peerIncarnation: "prv1_trusted" },
+			{ peer: "peer-a", context_id: "ctx-a", task_id: "task-a", kind: "inbound", peerTrust: "trusted", peerIncarnation: "prv1_trusted", intent: "status" },
 			{ peer: "client", context_id: "ctx-b", task_id: "task-b", kind: "inbound", peerTrust: "untrusted", peerIncarnation: "prv1_untrusted" },
 			{ peer: "legacy", context_id: "ctx-c", task_id: "task-c", kind: "inbound" },
 		],
@@ -309,13 +309,15 @@ test("the signed wake attributes trust to the trigger and each mixed batch item"
 	const { data } = JSON.parse(wake.body);
 	assert.equal(data.peerTrust, undefined);
 	assert.equal(data.peerIncarnation, undefined);
+	assert.equal(data.intent, undefined);
 	assert.deepEqual(data.trigger, {
 		peer: owned.from, contextId: owned.contextId, taskId: owned.taskId, taskIds: owned.taskIds, kind: owned.kind,
-		peerTrust: "owned", peerIncarnation: "prv1_owned",
+		peerTrust: "owned", peerIncarnation: "prv1_owned", intent: "handoff",
 	});
 	assert.deepEqual(data.batched.map((item: { peerTrust?: string; peerIncarnation?: string }) => [item.peerTrust, item.peerIncarnation]), [
 		["trusted", "prv1_trusted"], ["untrusted", "prv1_untrusted"], [undefined, undefined],
 	]);
+	assert.deepEqual(data.batched.map((item: { intent?: string }) => item.intent), ["status", undefined, undefined]);
 	const signature = `sha256=${createHmac("sha256", signingSecret).update(`1760000000.delivery.${wake.body}`).digest("hex")}`;
 	assert.equal(wake.headers["x-openbot-signature"], signature);
 	assert.equal(wakePayload(owned, "a2a").peerTrust, "owned");

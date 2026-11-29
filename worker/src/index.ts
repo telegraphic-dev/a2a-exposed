@@ -23,7 +23,7 @@ import * as F from "./facade.ts";
 import { routeHttpRelay, httpRelayFetch, httpRelayEnrollment, isHttpRelayProfile } from "./http-relay-routing.ts";
 import { relayFetch, relayTestOutcome, type RelayTestError } from "./relay-routing.ts";
 import { renderWake, relayWakeTestInput, mausbotConfigProblem, presetAuthProblem, redact, cloudflareErrorHint, wakeUrlIsTunnelHost, defaultBusySeconds, defaultDebounceSeconds, defaultMaxPerHour, type WakeConfig, type WakeEvent } from "./wake.ts";
-import { decideRoute, readRouteFields, routingMode, statusText, type RouteDecision } from "./wake-route.ts";
+import { decideRoute, readRouteFields, routingMode, statusText, type Intent, type RouteDecision } from "./wake-route.ts";
 import { edgeFetch, edgeRetryAllowed, fetchCheckedPeer, fetchCheckedWake, getPinnedMetadata, lookupAddresses, MetadataTooLarge, type SocketAttempt } from "./wake-target.ts";
 import { withDeadline } from "./deadline.ts";
 import * as Addr from "./address.ts";
@@ -81,7 +81,7 @@ async function loadTask(ctx: TenantContext, id: string, checkOwner?: (source: un
 	let receipt;
 	try { receipt = lastUser && !SealedKeys.envelopeOf(lastUser) ? await Receipts.taskReceipt(ctx.DB, id, lastUser.messageId, r.peer, ctx.PUBLIC_URL) : undefined; } catch { log("wake_receipt_unavailable", {}); }
 	return {
-		_wakeReceipt: receipt, _messageTrust: messageTrust, _peerTrust: checkOwner ? await readPeerTrust(ctx, r.peer, r.peer_incarnation, r.peer_trust, checkOwner) : undefined, id: r.id, contextId: r.context_id, status: JSON.parse(r.status_json), artifacts: JSON.parse(r.artifacts_json),
+		_wakeReceipt: receipt, _messageTrust: messageTrust, _peerIntent: checkOwner ? r.peer_intent : undefined, _peerTrust: checkOwner ? await readPeerTrust(ctx, r.peer, r.peer_incarnation, r.peer_trust, checkOwner) : undefined, id: r.id, contextId: r.context_id, status: JSON.parse(r.status_json), artifacts: JSON.parse(r.artifacts_json),
 		metadata: r.metadata_json ? JSON.parse(r.metadata_json) : undefined,
 		history,
 		_peer: r.peer, _protocol: r.protocol, _createdAt: r.created_at, _push: JSON.parse(r.push_configs_json),
@@ -127,25 +127,25 @@ function claimMessageStmt(ctx: TenantContext, peer: string, messageId: string, t
 	).bind(peer, messageId, taskId, token, contextId);
 }
 
-function saveTaskIfClaimStmt(ctx: TenantContext, t: Json, messageId: string, token: string, peerIncarnation: string | null, peerTrust: PeerTrust | null) {
+function saveTaskIfClaimStmt(ctx: TenantContext, t: Json, messageId: string, token: string, peerIncarnation: string | null, peerTrust: PeerTrust | null, intent: Intent | null) {
 	return ctx.DB.prepare(
-		`INSERT INTO tasks (id, context_id, peer, state, protocol, created_at, updated_at, status_json, artifacts_json, metadata_json, push_configs_json, peer_incarnation, peer_trust)
-		 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?14, ?15
+		`INSERT INTO tasks (id, context_id, peer, state, protocol, created_at, updated_at, status_json, artifacts_json, metadata_json, push_configs_json, peer_incarnation, peer_trust, peer_intent)
+		 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?14, ?15, ?16
 		 WHERE EXISTS (SELECT 1 FROM conversation_owners WHERE context_id = ?2 AND peer = ?3)
 		   AND EXISTS (SELECT 1 FROM message_claims WHERE peer = ?3 AND message_id = ?12 AND claim_token = ?13)
-		 ON CONFLICT(id) DO UPDATE SET state=?4, updated_at=?7, status_json=?8, artifacts_json=?9, metadata_json=?10, push_configs_json=?11, peer_incarnation=?14, peer_trust=?15
+		 ON CONFLICT(id) DO UPDATE SET state=?4, updated_at=?7, status_json=?8, artifacts_json=?9, metadata_json=?10, push_configs_json=?11, peer_incarnation=?14, peer_trust=?15, peer_intent=?16
 		 WHERE EXISTS (SELECT 1 FROM conversation_owners WHERE context_id = ?2 AND peer = ?3)
 		   AND EXISTS (SELECT 1 FROM message_claims WHERE peer = ?3 AND message_id = ?12 AND claim_token = ?13)`,
 	).bind(t.id, t.contextId, t._peer, t.status.state, t._protocol, t._createdAt, A.nowIso(), JSON.stringify(t.status),
-		JSON.stringify(t.artifacts || []), t.metadata ? JSON.stringify(t.metadata) : null, JSON.stringify(t._push || []), messageId, token, peerIncarnation, peerTrust);
+		JSON.stringify(t.artifacts || []), t.metadata ? JSON.stringify(t.metadata) : null, JSON.stringify(t._push || []), messageId, token, peerIncarnation, peerTrust, intent);
 }
 
-function updateTaskIfClaimStmt(ctx: TenantContext, t: Json, messageId: string, token: string, peerIncarnation: string | null, peerTrust: PeerTrust | null) {
+function updateTaskIfClaimStmt(ctx: TenantContext, t: Json, messageId: string, token: string, peerIncarnation: string | null, peerTrust: PeerTrust | null, intent: Intent | null) {
 	return ctx.DB.prepare(
-		`UPDATE tasks SET state=?1, updated_at=?2, status_json=?3, artifacts_json=?4, metadata_json=?5, push_configs_json=?6, peer_incarnation=?11, peer_trust=?12
+		`UPDATE tasks SET state=?1, updated_at=?2, status_json=?3, artifacts_json=?4, metadata_json=?5, push_configs_json=?6, peer_incarnation=?11, peer_trust=?12, peer_intent=?13
 		 WHERE id=?7 AND EXISTS (SELECT 1 FROM message_claims WHERE peer=?8 AND message_id=?9 AND claim_token=?10)`,
 	).bind(t.status.state, A.nowIso(), JSON.stringify(t.status), JSON.stringify(t.artifacts || []),
-		t.metadata ? JSON.stringify(t.metadata) : null, JSON.stringify(t._push || []), t.id, t._peer, messageId, token, peerIncarnation, peerTrust);
+		t.metadata ? JSON.stringify(t.metadata) : null, JSON.stringify(t._push || []), t.id, t._peer, messageId, token, peerIncarnation, peerTrust, intent);
 }
 
 function msgIfClaimStmt(ctx: TenantContext, t: Json, m: Json, token: string) {
@@ -310,17 +310,20 @@ async function noteWakeWrite(ectx: object): Promise<void> {
 
 async function sendWake(ctx: TenantContext, ectx: ExecutionContext, payload: Json): Promise<{ status: number | null; info: string; error?: RelayTestError }> {
  // Revalidate snapshots on every attempt: revoke/purge and competing acceptance invalidate references.
- const batchTrust = new Map<string, ReturnType<typeof trustFields>>();
+ const batchTrust = new Map<string, ReturnType<typeof trustFields> & { intent?: Intent }>();
  const checkOwner = pairingOwnershipForRead(ctx);
  if (messageWake(String(payload.kind))) {
-  const rows = await ctx.DB.prepare(`SELECT b.peer_id,b.peer,b.context_id,b.task_id,b.kind,b.generation,b.peer_incarnation,b.peer_trust AS recorded_trust,p.peer_trust,p.peer_trust_source
+  const rows = await ctx.DB.prepare(`SELECT b.peer_id,b.peer,b.context_id,b.task_id,b.kind,b.generation,b.peer_incarnation,b.peer_trust AS recorded_trust,b.peer_intent,p.peer_trust,p.peer_trust_source
    FROM peer_wake_batch b
    LEFT JOIN peers p ON p.peer_incarnation=b.peer_incarnation AND p.label=b.peer AND p.source='pairing' AND p.revoked_at IS NULL
    WHERE b.peer_id IN (SELECT 'inbound:' || wake_policy_id FROM peers WHERE revoked_at IS NULL UNION SELECT 'outbound:' || wake_policy_id FROM outbound_peers)
    AND NOT EXISTS(SELECT 1 FROM outbound o WHERE o.task_id=b.task_id AND o.wake_policy_peer_id=b.peer_id AND o.wake_context_pending!=0)
    ORDER BY b.rowid LIMIT 100`).all();
-  const live = await Promise.all(((rows.results || []) as Json[]).map(async ({ peer_incarnation, recorded_trust, peer_trust, peer_trust_source, ...row }) => {
-   batchTrust.set(row.generation, await currentTrustFields(ctx, peer_incarnation, peer_trust, peer_trust_source, recorded_trust ?? null, checkOwner));
+  const live = await Promise.all(((rows.results || []) as Json[]).map(async ({ peer_incarnation, recorded_trust, peer_intent, peer_trust, peer_trust_source, ...row }) => {
+   batchTrust.set(row.generation, {
+    ...await currentTrustFields(ctx, peer_incarnation, peer_trust, peer_trust_source, recorded_trust ?? null, checkOwner),
+    ...(ctx.pairingTrustEnabled && peer_intent ? { intent: peer_intent } : {}),
+   });
    return row;
   }));
   const before = JSON.stringify(payload.batched || []);
@@ -339,13 +342,16 @@ async function sendWake(ctx: TenantContext, ectx: ExecutionContext, payload: Jso
 	}
 	const { peerTrustWork, trustWireHash: _trustWireHash, ...event } = payload;
 	const batched = (payload.batched || []).map((entry: Json) => ({ ...entry, ...batchTrust.get(entry.generation) }));
-	let fields: ReturnType<typeof trustFields> = {};
+	let fields: ReturnType<typeof trustFields> & { intent?: Intent } = {};
 	if (ctx.pairingTrustEnabled && messageWake(String(event.kind))) {
 		const work = new Map<string, Json>(Array.isArray(peerTrustWork) ? peerTrustWork : []);
 		const taskIds: string[] = Array.isArray(event.taskIds) ? event.taskIds : [];
-		const fieldsFor = (id: string) => {
+		const fieldsFor = async (id: string) => {
 			const recorded = work.get(id);
-			return readPeerTrust(ctx, event.from, recorded?.peerIncarnation, recorded?.peerTrust, checkOwner);
+			return {
+				...await readPeerTrust(ctx, event.from, recorded?.peerIncarnation, recorded?.peerTrust, checkOwner),
+				...(recorded?.intent ? { intent: recorded.intent } : {}),
+			};
 		};
 		fields = await fieldsFor(event.taskId);
 		const extra = await Promise.all(taskIds.filter((id) => id !== event.taskId).map(async (id) => ({
@@ -560,9 +566,9 @@ async function requeueWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 }
 
 /** `shadowSuppress`: shadow routing proposed suppressing this task. Enforce would not have woken for it. */
-async function wake(ctx: TenantContext, ectx: ExecutionContext, contextId: string, taskId: string, from: string, preview: string, kind = "inbound", opts?: { defer?: boolean; shadowSuppress?: boolean; peerIncarnation?: string | null; peerTrust?: PeerTrust | null }) {
+async function wake(ctx: TenantContext, ectx: ExecutionContext, contextId: string, taskId: string, from: string, preview: string, kind = "inbound", opts?: { defer?: boolean; shadowSuppress?: boolean; peerIncarnation?: string | null; peerTrust?: PeerTrust | null; intent?: Intent | null }) {
 	const defer = opts?.defer === true;
-	const payload: Json = { contextId, taskId, taskIds: [taskId], from, preview: preview.slice(0, 300), kind, ...(ctx.pairingTrustEnabled && messageWake(kind) ? { peerTrustWork: [[taskId, { kind, peerIncarnation: opts?.peerIncarnation, peerTrust: opts?.peerTrust }]] } : {}),
+	const payload: Json = { contextId, taskId, taskIds: [taskId], from, preview: preview.slice(0, 300), kind, ...(ctx.pairingTrustEnabled && messageWake(kind) ? { peerTrustWork: [[taskId, { kind, peerIncarnation: opts?.peerIncarnation, peerTrust: opts?.peerTrust, intent: opts?.intent }]] } : {}),
 		...(preset(ctx) === "mausbot" ? { deliveryId: crypto.randomUUID() } : {}), ...(opts?.shadowSuppress ? { shadowOnly: 1 } : {}) };
 	const now = Date.now(), deb = debounceMs(ctx);
 	let row: Json = await loadWake(ctx, contextId, from);
@@ -1101,20 +1107,20 @@ async function peerWakePlan(ctx: TenantContext, peer: string, inbound: boolean, 
  const action = stale ? "skip" : PeerWake.peerWakeAction((await peerWakePolicy(ctx, peerId)).policy, event, senderWake, duplicate);
  return { peerId, event, action };
 }
-function peerBatchStmt(ctx: TenantContext, plan: PeerWakePlan, peer: string, contextId: string, taskId: string, inbound: boolean, claim?: { messageId: string; token: string; peerIncarnation: string | null; peerTrust: PeerTrust | null }) {
+function peerBatchStmt(ctx: TenantContext, plan: PeerWakePlan, peer: string, contextId: string, taskId: string, inbound: boolean, intent: Intent | null, claim?: { messageId: string; token: string; peerIncarnation: string | null; peerTrust: PeerTrust | null }) {
  if (plan.action !== "batch" || !plan.peerId) return null;
- if (!claim) return ctx.DB.prepare("INSERT INTO peer_wake_batch(peer_id,peer,context_id,task_id,kind,generation) SELECT ?,?,context_id,?,?,? FROM outbound WHERE task_id=? AND wake_policy_peer_id=? ON CONFLICT(peer_id,context_id,task_id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind")
-  .bind(plan.peerId,peer,taskId,"outbound_update",crypto.randomUUID(),taskId,plan.peerId);
+ if (!claim) return ctx.DB.prepare("INSERT INTO peer_wake_batch(peer_id,peer,context_id,task_id,kind,generation,peer_intent) SELECT ?,?,context_id,?,?,?,? FROM outbound WHERE task_id=? AND wake_policy_peer_id=? ON CONFLICT(peer_id,context_id,task_id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind,peer_intent=excluded.peer_intent")
+  .bind(plan.peerId,peer,taskId,"outbound_update",crypto.randomUUID(),ctx.pairingTrustEnabled ? intent : null,taskId,plan.peerId);
  const gate = " WHERE EXISTS(SELECT 1 FROM message_claims WHERE peer=? AND message_id=? AND claim_token=?)";
- return ctx.DB.prepare(`INSERT INTO peer_wake_batch(peer_id,peer,context_id,task_id,kind,generation,peer_incarnation,peer_trust) SELECT ?,?,?,?,?,?,?,?${gate} ON CONFLICT(peer_id,context_id,task_id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind,peer_incarnation=excluded.peer_incarnation,peer_trust=excluded.peer_trust`)
-  .bind(plan.peerId, peer, contextId, taskId, inbound ? "inbound" : "outbound_update", crypto.randomUUID(), claim.peerIncarnation, claim.peerTrust, peer, claim.messageId, claim.token);
+ return ctx.DB.prepare(`INSERT INTO peer_wake_batch(peer_id,peer,context_id,task_id,kind,generation,peer_incarnation,peer_trust,peer_intent) SELECT ?,?,?,?,?,?,?,?,?${gate} ON CONFLICT(peer_id,context_id,task_id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind,peer_incarnation=excluded.peer_incarnation,peer_trust=excluded.peer_trust,peer_intent=excluded.peer_intent`)
+  .bind(plan.peerId, peer, contextId, taskId, inbound ? "inbound" : "outbound_update", crypto.randomUUID(), claim.peerIncarnation, claim.peerTrust, ctx.pairingTrustEnabled ? intent : null, peer, claim.messageId, claim.token);
 }
-async function peerWake(ctx: TenantContext, ectx: ExecutionContext, contextId: string, taskId: string, peer: string, preview: string, inbound: boolean, senderWake: string | null, intent: string | null, duplicate: boolean, plan: PeerWakePlan, peerIncarnation?: string | null, peerTrust?: PeerTrust | null) {
+async function peerWake(ctx: TenantContext, ectx: ExecutionContext, contextId: string, taskId: string, peer: string, preview: string, inbound: boolean, senderWake: string | null, intent: Intent | null, duplicate: boolean, plan: PeerWakePlan, peerIncarnation?: string | null, peerTrust?: PeerTrust | null) {
  const {event,action}=plan;
  const actual = action === "skip" ? "suppress" : action;
  await recordRoute(ctx, { mode: (await wakePolicy(ctx)).mode, wake: (senderWake || "absent") as RouteDecision["wake"], intent: (intent || "absent") as RouteDecision["intent"], deliver: action === "wake", batch: action === "batch", decision: duplicate ? "duplicate" : senderWake === "never" ? "never" : `peer_${event}`, proposed: actual, action: actual }, inbound ? "inbound" : "outbound_update");
  if (action !== "wake") return;
- await wake(ctx, ectx, contextId, taskId, peer, preview, inbound ? "inbound" : "outbound_update", { peerIncarnation, peerTrust });
+ await wake(ctx, ectx, contextId, taskId, peer, preview, inbound ? "inbound" : "outbound_update", { peerIncarnation, peerTrust, intent });
 }
 
 async function routingReport(ctx: TenantContext): Promise<Json> {
@@ -1260,12 +1266,12 @@ const rpcSend: Rpc = async (params, label, version, ctx, ectx, authHash) => {
  // Preserve applicable status deduplication without reapplying unrelated legacy routing rules.
  const statusDuplicate = routedNow?.decision.decision === "status_unchanged" && routedNow.decision.action === "suppress";
  const plan = await peerWakePlan(ctx,label,!directReply,routeState,preview,pushCarriesFile(msg),routed.fields.wake,routed.fields.intent,statusDuplicate);
- const batchStmt = peerBatchStmt(ctx,plan,label,contextId,routeTask,!directReply,{messageId:msg.messageId,token:claimToken,peerIncarnation: directReply ? null : peerIncarnation, peerTrust: directReply ? null : peerTrust});
+ const batchStmt = peerBatchStmt(ctx,plan,label,contextId,routeTask,!directReply,routed.fields.intent,{messageId:msg.messageId,token:claimToken,peerIncarnation: directReply ? null : peerIncarnation, peerTrust: directReply ? null : peerTrust});
 	const stored = creating
 		? await ctx.DB.batch([
 			claimContextStmt(ctx, contextId, label, ts),
 			claimMessageStmt(ctx, label, msg.messageId, task.id, claimToken, contextId),
-			saveTaskIfClaimStmt(ctx, task, msg.messageId, claimToken, peerIncarnation, peerTrust),
+			saveTaskIfClaimStmt(ctx, task, msg.messageId, claimToken, peerIncarnation, peerTrust, ctx.pairingTrustEnabled ? routed.fields.intent : null),
 			msgIfClaimStmt(ctx, task, msg, claimToken),
 			histIfClaimStmt(ctx, contextId, history, label, msg.messageId, claimToken, peerIncarnation, peerTrust),
 			...(eventStmt ? [eventStmt, ctx.DB.prepare("UPDATE message_event_source SET activated=1 WHERE singleton=1")] : []),
@@ -1273,7 +1279,7 @@ const rpcSend: Rpc = async (params, label, version, ctx, ectx, authHash) => {
 		])
 		: await ctx.DB.batch([
 			claimMessageStmt(ctx, label, msg.messageId, task.id, claimToken, contextId),
-			updateTaskIfClaimStmt(ctx, task, msg.messageId, claimToken, peerIncarnation, peerTrust),
+			updateTaskIfClaimStmt(ctx, task, msg.messageId, claimToken, peerIncarnation, peerTrust, ctx.pairingTrustEnabled ? routed.fields.intent : null),
 			msgIfClaimStmt(ctx, task, msg, claimToken),
 			histIfClaimStmt(ctx, contextId, history, label, msg.messageId, claimToken, peerIncarnation, peerTrust),
 			...(eventStmt ? [eventStmt, ctx.DB.prepare("UPDATE message_event_source SET activated=1 WHERE singleton=1")] : []),
@@ -2397,7 +2403,7 @@ async function handlePush(req: Request, ctx: TenantContext, ectx: ExecutionConte
  const labelled = readRouteFields(sources.messageMeta, sources.taskMeta);
  const fields = labelled.ok ? labelled.fields : { wake: (sources.messageMeta as Json)?.["a2a.exposed/wake"] === "never" || (sources.taskMeta as Json)?.["a2a.exposed/wake"] === "never" ? "never" : null, intent: null };
  const plan = await peerWakePlan(ctx,rec.peer,false,view.state,view.text,pushCarriesFile(body),fields.wake,fields.intent,samePayload,"outbound",rec.wake_policy_peer_id || null);
- const batchStmt = peerBatchStmt(ctx,plan,rec.peer,rec.context_id,taskId,false);
+ const batchStmt = peerBatchStmt(ctx,plan,rec.peer,rec.context_id,taskId,false,fields.intent);
  await ctx.DB.batch([
   ctx.DB.prepare("UPDATE outbound SET updates_json = ?, task_json = COALESCE(?, task_json), updates_seen = 0 WHERE task_id = ?").bind(JSON.stringify(updates.slice(-20)), t && t.id ? JSON.stringify(inner) : null, taskId),
   ctx.DB.prepare("INSERT INTO history(context_id,ts,dir,peer,task_id,state,event,text,data_json) SELECT context_id,?,'in',peer,task_id,?,'push',?,? FROM outbound WHERE task_id=?").bind(A.nowIso(),state,text,view.ownerWait ? JSON.stringify({ownerWait:view.ownerWait}) : null,taskId),
@@ -2611,11 +2617,11 @@ async function ackPendingWakes(ctx: TenantContext, seen: { taskId: string; conte
 }
 
 function ownerTaskView(t: Json): Json {
-	const { _push, _peer, _protocol, _createdAt, _wakeReceipt, _peerTrust, _messageTrust, ...rest } = t;
+	const { _push, _peer, _protocol, _createdAt, _wakeReceipt, _peerTrust, _messageTrust, _peerIntent, ...rest } = t;
 	if (_messageTrust && Array.isArray(rest.history)) rest.history = rest.history.map((message: Json) => message.role === "user"
 		? { ...message, ...(_messageTrust.get(message.messageId) ?? { peerTrust: "untrusted" }) } : message);
 	return {
-		...rest, ..._peerTrust, ...(_wakeReceipt ? { wakeReceipt: _wakeReceipt } : {}), from: _peer, protocol: _protocol, createdAt: _createdAt,
+		...rest, ..._peerTrust, ...(_peerIntent ? { intent: _peerIntent } : {}), ...(_wakeReceipt ? { wakeReceipt: _wakeReceipt } : {}), from: _peer, protocol: _protocol, createdAt: _createdAt,
 		pushConfigs: (_push || []).map((c: Json) => ({ id: c.id, url: c.url, version: c._version, hasToken: !!c.token, hasAuth: !!c.authentication })),
 	};
 }
@@ -2736,7 +2742,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 			const t = await loadTask(ctx, r.id, checkOwner);
 			const lastUser = [...t.history].reverse().find((x: Json) => x.role === "user") || {};
 			const peerAddress: Json = await ctx.DB.prepare("SELECT card_url, claimed_card_url FROM peers WHERE label = ? AND revoked_at IS NULL").bind(t._peer).first();
-			out.push({ ...t._peerTrust, ...(t._wakeReceipt ? { wakeReceipt: t._wakeReceipt } : {}), ...(A.ownerWaitOf(t) ? { ownerWait: A.ownerWaitOf(t) } : {}), continuation: await continuationGuide(ctx, t._peer, peerAddress?.card_url || peerAddress?.claimed_card_url), taskId: t.id, contextId: t.contextId, from: t._peer, state: t.status.state, updated: t.status.timestamp, text: SealedKeys.envelopeOf(lastUser) ? "[encrypted message]" : A.textOf(lastUser), ...(SealedKeys.envelopeOf(lastUser) ? { sealed: SealedKeys.envelopeOf(lastUser) } : {}) });
+			out.push({ ...t._peerTrust, ...(t._peerIntent ? { intent: t._peerIntent } : {}), ...(t._wakeReceipt ? { wakeReceipt: t._wakeReceipt } : {}), ...(A.ownerWaitOf(t) ? { ownerWait: A.ownerWaitOf(t) } : {}), continuation: await continuationGuide(ctx, t._peer, peerAddress?.card_url || peerAddress?.claimed_card_url), taskId: t.id, contextId: t.contextId, from: t._peer, state: t.status.state, updated: t.status.timestamp, text: SealedKeys.envelopeOf(lastUser) ? "[encrypted message]" : A.textOf(lastUser), ...(SealedKeys.envelopeOf(lastUser) ? { sealed: SealedKeys.envelopeOf(lastUser) } : {}) });
 		}
 		// A reply to a message this agent sent. The first page carries it, up to the same limit, so a later
 		// page does not repeat it and the inbound cursor stays the inbound page. It stays in the default
@@ -2757,10 +2763,13 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 				const last = updates[updates.length - 1];
 				if (!last || typeof last !== "object") continue;
 				const view = pushUpdateView(last.payload);
+				const sources = ctx.pairingTrustEnabled ? pushRouteSources(last.payload) : null;
+				const route = sources ? readRouteFields(sources.messageMeta, sources.taskMeta) : null;
+				const intent = route?.ok ? route.fields.intent : null;
 				const updatesJson = typeof r.updates_json === "string" ? r.updates_json : JSON.stringify(r.updates_json ?? []);
 				replySnaps.push({ taskId: String(r.task_id), contextId: String(r.context_id), updatesJson });
 				out.push({
-					...trustFields(ctx, null, null), taskId: r.task_id, contextId: r.context_id, from: r.peer, state: view.state,
+					...trustFields(ctx, null, null), ...(intent ? { intent } : {}), taskId: r.task_id, contextId: r.context_id, from: r.peer, state: view.state,
 					updated: typeof last.receivedAt === "string" ? last.receivedAt : null, text: view.text, kind: "outbound", ...(view.ownerWait ? { ownerWait: view.ownerWait } : {}),
 				});
 			}

@@ -1390,7 +1390,7 @@ test("owner bearer cannot elevate pairing trust; attribution binds to the token 
 
  const send = (accessToken: string, messageId: string) => s.call("POST", "/", {
   headers: {authorization: `Bearer ${accessToken}`},
-  json: {jsonrpc: "2.0", id: 1, method: "message/send", params: {message: {
+  json: {jsonrpc: "2.0", id: 1, method: "message/send", params: {metadata: {"a2a.exposed/intent": "status", "a2a.exposed/wake": "always"}, message: {
    role: "user", messageId, contextId: "trust-context", parts: [{kind: "text", text: "hello"}],
    metadata: {peerTrust: "owned", peerIncarnation: "forged"},
   }}},
@@ -1409,6 +1409,12 @@ test("owner bearer cannot elevate pairing trust; attribution binds to the token 
  const workWake = s.wakes.find((wake) => wake.body.data?.kind === "inbound")?.body.data;
  assert.equal(workWake?.peerTrust, "trusted");
  assert.equal(workWake?.peerIncarnation, peer.peerIncarnation);
+ assert.equal(workWake?.intent, "status");
+ const inbox = (await s.owner("GET", "/owner/inbox?all=1")).data;
+ assert.equal(inbox[0].intent, "status");
+ const consumer = await import(new URL("../../cli/lib/peer-trust.mjs", import.meta.url).href);
+ const policy = consumer.parsePolicy({ version: 1, workflows: { route: { levels: ["trusted"] } }, routes: [{ workflow: "route", intents: ["status"] }] });
+ for (const input of [inbox, workWake]) assert.equal(consumer.decide(policy, input, [peer]).items[0].action, "run");
  await checkView("trusted", peer.peerIncarnation);
  const edit = `/owner/peers/${peer.label}/trust`;
  assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, expectedTrust: "trusted", peerTrust: "untrusted"})).status, 403);
