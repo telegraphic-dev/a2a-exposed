@@ -1,0 +1,40 @@
+docs/README.md
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 15
+skills/a2a-exposed/SKILL.md
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 82
+worker/src/mcp-portable-skills-catalog.json
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 80-81,126
+worker/src/skills-index.ts
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 7
+cli/lib/main.mjs
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 447-454,658,803
+cli/lib/commands.mjs
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 605-646
+cli/test/peer-trust.test.mjs
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 1-175
+docs/cli-mcp-parity.md
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 58
+docs/cli.md
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 257
+docs/peer-trust.md
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 1-31,34-96
+  s_e7bdcca4f4eb68::t_904e2cca61a522 32-33
+cli/lib/peer-trust.mjs
+  s_e7bdcca4f4eb68::t_152b5fe669c0a6 1-173
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "26d32709381c9626629a301d58cb200b61c8f7f3",
+  "prompts": {},
+  "sessions": {
+    "s_e7bdcca4f4eb68": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a221c6-a391-7ed1-93af-fa5c80b154e2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
