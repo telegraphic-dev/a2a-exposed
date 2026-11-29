@@ -102,7 +102,7 @@ const OMIT_COLUMNS: Record<string, readonly string[]> = {
 	mcp_grants: ["access_hash", "refresh_hash"],
 	outbound_peers: ["token_enc"],
 	peers: ["token_enc", "peer_trust_source"],
-	device_requests: ["replaces_hash", "ip", "country", "peer_trust_source"],
+	device_requests: ["replaces_hash", "ip", "country", "peer_trust_source", "peer_trust_proof"],
 };
 
 const SETUP_SUB = /([?&])t=[A-Za-z0-9_-]{16,}/g;

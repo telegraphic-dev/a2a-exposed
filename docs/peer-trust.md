@@ -5,6 +5,10 @@ uses that level to decide, before a model runs, which automation may handle a me
 from owner-authenticated receiver metadata. A peer cannot set it. Peer text, names, previews, card claims
 and intents never raise it.
 
+Pairing trust is currently a hosted staging feature. The receiving owner picks a level at approval and
+can change it later in the hosted Peers page. A raise applies to new messages. Outbound reply projections
+without a receiver-owned pairing are treated as `untrusted`.
+
 Existing behavior and human approvals do not change. Pairing, revoking and token changes still need the
 human owner. Every peer message stays untrusted data inside every workflow, including `owned` ones.
 

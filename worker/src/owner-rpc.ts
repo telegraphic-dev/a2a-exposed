@@ -371,17 +371,18 @@ function forwardBody(body: unknown): { ok: true; value: Record<string, string> }
 export function ownerRpcBody(routeName: string, body: unknown): { ok: true; value?: Record<string, unknown> } | { ok: false; error: string; code?: string } {
 	if (routeName === "POST /owner/pairing/ownership-attestation") {
 		const input = body as Record<string, unknown> | null;
-		if (!input || typeof input !== "object" || Object.keys(input).sort().join(",") !== "deviceHash,origin"
+		if (!input || typeof input !== "object" || Object.keys(input).sort().join(",") !== "origin,proof"
 			|| typeof input.origin !== "string" || input.origin.length > 256
-			|| typeof input.deviceHash !== "string" || !/^[a-f0-9]{64}$/.test(input.deviceHash)) return { ok: false, error: "Invalid ownership attestation" };
-		return { ok: true, value: { origin: input.origin, deviceHash: input.deviceHash } };
+			|| typeof input.proof !== "string" || !/^[a-f0-9]{64}$/.test(input.proof)) return { ok: false, error: "Invalid ownership attestation" };
+		return { ok: true, value: { origin: input.origin, proof: input.proof } };
 	}
  if (routeName === "PUT /owner/peers/:label/trust" || (routeName === "POST /owner/pairing/:code/approve" && body != null)) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Invalid pairing trust input" };
   const b = body as Record<string, unknown>;
   if (routeName === "POST /owner/pairing/:code/approve" && Object.keys(b).length === 0) return { ok: true };
   const update = routeName === "PUT /owner/peers/:label/trust";
-  if (!validOwnerPeerTrust(b.peerTrust) || Object.keys(b).sort().join(",") !== (update ? "peerIncarnation,peerTrust" : "peerTrust") || (update && !validPeerIncarnation(b.peerIncarnation)))
+  if (!validOwnerPeerTrust(b.peerTrust) || Object.keys(b).sort().join(",") !== (update ? "expectedTrust,peerIncarnation,peerTrust" : "peerTrust")
+   || (update && (!validPeerIncarnation(b.peerIncarnation) || !validOwnerPeerTrust(b.expectedTrust))))
    return { ok: false, error: "Select an available trust level from GET /owner/pairing or GET /owner/peers" };
   return { ok: true, value: b };
  }

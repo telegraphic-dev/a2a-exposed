@@ -1373,14 +1373,16 @@ test("pair-back suggestions retain the claimed card without using it as a verifi
 	assert.equal((await s.owner("GET", "/owner/peers")).data[0].continuation, null);
 });
 
-test("pairing trust is chosen by the owner, bound to the authenticated message, and reset on replacement", async (t) => {
- const s = setup({ PAIRING_TRUST_ENABLED: "1", WAKE_PRESET: "openbot", WAKE_HMAC_SECRET: "synthetic-wake-signing-secret" }); t.after(s.restore);
+test("owner bearer cannot elevate pairing trust; attribution binds to the token and resets on replacement", async (t) => {
+ const s = setup({ PAIRING_TRUST_ENABLED: "1", PAIRING_APPROVAL: "agent", WAKE_PRESET: "openbot", WAKE_HMAC_SECRET: "synthetic-wake-signing-secret" }); t.after(s.restore);
  const d = (await s.start({client_name: "Barry", peerTrust: "owned"}, "203.0.113.51")).data;
  const approve = `/owner/pairing/${d.user_code}/approve`;
  assert.deepEqual((await s.owner("GET", "/owner/pairing")).data.pending[0].trustOptions, ["untrusted", "trusted"]);
- assert.equal((await s.owner("POST", approve, {peerTrust: "owned"})).status, 422);
+ assert.equal((await s.owner("POST", approve, {peerTrust: "owned"})).status, 403);
  assert.equal((await s.call("POST", approve, {json: {peerTrust: "trusted"}})).status, 401);
- assert.equal((await s.owner("POST", approve, {peerTrust: "trusted"})).data.peerTrust, "trusted");
+ assert.equal((await s.owner("POST", approve, {peerTrust: "trusted"})).status, 403);
+ assert.equal((await s.owner("POST", approve, {peerTrust: "untrusted"})).data.peerTrust, "untrusted");
+ await s.DB.prepare("UPDATE device_requests SET peer_trust='trusted' WHERE status='approved'").run();
  const first = (await s.poll(d.device_code)).data;
  const peer = (await s.owner("GET", "/owner/peers")).data[0];
  assert.equal(peer.peerTrust, "trusted");
@@ -1409,8 +1411,8 @@ test("pairing trust is chosen by the owner, bound to the authenticated message, 
  assert.equal(workWake?.peerIncarnation, peer.peerIncarnation);
  await checkView("trusted", peer.peerIncarnation);
  const edit = `/owner/peers/${peer.label}/trust`;
- assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, peerTrust: "untrusted"})).status, 200);
- assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, peerTrust: "trusted"})).status, 400);
+ assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, expectedTrust: "trusted", peerTrust: "untrusted"})).status, 403);
+ await s.DB.prepare("UPDATE peers SET peer_trust='untrusted' WHERE peer_incarnation=?").bind(peer.peerIncarnation).run();
  await checkView("untrusted", peer.peerIncarnation);
 
  const replacement = await s.call("POST", "/oauth/device_authorization", {form: {client_name: "Barry"},
@@ -1418,14 +1420,14 @@ test("pairing trust is chosen by the owner, bound to the authenticated message, 
  assert.equal(replacement.data.replaces_label, peer.label);
  assert.deepEqual((await s.owner("GET", "/owner/pairing")).data.pending[0].trustOptions, ["untrusted"]);
  const replace = `/owner/pairing/${replacement.data.user_code}/approve`;
- assert.equal((await s.owner("POST", replace, {peerTrust: "trusted"})).status, 422);
+ assert.equal((await s.owner("POST", replace, {peerTrust: "trusted"})).status, 403);
  assert.equal((await s.owner("POST", replace)).data.peerTrust, "untrusted");
  const second = (await s.poll(replacement.data.device_code)).data;
  assert.equal(second.replaced, true);
  const current = (await s.owner("GET", "/owner/peers")).data[0];
  assert.notEqual(current.peerIncarnation, peer.peerIncarnation);
  assert.equal(current.peerTrust, "untrusted");
- assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, peerTrust: "untrusted"})).status, 409);
+ assert.equal((await s.owner("PUT", edit, {peerIncarnation: peer.peerIncarnation, expectedTrust: "trusted", peerTrust: "untrusted"})).status, 403);
  assert.equal((await send(first.access_token, "trust-message-old")).status, 401);
  assert.ok((await send(second.access_token, "trust-message-new")).data.result);
  const history = (await s.owner("GET", "/owner/history/trust-context")).data;

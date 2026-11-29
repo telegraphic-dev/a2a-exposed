@@ -1,13 +1,15 @@
+import { sha256 } from "./a2a.ts";
 import { lookupDirectory, pinDirectoryRegion, tenantNameFromHost, tenantRegion } from "./directory.ts";
 import { namespaceForRegion, type ControlFetcher, type TenantContext } from "./tenancy.ts";
 
-const DEVICE_HASH = /^[a-f0-9]{64}$/;
+const PROOF = /^[a-f0-9]{64}$/;
 const TENANT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export interface PairingOwnershipAttestation {
 	sourceTenant: string;
 	destinationTenant: string;
-	deviceHash: string;
+	sourceOrigin: string;
+	proof: string;
 }
 
 /** Ask the private control binding about two canonical tenant IDs.
@@ -34,12 +36,16 @@ export async function hostedPairSharesOwner(
 	}
 }
 
+/** Separate the private proof from the device hash carried in pairing events. */
+export const pairingOwnershipProof = (deviceCode: string): Promise<string> => sha256(`pairing-owner-proof-v1\0${deviceCode}`);
+
 /** Only the source inbox or its scoped control plane calls this after storing the returned grant. */
-export async function attestFromPairingSource(ctx: TenantContext, origin: string, deviceHash: string): Promise<boolean> {
+export async function attestFromPairingSource(ctx: TenantContext, origin: string, proof: string): Promise<boolean> {
 	const directory = ctx.tenantDirectory();
 	const namespace = ctx.tenantNamespace();
-	if (!ctx.pairingTrustEnabled || ctx.mode !== "host" || ctx.status !== "active" || !directory || !namespace || !DEVICE_HASH.test(deviceHash)) return false;
+	if (!ctx.pairingTrustEnabled || ctx.mode !== "host" || ctx.status !== "active" || !directory || !namespace || !PROOF.test(proof)) return false;
 	try {
+		const sourceOrigin = new URL(ctx.PUBLIC_URL).origin;
 		const target = new URL(origin);
 		if (target.protocol !== "https:" || target.origin !== origin || target.port) return false;
 		const name = tenantNameFromHost(target.hostname, ctx.gates.tenantDomain);
@@ -50,7 +56,7 @@ export async function attestFromPairingSource(ctx: TenantContext, origin: string
 		if (!pinned || pinned.status !== "active" || pinned.id !== entry.id) return false;
 		const targetNamespace = namespaceForRegion(namespace, tenantRegion(pinned));
 		const targetInbox = targetNamespace.get(targetNamespace.idFromName(pinned.id));
-		return await targetInbox.attestPairingOwner?.({ sourceTenant: ctx.id, destinationTenant: pinned.id, deviceHash }) === true;
+		return await targetInbox.attestPairingOwner?.({ sourceTenant: ctx.id, destinationTenant: pinned.id, sourceOrigin, proof }) === true;
 	} catch {
 		return false;
 	}
@@ -60,12 +66,20 @@ export async function attestFromPairingSource(ctx: TenantContext, origin: string
 export async function recordPairingOwnership(ctx: TenantContext, input: PairingOwnershipAttestation): Promise<boolean> {
 	if (!ctx.pairingTrustEnabled || ctx.mode !== "host" || ctx.status !== "active" || !input
 		|| input.destinationTenant !== ctx.id || typeof input.sourceTenant !== "string" || !TENANT_ID.test(input.sourceTenant)
-		|| typeof input.deviceHash !== "string" || !DEVICE_HASH.test(input.deviceHash)) return false;
+		|| typeof input.proof !== "string" || !PROOF.test(input.proof)) return false;
+	const pending = await ctx.DB.prepare(`SELECT device_hash, agent_card_url FROM device_requests
+		WHERE peer_trust_proof=? AND status='pending' AND expires_ms>? AND replaces_label IS NULL`)
+		.bind(input.proof, Date.now()).first<{ device_hash: string; agent_card_url: string | null }>();
+	if (!pending?.agent_card_url) return false;
+	try {
+		const card = new URL(pending.agent_card_url);
+		if (card.protocol !== "https:" || card.username || card.password || card.origin !== input.sourceOrigin) return false;
+	} catch { return false; }
 	if (!await ownedPairingCurrent(ctx, input.sourceTenant)) return false;
 	const result = await ctx.DB.prepare(`UPDATE device_requests SET peer_trust_source=?
-		WHERE device_hash=? AND status='pending' AND expires_ms>? AND replaces_label IS NULL
-		AND (peer_trust_source IS NULL OR peer_trust_source=?)`)
-		.bind(input.sourceTenant, input.deviceHash, Date.now(), input.sourceTenant).run();
+		WHERE device_hash=? AND agent_card_url=? AND peer_trust_proof=? AND status='pending'
+		AND expires_ms>? AND replaces_label IS NULL AND (peer_trust_source IS NULL OR peer_trust_source=?)`)
+		.bind(input.sourceTenant, pending.device_hash, pending.agent_card_url, input.proof, Date.now(), input.sourceTenant).run();
 	return result.meta.changes === 1;
 }
 

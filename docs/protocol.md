@@ -412,9 +412,12 @@ can match a private attestation to that exact pending request. Both agents must
 remain active on the same account for `owned` to qualify at consumption time.
 
 Inbound work can include `peerTrust` and an opaque `peerIncarnation` in the
-owner API. Treat missing or unknown trust as untrusted. Recheck the incarnation
-and its current trust before queued automation. A human owner can downgrade an
-active pairing with `PUT /owner/peers/{label}/trust` using the current
-`peerIncarnation` from `GET /owner/peers` and `peerTrust: "untrusted"`. Labels can
-be reused. Pairing trust does not change existing messaging access or authority
-over the receiver. Peer text and claimed metadata remain untrusted.
+owner API. Each peer-authored message in task history has its own observation.
+Outbound reply projections without receiver-owned pairing attribution are
+untrusted. Recheck the incarnation and current trust before queued automation.
+The hosted owner can change an active pairing from Peers after a fresh sign-in.
+The control-plane action uses `PUT /owner/peers/{label}/trust` with
+`peerIncarnation`, `expectedTrust`, and the chosen `peerTrust`. Lowering takes
+effect immediately. Raising creates a new incarnation so earlier messages
+cannot gain trust. Pairing trust leaves messaging access in place. Peer text
+and claimed metadata remain untrusted.

@@ -1,8 +1,8 @@
 import { peerRevokeSnapshot, conditionalPeerRevoke, revokeTaskSnapshotCurrent } from "./peer-revoke.ts";
 import * as Observations from "./task-observation.ts";
 import * as McpTasks from "./mcp-tasks.ts";
-import { attestFromPairingSource, ownedPairingCurrent, pairingOwnershipForRead } from "./pairing-ownership.ts";
-import { OWNER_TRUST_OPTIONS, currentTrustFields, readPeerTrust, trustFields, validOwnerPeerTrust, type PeerTrust } from "./peer-trust.ts";
+import { attestFromPairingSource, ownedPairingCurrent, pairingOwnershipForRead, pairingOwnershipProof } from "./pairing-ownership.ts";
+import { OWNER_TRUST_OPTIONS, currentTrustFields, readPeerTrust, trustFields, validOwnerPeerTrust, validPeerIncarnation, type PeerTrust } from "./peer-trust.ts";
 import * as PeerWake from "./peer-wake-policy.ts";
 import { messageEventTarget, messageEventIdentity, messageEventStatement, flushMessageEvents } from "./message-events.ts";
 import { LANDING_SOCIAL_IMAGE } from "./landing-social-image.ts";
@@ -61,16 +61,27 @@ const json = (obj: Json, status = 200, headers: Record<string, string> = {}) =>
 const log = (event: string, kw: Json = {}) => console.log(JSON.stringify({ ts: A.nowIso(), event, ...kw }));
 
 // ------------------------------------------------------------------ storage
-async function loadTask(ctx: TenantContext, id: string, checkOwner?: (source: unknown) => Promise<boolean>): Promise<Json | null> {
+async function loadTask(ctx: TenantContext, id: string, checkOwner?: (source: unknown) => Promise<boolean>, includeMessageTrust = false): Promise<Json | null> {
 	const r: Json = await ctx.DB.prepare("SELECT * FROM tasks WHERE id = ?").bind(id).first();
 	if (!r) return null;
 	const msgs = await ctx.DB.prepare("SELECT message_json FROM messages WHERE task_id = ? ORDER BY seq").bind(id).all();
 	const history = (msgs.results || []).map((m: Json) => JSON.parse(m.message_json));
 	const lastUser = [...history].reverse().find((m: Json) => m.role === "user");
+	let messageTrust: Map<string, ReturnType<typeof trustFields>> | undefined;
+	if (checkOwner && includeMessageTrust) {
+		const observations = await ctx.DB.prepare(`SELECT json_extract(h.data_json, '$.messageId') AS messageId, h.peer_incarnation, h.peer_trust,
+			p.peer_trust AS active_trust, p.peer_trust_source
+			FROM history h LEFT JOIN peers p ON p.peer_incarnation=h.peer_incarnation AND p.label=h.peer AND p.source='pairing' AND p.revoked_at IS NULL
+			WHERE h.context_id=? AND h.task_id=? AND h.peer=? AND h.dir='in'`).bind(r.context_id, id, r.peer).all();
+		const entries = await Promise.all((observations.results as Json[]).map(async (entry) => [
+			entry.messageId, await currentTrustFields(ctx, entry.peer_incarnation, entry.active_trust, entry.peer_trust_source, entry.peer_trust ?? null, checkOwner),
+		] as const));
+		messageTrust = new Map(entries);
+	}
 	let receipt;
 	try { receipt = lastUser && !SealedKeys.envelopeOf(lastUser) ? await Receipts.taskReceipt(ctx.DB, id, lastUser.messageId, r.peer, ctx.PUBLIC_URL) : undefined; } catch { log("wake_receipt_unavailable", {}); }
 	return {
-		_wakeReceipt: receipt, _peerTrust: checkOwner ? await readPeerTrust(ctx, r.peer, r.peer_incarnation, r.peer_trust, checkOwner) : undefined, id: r.id, contextId: r.context_id, status: JSON.parse(r.status_json), artifacts: JSON.parse(r.artifacts_json),
+		_wakeReceipt: receipt, _messageTrust: messageTrust, _peerTrust: checkOwner ? await readPeerTrust(ctx, r.peer, r.peer_incarnation, r.peer_trust, checkOwner) : undefined, id: r.id, contextId: r.context_id, status: JSON.parse(r.status_json), artifacts: JSON.parse(r.artifacts_json),
 		metadata: r.metadata_json ? JSON.parse(r.metadata_json) : undefined,
 		history,
 		_peer: r.peer, _protocol: r.protocol, _createdAt: r.created_at, _push: JSON.parse(r.push_configs_json),
@@ -342,7 +353,7 @@ async function sendWake(ctx: TenantContext, ectx: ExecutionContext, payload: Jso
 		})));
 		batched.push(...extra);
 		if (preset(ctx) === "mausbot") {
-			const hash = await A.sha256(JSON.stringify({ fields, batched, taskIds }));
+			const hash = await A.sha256(JSON.stringify({ fields, batched, taskIds, preview: event.preview }));
 			if (payload.trustWireHash && payload.trustWireHash !== hash) payload.deliveryId = crypto.randomUUID();
 			payload.trustWireHash = hash;
 			event.deliveryId = payload.deliveryId;
@@ -527,7 +538,10 @@ async function requeueWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 	const cur: Json = await loadWake(ctx, contextId, peer);
 	const prev = cur?.pending_json ? JSON.parse(cur.pending_json) : null;
 	const merged = { ...payload, attempts, taskIds: [...new Set([...(prev?.taskIds || []), ...(payload.taskIds || [])])] };
-	if (ctx.pairingTrustEnabled) merged.peerTrustWork = [...new Map([...(payload.peerTrustWork || []), ...(prev?.peerTrustWork || [])])];
+	if (ctx.pairingTrustEnabled) {
+		merged.peerTrustWork = [...new Map([...(payload.peerTrustWork || []), ...(prev?.peerTrustWork || [])])];
+		if (prev) merged.preview = "";
+	}
 	delete merged.busy;
 	if (prev && prev.shadowOnly !== 1) delete merged.shadowOnly;
 	// flushWake and nextCronAt wait until last_sent_ms + debounce. Store Retry-After minus that debounce so the
@@ -2587,13 +2601,19 @@ async function ackPendingWakes(ctx: TenantContext, seen: { taskId: string; conte
 				continue;
 			}
 			const next = { ...payload, taskIds: kept, taskId: kept[kept.length - 1] };
+			if (Array.isArray(next.peerTrustWork)) {
+				next.peerTrustWork = next.peerTrustWork.filter(([taskId]: [string]) => kept.includes(taskId));
+				if (next.taskId !== payload.taskId) next.preview = "";
+			}
 			await ctx.DB.prepare("UPDATE wakes SET pending_json = ? WHERE context_id = ? AND peer = ? AND pending_json = ?").bind(JSON.stringify(next), contextId, peer, row.pending_json).run();
 		}
 	}
 }
 
 function ownerTaskView(t: Json): Json {
-	const { _push, _peer, _protocol, _createdAt, _wakeReceipt, _peerTrust, ...rest } = t;
+	const { _push, _peer, _protocol, _createdAt, _wakeReceipt, _peerTrust, _messageTrust, ...rest } = t;
+	if (_messageTrust && Array.isArray(rest.history)) rest.history = rest.history.map((message: Json) => message.role === "user"
+		? { ...message, ...(_messageTrust.get(message.messageId) ?? { peerTrust: "untrusted" }) } : message);
 	return {
 		...rest, ..._peerTrust, ...(_wakeReceipt ? { wakeReceipt: _wakeReceipt } : {}), from: _peer, protocol: _protocol, createdAt: _createdAt,
 		pushConfigs: (_push || []).map((c: Json) => ({ id: c.id, url: c.url, version: c._version, hasToken: !!c.token, hasAuth: !!c.authentication })),
@@ -2769,7 +2789,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 		return res;
 	}
 	if (seg[0] === "tasks" && seg[1]) {
-		const t = await loadTask(ctx, A.checkId(seg[1], "taskId"), checkOwner);
+		const t = await loadTask(ctx, A.checkId(seg[1], "taskId"), checkOwner, true);
 		if (!t) return json({ error: "task not found" }, 404);
 		if (!seg[2] && m === "GET") return json(ownerTaskView(t));
 		if (seg[2] === "working" && m === "POST") {
@@ -2838,7 +2858,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 			).bind(deliveryKey, t.id, msg.messageId, now, now).run();
 			if (claimed.meta.changes !== 1) {
 				const raced: Json = await ctx.DB.prepare("SELECT result_json FROM reply_deliveries WHERE delivery_key = ?").bind(deliveryKey).first();
-				if (raced?.result_json) return json({ task: ownerTaskView(await loadTask(ctx, t.id, checkOwner)), delivery: JSON.parse(raced.result_json), idempotent: true });
+				if (raced?.result_json) return json({ task: ownerTaskView(await loadTask(ctx, t.id, checkOwner, true)), delivery: JSON.parse(raced.result_json), idempotent: true });
 				return json({ error: "this reply is already being delivered; retry to read its result" }, 409);
 			}
 			const forced = !!b.force && A.TERMINAL.has(t.status.state);
@@ -3022,26 +3042,38 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 	if (seg[0] === "peers") {
 		if (m === "GET") {
 			const rows = await ctx.DB.prepare("SELECT p.label, p.created_at, p.revoked_at, p.source, p.peer_incarnation, p.peer_trust, p.peer_trust_source, p.user_code, p.client_name, p.card_url, p.claimed_card_url, p.sealed_requester, p.sealed_responder, e.instance_id AS revoke_peer_instance, s.instance_id AS revoke_source_instance FROM peers p LEFT JOIN message_event_peers e ON e.label=p.label AND e.active=1 CROSS JOIN message_event_source s WHERE s.singleton=1 ORDER BY p.created_at").all();
-			return json(await Promise.all((rows.results as Json[]).map(async (r) => ({ ...await currentTrustFields(ctx, !r.revoked_at && r.source === "pairing" ? r.peer_incarnation : null, r.peer_trust, r.peer_trust_source, undefined, checkOwner), label: r.label, revokeIncarnation: await peerRevokeSnapshot(r.revoke_peer_instance,r.revoke_source_instance), created_at: r.created_at, revoked_at: r.revoked_at, source: r.source, user_code: r.user_code ? P.formatUserCode(r.user_code) : null, client_name: r.client_name, card_url: r.card_url || null,
+			return json(await Promise.all((rows.results as Json[]).map(async (r) => ({ ...await currentTrustFields(ctx, !r.revoked_at && r.source === "pairing" ? r.peer_incarnation : null, r.peer_trust, r.peer_trust_source, undefined, checkOwner),
+					...(checkOwner && !r.revoked_at && r.source === "pairing" && validPeerIncarnation(r.peer_incarnation) ? {
+						trustOptions: await checkOwner(r.peer_trust_source) ? [...OWNER_TRUST_OPTIONS, "owned"] : OWNER_TRUST_OPTIONS,
+					} : {}), label: r.label, revokeIncarnation: await peerRevokeSnapshot(r.revoke_peer_instance,r.revoke_source_instance), created_at: r.created_at, revoked_at: r.revoked_at, source: r.source, user_code: r.user_code ? P.formatUserCode(r.user_code) : null, client_name: r.client_name, card_url: r.card_url || null,
 					// An active encrypted key pairing also lists `sealed: true` and the safety code computed from its stored public
 					// bundles (the bundles themselves are never listed). Independent of A2A_SEALED_ENABLED: it describes the pairing.
 					...(!r.revoked_at && r.source === "pairing" && r.sealed_requester ? { sealed: true, safety_code: await SealedKeys.requestSafetyCode(r), safety_emoji: await SealedKeys.requestSafetyEmoji(r) } : {}),
 					continuation: r.revoked_at ? null : await continuationGuide(ctx, r.label, r.card_url || r.claimed_card_url) }))));
 		}
-        if (m === "PUT" && seg[1] && seg[2] === "trust" && !seg[3] && !url.search) {
-            if (!ctx.pairingTrustEnabled) return json({error: "not found"}, 404);
-            if (trusted && req.headers.get(DASHBOARD_ACTOR_HEADER) !== "human") return json({error: "A human owner must change the trust level"}, 403);
-            const checked = ownerRpcBody("PUT /owner/peers/:label/trust", await body());
-            if (!checked.ok) return json({error: checked.error}, 400);
-            const label = decodeURIComponent(seg[1]);
-            const {peerIncarnation, peerTrust} = checked.value!;
-            if (peerTrust !== "untrusted") return json({error: "Only a downgrade to untrusted is available"}, 400);
-            const result = await ctx.DB.prepare("UPDATE peers SET peer_trust=?,peer_trust_source=NULL WHERE label=? AND peer_incarnation=? AND source='pairing' AND revoked_at IS NULL")
-                .bind(peerTrust, label, peerIncarnation).run();
-            if (!changed(result)) return json({error: "Pairing changed; list GET /owner/peers again"}, 409);
-            log("pairing_trust_updated", {label, peerIncarnation, peerTrust});
-            return json({peerIncarnation, peerTrust});
-        }
+		if (m === "PUT" && seg[1] && seg[2] === "trust" && !seg[3] && !url.search) {
+			if (!ctx.pairingTrustEnabled) return json({ error: "not found" }, 404);
+			if (!trusted || req.headers.get(DASHBOARD_ACTOR_HEADER) !== "human") return json({ error: "A human owner must change the trust level in the hosted dashboard" }, 403);
+			const checked = ownerRpcBody("PUT /owner/peers/:label/trust", await body());
+			if (!checked.ok) return json({ error: checked.error }, 400);
+			const label = decodeURIComponent(seg[1]);
+			const { peerIncarnation, peerTrust, expectedTrust } = checked.value!;
+			const peer = await ctx.DB.prepare("SELECT peer_trust,peer_trust_source FROM peers WHERE label=? AND peer_incarnation=? AND source='pairing' AND revoked_at IS NULL")
+				.bind(label, peerIncarnation).first<{ peer_trust: PeerTrust | null; peer_trust_source: string | null }>();
+			const stale = () => json({ error: "Trust or pairing changed; list GET /owner/peers again" }, 409);
+			if (!peer) return stale();
+			const current = await currentTrustFields(ctx, peerIncarnation, peer.peer_trust, peer.peer_trust_source, undefined, checkOwner);
+			if (current.peerTrust !== expectedTrust) return stale();
+			if (peerTrust === "owned" && !await checkOwner?.(peer.peer_trust_source)) return json({ error: "Owned is unavailable for this pairing" }, 422);
+			const raised = (peerTrust === "owned" && expectedTrust !== "owned") || (peerTrust === "trusted" && expectedTrust === "untrusted");
+			// A new incarnation means earlier work can never regain trust after a downgrade or a promotion.
+			const nextIncarnation = raised ? crypto.randomUUID().replaceAll("-", "") : peerIncarnation;
+			const result = await ctx.DB.prepare("UPDATE peers SET peer_trust=?,peer_incarnation=? WHERE label=? AND peer_incarnation=? AND peer_trust IS ? AND source='pairing' AND revoked_at IS NULL")
+				.bind(peerTrust, nextIncarnation, label, peerIncarnation, peer.peer_trust).run();
+			if (!changed(result)) return stale();
+			log("pairing_trust_updated", { label, peerIncarnation: nextIncarnation, peerTrust });
+			return json({ peerIncarnation: nextIncarnation, peerTrust });
+		}
         if (m === "POST" && seg[1] && seg[2] === "revoke" && !seg[3]) {
             const checked=ownerRpcBody("POST /owner/peers/:label/revoke",await body());
             if(!checked.ok)return json({error:checked.error},400);
@@ -3297,6 +3329,11 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 	}
 	if (seg[0] === "export" && !seg[1] && m === "GET") {
 		const file = await exportRows(ctx.DB);
+		for (const row of file.tables.device_requests ?? []) {
+			delete row.peer_trust_proof;
+			delete row.peer_trust_source;
+		}
+		for (const row of file.tables.peers ?? []) delete row.peer_trust_source;
 		if (url.searchParams.get("format") === "sql") {
 			return new Response(toSql(file), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 		}
@@ -3401,15 +3438,16 @@ async function deviceAuthorization(req: Request, ctx: TenantContext, ectx: Execu
  }
 	const deviceCode = P.newDeviceCode();
 	const deviceHash = await A.sha256(deviceCode);
+	const trustProof = ctx.pairingTrustEnabled && ctx.mode === "host" ? await pairingOwnershipProof(deviceCode) : null;
 	const country = clientCountry(req);
 	let userCode = "";
 	for (let i = 0; i < 5 && !userCode; i++) {
 		const c = P.newUserCode();
 		const r = await ctx.DB.prepare(
-			`INSERT INTO device_requests (device_hash, user_code, client_id, client_name, agent_card_url, identity_key, ip, country, status, created_ms, expires_ms, interval_s, sealed_requester, sealed_responder)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			`INSERT INTO device_requests (device_hash, user_code, client_id, client_name, agent_card_url, identity_key, ip, country, status, created_ms, expires_ms, interval_s, sealed_requester, sealed_responder, peer_trust_proof)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		).bind(deviceHash, c, clientId || null, clientName || null, cardUrl || null, identity || null, ip || null, country || null,
-			now, now + P.EXPIRES_S * 1000, P.INTERVAL_S, sealedRequester, sealedResponder).run();
+			now, now + P.EXPIRES_S * 1000, P.INTERVAL_S, sealedRequester, sealedResponder, trustProof).run();
 		if (r.meta.changes === 1) userCode = c;
 	}
 	if (!userCode) return oauthError("temporarily_unavailable", "could not allocate a user code; try again", 503);
@@ -3478,7 +3516,8 @@ async function tokenEndpoint(req: Request, ctx: TenantContext): Promise<Response
 	if (claimed.meta.changes !== 1) return oauthError("invalid_grant", "unknown, already used, or expired device_code");
 	const token = A.randomToken();
 	const incarnation = ctx.pairingTrustEnabled ? crypto.randomUUID().replaceAll("-", "") : null;
-	const owned = !r.replaces_label && r.peer_trust === "owned" && await ownedPairingCurrent(ctx, r.peer_trust_source);
+	const verifiedSource = !r.replaces_label && await ownedPairingCurrent(ctx, r.peer_trust_source) ? r.peer_trust_source : null;
+	const owned = r.peer_trust === "owned" && verifiedSource !== null;
 	const trust = !incarnation ? null : owned ? "owned" : !r.replaces_label && r.peer_trust === "trusted" ? "trusted" : "untrusted";
 	// re-pairing (approved as a replacement): the new token takes over the label only if the presented token is still the
 	// one on that label (hash match). A rotate or revoke in between leaves u.meta.changes = 0.
@@ -3497,7 +3536,7 @@ async function tokenEndpoint(req: Request, ctx: TenantContext): Promise<Response
 	for (let i = 0; i < 5; i++) {
 		try {
 			await ctx.DB.prepare("INSERT INTO peers (label, token_hash, created_at, source, user_code, client_name, identity_key, sealed_requester, sealed_responder, claimed_card_url, wake_policy_id, peer_incarnation, peer_trust, peer_trust_source) VALUES (?, ?, ?, 'pairing', ?, ?, ?, ?, ?, ?, lower(hex(randomblob(16))), ?, ?, ?)")
-				.bind(label, await A.sha256(token), A.nowIso(), r.user_code, r.client_name || r.client_id || null, r.identity_key || null, r.sealed_requester || null, r.sealed_responder || null, r.agent_card_url || null, incarnation, trust, owned ? r.peer_trust_source : null).run();
+				.bind(label, await A.sha256(token), A.nowIso(), r.user_code, r.client_name || r.client_id || null, r.identity_key || null, r.sealed_requester || null, r.sealed_responder || null, r.agent_card_url || null, incarnation, trust, verifiedSource).run();
 			break;
 		} catch (e) {
 			if (i === 4) throw e;
@@ -3968,6 +4007,8 @@ async function ownerPairing(req: Request, ctx: TenantContext, ectx: ExecutionCon
         const selectedTrust = input?.peerTrust;
         if (selectedTrust !== undefined && (!ctx.pairingTrustEnabled || !validOwnerPeerTrust(selectedTrust)))
             return json({error: "Select an available trust level from GET /owner/pairing"}, 400);
+        if (selectedTrust !== undefined && selectedTrust !== "untrusted" && !dashboardHuman)
+            return json({error: "A human owner must select an elevated trust level in the hosted dashboard"}, 403);
         if (selectedTrust !== undefined && trusted && !dashboardHuman)
             return json({error: "A human owner must select the trust level"}, 403);
         const d = await decide(ctx, ectx, code, approve, by, selectedTrust);
@@ -4548,8 +4589,8 @@ export async function runOwnerRpc(ctx: TenantContext, ectx: ExecutionContext, in
 	if (actor === "human" && !pairingDecision && matched.route.name !== "PUT /owner/peers/:label/trust") return refuse(400, "actor is invalid", "actor");
 	if (matched.route.name === "POST /owner/pairing/ownership-attestation") {
 		if (!ctx.pairingTrustEnabled) return { status: 404, body: { error: "not found" } };
-		const { origin, deviceHash } = parsedBody.value as { origin: string; deviceHash: string };
-		return { status: 200, body: { attested: await attestFromPairingSource(ctx, origin, deviceHash) } };
+		const { origin, proof } = parsedBody.value as { origin: string; proof: string };
+		return { status: 200, body: { attested: await attestFromPairingSource(ctx, origin, proof) } };
 	}
 	let origin = "https://tenant.invalid";
 	try {
@@ -4701,12 +4742,18 @@ async function requestPairing(ctx: TenantContext, ectx: ExecutionContext, rawUrl
 	const interval = Math.min(60, Math.max(1, Math.floor(Number(d.interval) || 5)));
 	const ttl = Math.min(3600, Math.max(60, Math.floor(Number(d.expires_in) || 3600)));
 	const now = Date.now();
+	const sealedDevice = await M.sealPeerTokenWithKey(key, OUTBOUND_PAIRING_AAD(alias), deviceCode);
 	await ctx.DB.prepare(
 		`INSERT INTO outbound_pairings (alias, url, token_url, device_enc, user_code, interval_s, poll_after_ms, expires_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(alias) DO UPDATE SET url = excluded.url, token_url = excluded.token_url, device_enc = excluded.device_enc, user_code = excluded.user_code,
 		 interval_s = excluded.interval_s, poll_after_ms = excluded.poll_after_ms, expires_ms = excluded.expires_ms, created_at = excluded.created_at`,
-	).bind(alias, origin, ep.token, await M.sealPeerTokenWithKey(key, OUTBOUND_PAIRING_AAD(alias), deviceCode), userCode, interval, now, now + ttl * 1000, A.nowIso()).run();
-	if (ctx.pairingTrustEnabled && ctx.mode === "host") await attestFromPairingSource(ctx, origin, await A.sha256(deviceCode));
+	).bind(alias, origin, ep.token, sealedDevice, userCode, interval, now, now + ttl * 1000, A.nowIso()).run();
+	if (ctx.pairingTrustEnabled && ctx.mode === "host") {
+		try {
+			const stored = await ctx.DB.prepare("SELECT 1 FROM outbound_pairings WHERE alias=? AND url=? AND device_enc=?").bind(alias, origin, sealedDevice).first();
+			if (stored) await attestFromPairingSource(ctx, origin, await pairingOwnershipProof(deviceCode));
+		} catch { /* The persisted pairing can still be approved at another level. */ }
+	}
 	log("outbound_pairing_requested", { alias, userCode });
 	const page = sameOriginHref(origin, d.verification_uri) || `${origin}/device`;
 	const complete = sameOriginHref(origin, d.verification_uri_complete) || `${page}?user_code=${encodeURIComponent(userCode)}`;
