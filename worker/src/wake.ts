@@ -1,9 +1,18 @@
 // Wake presets: how the Worker pokes the agent when something lands in the inbox.
 // Pure functions (Web Crypto only) so they run in Workers and in Node's test runner.
 import { DEFAULT_CLI } from "./pairing.ts";
+import { INTENTS, type Intent } from "./wake-route.ts";
 
-export type WakeEvent = {
- batched?: { peer: string; context_id: string; task_id: string; kind: string }[];
+export type WakePeerTrust = "owned" | "trusted" | "untrusted";
+
+type WakePeerMetadata = {
+	peerTrust?: WakePeerTrust;
+	peerIncarnation?: string;
+	intent?: Intent;
+};
+
+export type WakeEvent = WakePeerMetadata & {
+	batched?: ({ peer: string; context_id: string; task_id: string; kind: string } & WakePeerMetadata)[];
 	contextId: string;
 	taskId: string;
 	taskIds: string[];
@@ -125,10 +134,25 @@ export function defaultMaxPerHour(preset: string): number {
 
 const MAX_PREVIEW = 300;
 
+function wakePeerMetadata({ peerTrust, peerIncarnation, intent }: WakePeerMetadata): WakePeerMetadata {
+	const routing = intent && INTENTS.includes(intent) ? { intent } : {};
+	if (peerTrust !== "owned" && peerTrust !== "trusted" && peerTrust !== "untrusted") return routing;
+	const identifiable = typeof peerIncarnation === "string" && /^[a-zA-Z0-9_:-]{1,128}$/.test(peerIncarnation);
+	if (identifiable) return { peerTrust, peerIncarnation, ...routing };
+	return peerTrust === "untrusted" ? { peerTrust, ...routing } : routing;
+}
+
 export function wakePayload(ev: WakeEvent, cli: string): Record<string, unknown> {
+	const peer = wakePeerMetadata(ev);
+	const batched = ev.batched?.map((item) => ({
+		peer: item.peer, contextId: item.context_id, taskId: item.task_id, kind: item.kind, ...wakePeerMetadata(item),
+	}));
 	return {
 		event_type: "a2a_wake",
-  ...(ev.batched?.length ? { batchInstructions: batchGuidance(ev, cli), batched: ev.batched.map(({ peer, context_id, task_id, kind }) => ({ peer, contextId: context_id, taskId: task_id, kind })) } : {}),
+		...(batched?.length ? {
+			batchInstructions: batchGuidance(ev, cli), batched,
+			...(peer.peerTrust || peer.intent ? { trigger: { peer: ev.from, contextId: ev.contextId, taskId: ev.taskId, taskIds: ev.taskIds, kind: ev.kind, ...peer } } : {}),
+		} : peer),
 		...(ev.receipt ? { receipt: ev.receipt } : {}),
 		contextId: ev.contextId,
 		taskId: ev.taskId,

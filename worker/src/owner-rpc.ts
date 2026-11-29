@@ -1,3 +1,4 @@
+import { validOwnerPeerTrust, validPeerIncarnation } from "./peer-trust.ts";
 import { validPeerWakePolicy } from "./peer-wake-policy.ts";
 // Hosted owner RPC allowlist. The caller has checked that the account owns the tenant.
 // This list is the only paths that call may run, and it is stricter than
@@ -215,6 +216,8 @@ const ROUTES: RouteDef[] = [
  { method: "POST", name: "POST /owner/peers/:label/revoke", take: s => s.length===4 && s[1]==="peers" && LABEL.test(s[2]!) && s[3]==="revoke", search:noQuery,path:s=>`/owner/peers/${s[2]}/revoke` },
 	{ method: "DELETE", name: "DELETE /owner/peers/:label", take: (s) => s.length === 3 && s[1] === "peers" && LABEL.test(s[2]!), search: noQuery, path: (s) => `/owner/peers/${s[2]}` },
 	{ method: "GET", name: "GET /owner/pairing", take: (s) => s.length === 2 && s[1] === "pairing", search: noQuery, path: () => "/owner/pairing" },
+	{ method: "POST", name: "POST /owner/pairing/ownership-attestation", take: (s) => s.length === 3 && s[1] === "pairing" && s[2] === "ownership-attestation", search: noQuery, path: () => "/owner/pairing/ownership-attestation" },
+	{ method: "PUT", name: "PUT /owner/peers/:label/trust", take: (s) => s.length === 4 && s[1] === "peers" && /^[A-Za-z0-9_-]{1,32}$/.test(s[2]!) && s[3] === "trust", search: noQuery, path: (s) => `/owner/peers/${s[2]}/trust` },
 	{ method: "POST", name: "POST /owner/pairing/:code/approve", take: (s) => s.length === 4 && s[1] === "pairing" && USER_CODE.test(s[2]!) && s[3] === "approve", search: noQuery, path: (s) => `/owner/pairing/${s[2]}/approve` },
 	{ method: "POST", name: "POST /owner/pairing/:code/deny", take: (s) => s.length === 4 && s[1] === "pairing" && USER_CODE.test(s[2]!) && s[3] === "deny", search: noQuery, path: (s) => `/owner/pairing/${s[2]}/deny` },
 	{ method: "GET", name: "GET /owner/mcp", take: (s) => s.length === 2 && s[1] === "mcp", search: noQuery, path: () => "/owner/mcp" },
@@ -366,6 +369,23 @@ function forwardBody(body: unknown): { ok: true; value: Record<string, string> }
  * Every other route accepts only an absent body.
  */
 export function ownerRpcBody(routeName: string, body: unknown): { ok: true; value?: Record<string, unknown> } | { ok: false; error: string; code?: string } {
+	if (routeName === "POST /owner/pairing/ownership-attestation") {
+		const input = body as Record<string, unknown> | null;
+		if (!input || typeof input !== "object" || Object.keys(input).sort().join(",") !== "origin,proof"
+			|| typeof input.origin !== "string" || input.origin.length > 256
+			|| typeof input.proof !== "string" || !/^[a-f0-9]{64}$/.test(input.proof)) return { ok: false, error: "Invalid ownership attestation" };
+		return { ok: true, value: { origin: input.origin, proof: input.proof } };
+	}
+ if (routeName === "PUT /owner/peers/:label/trust" || (routeName === "POST /owner/pairing/:code/approve" && body != null)) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Invalid pairing trust input" };
+  const b = body as Record<string, unknown>;
+  if (routeName === "POST /owner/pairing/:code/approve" && Object.keys(b).length === 0) return { ok: true };
+  const update = routeName === "PUT /owner/peers/:label/trust";
+  if (!validOwnerPeerTrust(b.peerTrust) || Object.keys(b).sort().join(",") !== (update ? "expectedTrust,peerIncarnation,peerTrust" : "peerTrust")
+   || (update && (!validPeerIncarnation(b.peerIncarnation) || !validOwnerPeerTrust(b.expectedTrust))))
+   return { ok: false, error: "Select an available trust level from GET /owner/pairing or GET /owner/peers" };
+  return { ok: true, value: b };
+ }
  if(routeName === "POST /owner/peers/:label/revoke") {
   if(!body || typeof body!=="object" || Array.isArray(body))return {ok:false,error:"expectedIncarnation required; read GET /owner/peers"};
   const b=body as Record<string,unknown>;

@@ -444,6 +444,14 @@ Inbox (owner side)
                                            that task is marked working or answered.
                                            Direct reply messages are completed without a new-work wake;
                                            read them with history or inbox --all
+  trust check --policy FILE [--input FILE] [--json]
+                                           classify inbox --json rows or one wake body (stdin by default)
+                                           before a model runs: owned, trusted or untrusted per item from
+                                           receiver metadata only (peerTrust, peerIncarnation); missing or
+                                           unknown is untrusted. Elevated items are rechecked read-only against
+                                           wake peers; a changed pairing drops to untrusted. Policy routes allow
+                                           named workflows per level; everything else is triage. Groups never
+                                           mix levels. See docs/peer-trust.md
   show <taskId>                            full task JSON
   working <taskId>                         mark task working
   reply <taskId> (--text T | --stdin) [--state completed|input-required|rejected|failed|working]
@@ -647,6 +655,7 @@ const SPEC = {
 	init: { ...deployOpts, ...tunnelOpts, tunnel: B, "dry-run": B, json: B }, deploy: deployOpts,
 	wake: { "peer-id": S, "policy-file": S, policy: S, stage: S, ...deployOpts, "local-url": S, json: B, url: S, "reference-file": S, "reference-env": S, clear: B, version: S, agent: S, "control-url": S, "key-header": S, "key-file": S, "key-env": S, "key-stdin": B, "hmac-secret-file": S, "hmac-secret-env": S, "access-client-id-file": S, "access-client-id-env": S, "access-client-secret-file": S, "access-client-secret-env": S }, tunnel: { ...tunnelOpts, preset: S, "hermes-route": S, "hmac-secret-stdin": B, json: B },
 	inbox: { context: S, from: S, all: B, json: B, "allow-os-consent": B },
+	trust: { policy: S, input: S, json: B },
 	reply: { "wait-reason": S, "wait-note": S, text: S, stdin: B, state: { type: "string", default: "completed" }, artifact: B, "artifact-name": { type: "string", default: "response" }, force: B, wake: S, intent: S },
 	history: { "allow-os-consent": B, from: S, n: { type: "string", short: "n", default: "50" }, json: B },
 	token: { rotate: B, json: B },
@@ -791,6 +800,7 @@ export async function main(argv) {
 			return;
 		}
 		case "inbox": return cmd.inbox(o);
+		case "trust": return cmd.trustCheck(p, o);
 		case "show": return cmd.show(need(p[0], "show <taskId>"));
 		case "working": return cmd.working(need(p[0], "working <taskId>"));
 		case "reply":
