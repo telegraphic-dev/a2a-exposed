@@ -1,0 +1,21 @@
+worker/src/pairing-ownership.ts
+  s_e7bdcca4f4eb68::t_d8f97540f9e22e 1-25
+worker/test/pairing-ownership.test.ts
+  s_e7bdcca4f4eb68::t_df026a95db0e69 1-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "351e5cfed0f6f758e598fbc50426ffe0d94d185e",
+  "prompts": {},
+  "sessions": {
+    "s_e7bdcca4f4eb68": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a221c6-a391-7ed1-93af-fa5c80b154e2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
