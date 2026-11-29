@@ -907,6 +907,14 @@ test("owned trust requires private proof of the exact hosted device grant and cu
 	assert.equal((await bob("PUT", change, { expectedTrust: "owned", peerTrust: "untrusted", peerIncarnation: first.peerIncarnation }, "human")).status, 409);
 	assert.equal((await send("owned-after-promotion")).status, 200);
 	assert.deepEqual((await bob("GET", "/owner/history/owned-context")).body.map((row: { peerTrust: string }) => row.peerTrust), ["untrusted", "untrusted", "owned"]);
+	assert.equal((await alice("POST", attestation, { origin, proof: await pairingOwnershipProof(lookalike.device_code) })).body.attested, true);
+	assert.equal((await bob("POST", `/owner/pairing/${lookalike.user_code}/approve`, { peerTrust: "untrusted" }, "human")).body.peerTrust, "untrusted");
+	const later = await form("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: lookalike.device_code }, "203.0.113.152");
+	assert.equal(later.status, 200);
+	const laterLabel = (await later.json() as { peer_label: string }).peer_label;
+	const untrusted = (await bob("GET", "/owner/peers")).body.find((row: { label: string }) => row.label === laterLabel);
+	assert.equal(untrusted.peerTrust, "untrusted");
+	assert.deepEqual(untrusted.trustOptions, ["untrusted", "trusted", "owned"]);
 });
 
 test("TenantStore.deleteStorage wipes the object and a second call succeeds", async (t) => {

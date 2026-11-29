@@ -20,7 +20,7 @@ test("deployment configuration composes hosted and relay bindings with explicit 
 	for (const value of ["0", "true", "yes"]) assert.equal(config({ A2A_HTTP_RELAY: value }).env.HTTP_RELAY, undefined);
 	for (const mode of [{}, { TENANCY: "host" }]) {
 		assert.equal(config(mode).env.PAIRING_TRUST_ENABLED, undefined);
-		assert.equal(config({ ...mode, PAIRING_TRUST_ENABLED: "1" }).env.PAIRING_TRUST_ENABLED.value, "1");
+		assert.equal(config({ ...mode, PAIRING_TRUST_ENABLED: "1" }).env.PAIRING_TRUST_ENABLED?.value, mode.TENANCY === "host" ? "1" : undefined);
 		for (const value of ["0", "true", " 1", "1 "]) assert.equal(config({ ...mode, PAIRING_TRUST_ENABLED: value }).env.PAIRING_TRUST_ENABLED, undefined);
 		assert.equal(config(mode).env.A2A_SEALED_ENABLED, undefined);
 		assert.equal(config({ ...mode, A2A_SEALED_ENABLED: "0" }).env.A2A_SEALED_ENABLED, undefined);

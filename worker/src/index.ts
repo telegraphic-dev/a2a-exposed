@@ -3043,7 +3043,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 		if (m === "GET") {
 			const rows = await ctx.DB.prepare("SELECT p.label, p.created_at, p.revoked_at, p.source, p.peer_incarnation, p.peer_trust, p.peer_trust_source, p.user_code, p.client_name, p.card_url, p.claimed_card_url, p.sealed_requester, p.sealed_responder, e.instance_id AS revoke_peer_instance, s.instance_id AS revoke_source_instance FROM peers p LEFT JOIN message_event_peers e ON e.label=p.label AND e.active=1 CROSS JOIN message_event_source s WHERE s.singleton=1 ORDER BY p.created_at").all();
 			return json(await Promise.all((rows.results as Json[]).map(async (r) => ({ ...await currentTrustFields(ctx, !r.revoked_at && r.source === "pairing" ? r.peer_incarnation : null, r.peer_trust, r.peer_trust_source, undefined, checkOwner),
-					...(checkOwner && !r.revoked_at && r.source === "pairing" && validPeerIncarnation(r.peer_incarnation) ? {
+					...(checkOwner && ctx.mode === "host" && !r.revoked_at && r.source === "pairing" && validPeerIncarnation(r.peer_incarnation) ? {
 						trustOptions: await checkOwner(r.peer_trust_source) ? [...OWNER_TRUST_OPTIONS, "owned"] : OWNER_TRUST_OPTIONS,
 					} : {}), label: r.label, revokeIncarnation: await peerRevokeSnapshot(r.revoke_peer_instance,r.revoke_source_instance), created_at: r.created_at, revoked_at: r.revoked_at, source: r.source, user_code: r.user_code ? P.formatUserCode(r.user_code) : null, client_name: r.client_name, card_url: r.card_url || null,
 					// An active encrypted key pairing also lists `sealed: true` and the safety code computed from its stored public
@@ -3956,7 +3956,7 @@ async function ownerPairing(req: Request, ctx: TenantContext, ectx: ExecutionCon
 				agentCardUrl: r.agent_card_url, ip: r.ip, country: r.country, createdAt: new Date(r.created_ms).toISOString(),
 				expiresAt: new Date(r.expires_ms).toISOString(), verificationUriComplete: `${oauthUrls(ctx).page}?user_code=${P.formatUserCode(r.user_code)}`,
 				replacesLabel: r.replaces_label || null,
-				...(ctx.pairingTrustEnabled ? { trustOptions: r.replaces_label ? ["untrusted"] : await checkOwner(r.peer_trust_source) ? [...OWNER_TRUST_OPTIONS, "owned"] : OWNER_TRUST_OPTIONS } : {}),
+				...(ctx.pairingTrustEnabled ? { trustOptions: r.replaces_label || ctx.mode !== "host" ? ["untrusted"] : await checkOwner(r.peer_trust_source) ? [...OWNER_TRUST_OPTIONS, "owned"] : OWNER_TRUST_OPTIONS } : {}),
 				...(r.identity_key ? { identityFingerprint: await A.fingerprint(String(r.identity_key)) } : {}),
 				// public-only: a key pairing is flagged with its safety code; bundles and keys are never listed here
 				...(r.sealed_requester ? { sealed: true, safetyCode: await SealedKeys.requestSafetyCode(r), safetyEmoji: await SealedKeys.requestSafetyEmoji(r) } : {}) }))) });

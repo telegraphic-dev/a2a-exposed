@@ -1377,7 +1377,7 @@ test("owner bearer cannot elevate pairing trust; attribution binds to the token 
  const s = setup({ PAIRING_TRUST_ENABLED: "1", PAIRING_APPROVAL: "agent", WAKE_PRESET: "openbot", WAKE_HMAC_SECRET: "synthetic-wake-signing-secret" }); t.after(s.restore);
  const d = (await s.start({client_name: "Barry", peerTrust: "owned"}, "203.0.113.51")).data;
  const approve = `/owner/pairing/${d.user_code}/approve`;
- assert.deepEqual((await s.owner("GET", "/owner/pairing")).data.pending[0].trustOptions, ["untrusted", "trusted"]);
+ assert.deepEqual((await s.owner("GET", "/owner/pairing")).data.pending[0].trustOptions, ["untrusted"]);
  assert.equal((await s.owner("POST", approve, {peerTrust: "owned"})).status, 403);
  assert.equal((await s.call("POST", approve, {json: {peerTrust: "trusted"}})).status, 401);
  assert.equal((await s.owner("POST", approve, {peerTrust: "trusted"})).status, 403);
