@@ -1,0 +1,22 @@
+cli/test/peer-trust.test.mjs
+  s_e7bdcca4f4eb68::t_fc49cda229d298 139,143,171-175
+  s_e7bdcca4f4eb68::t_7bd55d0baf5885 176
+cli/lib/commands.mjs
+  s_e7bdcca4f4eb68::t_fc49cda229d298 608-613
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "df40e7537fb1b4ea2137266db0bac77b6b410d36",
+  "prompts": {},
+  "sessions": {
+    "s_e7bdcca4f4eb68": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a221c6-a391-7ed1-93af-fa5c80b154e2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
