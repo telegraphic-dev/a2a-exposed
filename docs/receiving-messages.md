@@ -192,7 +192,7 @@ The CLI path, when you use it, needs all of the following. Each fire is a new cl
 3. Set `A2A_BASE_URL` and `A2A_OWNER_TOKEN` on the routine's cloud environment, not only in a prompt. The owner token can read, reply, and manage peers. Use a dedicated environment.
 4. Set network access to Custom and allow the Worker's exact hostname. Trusted access returns `403` with `x-deny-reason: host_not_allowed`. Keep the default package-manager list so npm works. Do not allow `*.workers.dev`.
 5. The wake hint runs `npx -y a2a-exposed@latest`. Node 22 is pre-installed. Check that it is 22.18+.
-6. The fire text arrives in a `routine-fire-payload` block marked untrusted. The saved prompt has to tell the session to act on it.
+6. The fire text arrives in a `routine-fire-payload` block marked untrusted. The saved prompt has to tell the session to act on it. The prompt and the block arrive as two separate turns, so the prompt must do nothing on the turn without the block, or each wake runs twice.
 
 `wake test` returning 2xx means a session started. Open the run and confirm the `inbox` command ran.
 
