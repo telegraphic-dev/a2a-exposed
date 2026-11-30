@@ -51,9 +51,11 @@ const exact = (v: any, keys: string[]) => v && typeof v === "object" && !Array.i
 export function envelopeOf(message: any): any | null {
  return message?.extensions?.includes(SEALED_URI) ? message.parts?.[0]?.data : null;
 }
-export async function verifyMessage(message: any, requester: any, responder: any): Promise<any> {
+export async function verifyMessage(message: any, requester: any, responder: any, kind: "message" | "status" = "message"): Promise<any> {
+ const role = kind === "status" ? "agent" : "user";
+ const state = kind === "status" ? "completed" : null;
  const bad = () => { throw Error("invalid sealed message"); };
- if (!exact(message, ["kind", "role", "messageId", "contextId", "parts", "extensions", ...(message.taskId === undefined ? [] : ["taskId"])]) || message.kind !== "message" || message.role !== "user" || canonical(message.extensions) !== canonical([SEALED_URI]) || message.parts?.length !== 1) bad();
+ if (!exact(message, ["kind", "role", "messageId", "contextId", "parts", "extensions", ...(message.taskId === undefined ? [] : ["taskId"])]) || message.kind !== "message" || message.role !== role || canonical(message.extensions) !== canonical([SEALED_URI]) || message.parts?.length !== 1) bad();
  const part = message.parts[0];
  if (!exact(part, ["kind", "data", "metadata"]) || part.kind !== "data" || canonical(part.metadata) !== canonical({ [SEALED_URI]: { v: 1 } })) bad();
  const e = part.data;
@@ -61,7 +63,7 @@ export async function verifyMessage(message: any, requester: any, responder: any
  const h = e.header;
  if (!exact(h, ["from", "to", "contextId", "messageId", "taskId", "role", "state", "kind", "sentAt", "commitment"])) bad();
  const identity = (b: any) => ({ cardUrl: b.cardUrl, identityKey: b.identityKey, keyId: b.keyId });
- if (canonical(h.from) !== canonical(identity(requester)) || canonical(h.to) !== canonical(identity(responder)) || h.role !== "user" || h.kind !== "message" || h.state !== null || h.contextId !== message.contextId || h.messageId !== message.messageId || h.taskId !== (message.taskId ?? null)) bad();
+ if (canonical(h.from) !== canonical(identity(requester)) || canonical(h.to) !== canonical(identity(responder)) || h.role !== role || h.kind !== kind || h.state !== state || h.contextId !== message.contextId || h.messageId !== message.messageId || h.taskId !== (message.taskId ?? null)) bad();
  for (const id of [h.contextId, h.messageId, ...(h.taskId === null ? [] : [h.taskId])]) if (typeof id !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(id)) bad();
  if (typeof h.sentAt !== "string" || !Number.isFinite(Date.parse(h.sentAt)) || new Date(h.sentAt).toISOString() !== h.sentAt || Date.parse(h.sentAt) > Date.now() + 300000 || Date.parse(h.sentAt) < Date.now() - 30 * 86400000) bad();
  const bytes = (v: any, size?: number) => {

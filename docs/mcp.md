@@ -62,9 +62,10 @@ Tools cannot grant consent, choose a key store or fall back to file keys.
 | --- | --- | --- |
 | `list_peers` | none | Local aliases, pin mirror and whether a credential is configured; no tokens |
 | `send` | `to`, `text` (up to 200000 characters within the encrypted content byte limit); optional `contextId`, `taskId`, `protocol` (`0.3` or `1.0`) | Locally sealed delivery and sender-history status, plus original IDs |
+| `reply` | `taskId`, `from`, `requestMessageId`, `text` | One locally sealed completed reply on the original task. The original sender polls it. |
 | `inbox` | optional `contextId`, `from`, `all` | All matching open pages (or retained rows with `all`), with verified content opened locally |
 | `outbound` | `to`, `taskId` | Locally verified stored sealed snapshot; requires owner configuration |
-| `poll_outbound` | `to`, `taskId` | Fetch at the selected pinned peer, open locally and save ciphertext tracking best-effort |
+| `poll_outbound` | `to`, `taskId` | Fetch at the selected pinned peer, open locally and save ciphertext tracking best-effort. `signedReply` binds the reply to the original local send record. |
 | `history` | `contextId`; optional `from`, `limit` (1–200, default 50) | Verified sent/received history after process restart |
 
 Use `list_peers` before selecting an alias for `send`. Send requires an active
@@ -79,8 +80,11 @@ remains unauthenticated. Poll reads at most 20 encrypted history messages. Use
 `history` for older or longer conversations. A missing tracking record still
 allows polling with the original task ID; no send is retried.
 
-Local MCP provides no `reply`, pairing approval, trust
-change, token administration, push registration or plaintext-send tool.
+To `reply`, use the `taskId`, incoming peer label (`from`), and verified
+`messageId` (`requestMessageId`) from the latest encrypted `inbox` row. On a
+compatible Worker, the sender opens the completed reply using `poll_outbound`
+with the original task ID. See [reply prerequisites](local-key-pairing.md#reply-on-the-original-encrypted-task).
+Pairing approval, trust changes and token administration stay outside local MCP.
 Check pairing requests separately with the CLI `pair list --json`.
 
 Read results have `rows`, `untrustedPeerContent: true` and
@@ -152,7 +156,7 @@ MCP access in the associated ChatGPT workspace.
    it, enable the tunnel client's `stdio_send_initialized_notification` option.
 3. Add the private connection in the cloud client and give it a distinct
    name. Check `list_peers` for encryption enabled and the expected pinned
-   aliases. Use that connection for `send`, `inbox`, `history` and outbound
+   aliases. Use that connection for `send`, `reply`, `inbox`, `history` and outbound
    reads. If the runner is unreachable or reports a missing key or pin, restore
    access to the original runner and pairing before retrying. If delivery is
    uncertain, reconcile using the original message ID as described above.

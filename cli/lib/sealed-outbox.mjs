@@ -2,6 +2,7 @@
 // and public routing only, never opened content. It exists before the first network byte,
 // so an uncertain outcome can be reconciled by re-submitting the same bytes and message ID.
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import * as C from "./config.mjs";
 import { CliError } from "./a2a.mjs";
@@ -100,4 +101,27 @@ export function list() {
   catch (error) { if (error?.code !== "outbox_damaged") throw error; return { messageId: id, state: "damaged", next: damaged(id) }; }
  }).sort((a, b) => String(b.updated ?? "").localeCompare(String(a.updated ?? "")));
  return { records: rows.slice(0, MAX_LIST), truncated: rows.length > MAX_LIST };
+}
+
+// Publish a complete, ciphertext-only observation with an atomic no-replace link.
+// Repeated polls can read the same reply. A different valid snapshot for the same
+// local task is held, including across CLI/MCP processes and restarts.
+export function rememberPolledReply(key, digest) {
+ const dir = folder(false);
+ if (!dir || !/^[a-f0-9]{64}$/.test(key) || !/^[A-Za-z0-9_-]{43}$/.test(digest))
+  fail("The local reply observation could not be saved. Content withheld.", "reply_observation_unavailable");
+ const file = path.join(dir, key + ".reply-observation");
+ const temp = file + "." + randomUUID();
+ try {
+  writeExclusive(temp, digest);
+  try { fs.linkSync(temp, file); syncDir(dir); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > 64 || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) throw Error();
+  if (JSON.parse(fs.readFileSync(file, "utf8")) !== digest)
+   fail("A different signed reply was already observed for this task. Content withheld.", "reply_conflict");
+ } catch (error) {
+  if (error instanceof CliError) throw error;
+  fail("The local reply observation could not be saved or read. Content withheld.", "reply_observation_unavailable");
+ } finally { try { fs.unlinkSync(temp); } catch {} }
 }

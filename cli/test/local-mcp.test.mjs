@@ -16,14 +16,14 @@ async function ready(execute) {
  assert.equal(await handle({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
  return handle;
 }
-test("stdio MCP negotiates lifecycle, lists only bounded local send/read tools", async () => {
+test("stdio MCP negotiates lifecycle, lists only bounded local encrypted tools", async () => {
  const handle = session();
  assert.equal((await handle(request("tools/list"))).error.code, -32000);
  assert.deepEqual((await handle(request("ping"))).result, {});
  assert.equal((await handle({ ...initialize, params: { ...initialize.params, protocolVersion: "future" } })).result.protocolVersion, "2025-11-25");
  await handle({ jsonrpc: "2.0", method: "notifications/initialized" });
  const names = (await handle(request("tools/list"))).result.tools.map(t => t.name);
- assert.deepEqual(names, ["list_peers", "send", "inbox", "history", "outbound", "poll_outbound"]);
+ assert.deepEqual(names, ["list_peers", "send", "reply", "inbox", "history", "outbound", "poll_outbound"]);
  assert.equal(TOOLS.find(t => t.name === "inbox").annotations.readOnlyHint, false);
  assert.equal((await handle(request("tools/list", { cursor: "bad" }))).error.code, -32602);
  assert.equal((await handle([])).error.code, -32600);
@@ -58,7 +58,7 @@ test("tool input rejects hidden admin/config/consent choices before execution", 
  const handle = await ready(async (...args) => { calls.push(args); return { delivered: true }; });
  for (const [name, args] of [["send", {}], ["send", { to: "bob", text: "x", protocol: "2" }], ["send", { to: "bob", text: "x", token: "secret" }], ["send", { to: "bob", text: "x", "allow-os-consent": true }], ["history", { contextId: "a", limit: 201 }], ["history", { contextId: "a", limit: 1.5 }], ["inbox", { all: "true" }], ["reply", { text: "x" }], ["pair_approve", {}]]) {
   const response = await handle(request("tools/call", { name, arguments: args }));
-  if (["reply", "pair_approve"].includes(name)) assert.equal(response.error.code, -32602);
+  if (name === "pair_approve") assert.equal(response.error.code, -32602);
   else { assert.equal(response.result.isError, true); assert.match(response.result.content[0].text, new RegExp(name)); }
  }
  const missing = await handle(request("tools/call", { name: "send", arguments: { text: "private-input-not-echoed" } }));

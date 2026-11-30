@@ -1,5 +1,6 @@
 // Thin local CLI path. The Worker sees public routing and authenticated ciphertext only.
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import * as C from "./config.mjs";
 import { CliError, checkId, fetchCard, httpJson, newId, pickEndpoint } from "./a2a.mjs";
 import { owner, peerToken } from "./commands.mjs";
@@ -59,6 +60,51 @@ async function readInput() {
  } catch (error) { if (error instanceof CliError) throw error; fail("Could not read piped input. Nothing was sent."); }
  return Buffer.concat(chunks).toString("utf8");
 }
+const requestDigest = (api, envelope) => createHash("sha256").update(api.canonicalJSON(envelope)).digest("base64url");
+
+export async function sealedReply(taskId, o, { emit = value => console.log(JSON.stringify(value, null, 2)) } = {}) {
+ gate();
+ const tid = checkId(taskId, "taskId"), requestId = checkId(o["request-message"], "request message ID");
+ if (!o.from || !/^[A-Za-z0-9_-]{1,32}$/.test(o.from)) fail("Select the inbound peer label from inbox --json (local MCP: inbox).");
+ if ((o.state !== undefined && o.state !== "completed") || o.artifact || o.force || o.wake !== undefined || o.intent !== undefined || o["wait-reason"] !== undefined || o["wait-note"] !== undefined)
+  fail("A sealed reply is a completed text response read by polling. State overrides, artifacts, wake controls and force are unavailable.");
+ if (o.text === undefined && process.stdin.isTTY) fail("Supply --text or piped stdin to reply --sealed.");
+ const text = o.text ?? await readInput();
+ const base = C.get("A2A_BASE_URL").replace(/\/$/, ""), ownerToken = C.get("A2A_OWNER_TOKEN");
+ if (!base || !ownerToken) fail("Select the original inbox with --config-dir. Its owner credential is required.");
+ const path = base + "/owner/tasks/" + encodeURIComponent(tid);
+ const headers = { authorization: `Bearer ${ownerToken}` };
+ return paired(o.from, o, async ({ api, record, identity, recheck }) => {
+  const draft = {kind:"message",authorRole:"agent",parts:[{kind:"text",text,mediaType:null,metadata:{}}],metadata:{},extensions:[],referenceTaskIds:[]};
+  // Validate local text before any owner request.
+  api.validateContent({...draft,requestDigest:"A".repeat(43)}, {role:"agent",kind:"message",state:null,contextId:tid,taskId:tid,messageId:requestId});
+  const read = await httpJson(path, {headers, redirect:"error", maxResponseBytes:24 * 1024 * 1024});
+  const task = read.data;
+  if (read.status !== 200 || task?.id !== tid || task.from !== o.from || !Array.isArray(task.history)) fail("Could not read the exact inbound task for the selected peer.");
+  const last = task.history.findLast(message => message?.role === "user");
+  if (last?.messageId !== requestId) fail("The latest request changed. Read inbox or history before replying.");
+  // Strip only the owner view's local annotations before checking the exact signed carrier.
+  const {peerTrust,peerIncarnation,...carrier} = last;
+  const original = api.readMessageCarrier(api.canonicalJSON(carrier), "0.3"), h = original.header;
+  if (h.role !== "user" || h.kind !== "message" || h.state !== null || h.messageId !== requestId ||
+      h.contextId !== task.contextId || (h.taskId !== null && h.taskId !== tid)) fail(sealedFailure, "binding_mismatch");
+  api.validateContent(await api.open({envelope:original, identity, sender:record.bundle, recipient:identity.bundle, expected:binding(h)}),h);
+  const digest = requestDigest(api, original);
+  const b = {contextId:h.contextId,taskId:tid,messageId:newId(),role:"agent",kind:"status",state:"completed"};
+  const content = api.validateContent({kind:"snapshot",authorRole:"agent",revision:0,previousDigest:null,state:"completed",
+   statusMessage:{...draft,requestDigest:digest},artifacts:[],metadata:{},terminal:true,requestDigest:digest}, b);
+  const envelope = await api.seal({identity,recipient:record.bundle,binding:b,content});
+  recheck();
+  let stored;
+  try { stored = await httpJson(path + "/sealed-reply", {method:"POST",headers,body:{requestMessageId:requestId,envelope},redirect:"error",maxResponseBytes:16384}); }
+  catch { fail("The encrypted reply outcome is unknown. Ask the original sender to poll the task; do not send another reply.", "reply_unknown"); }
+  if (stored.status !== 200 || stored.data?.taskId !== tid || stored.data?.contextId !== h.contextId || stored.data?.messageId !== b.messageId || stored.data?.delivery !== "poll-only")
+   fail(stored.status === 409 ? "The task, latest request, or pairing changed. Read inbox/history and ask the original sender to poll before trying again." : "Encrypted reply was not confirmed. Ask the original sender to poll before trying again.", "reply_not_confirmed");
+  const result = {taskId:tid,contextId:h.contextId,messageId:b.messageId,encrypted:true,serverReadable:false,delivery:"poll-only"};
+  emit(result); return result;
+ });
+}
+
 export async function send(o, { emit = value => console.log(JSON.stringify(value, null, 2)) } = {}) {
  // Every --recover lands here, also from an ordinary config, so it can never become a new send.
  if (o.recover !== undefined && process.env.A2A_SEALED_ENABLED !== "1") fail("send --recover reconciles only encrypted sends, in the config directory that sealed the original, with A2A_SEALED_ENABLED=1. Nothing was sent, and no new message is sent in its place.", "recover_unavailable");
@@ -280,7 +326,7 @@ export async function recovery(taskId, o, { poll = false, emit = value => consol
  if (poll && !token) fail("The paired peer token is missing; inspect peers list --json. No request was made.");
  const rec = await trackingRecord(tid, poll);
  if (rec && (rec.peer !== o.to || typeof rec.contextId !== "string")) fail("Outbound tracking does not match the selected peer. Preserve the original task/context IDs; select the original alias with peers list --json. No request was made.");
- return paired(o.to, o, async ({ api, identity, record, recheck }) => {
+ return paired(o.to, o, async ({ api, identity, record, pin, recheck }) => {
   let task = rec?.task, protocol = rec?.protocol, url;
   if (poll) {
    [url, protocol] = pickEndpoint(pe.url, await fetchCard(pe.url), o.proto);
@@ -288,7 +334,7 @@ export async function recovery(taskId, o, { poll = false, emit = value => consol
    recheck();
    if (api.canonicalJSON(C.loadPeers()[o.to]) !== api.canonicalJSON(pe) || C.get(pe.token_env) !== token) fail(sealedFailure);
    const id = newId(); let response;
-   try { response = await httpJson(url, { redirect: "error", maxResponseBytes: 1024 * 1024, body: { jsonrpc: "2.0", id, method: protocol === "1.0" ? "GetTask" : "tasks/get", params: { id: tid, historyLength: 20 } }, headers: { authorization: `Bearer ${token}`, "A2A-Version": protocol, "A2A-Extensions": URI } }); }
+   try { response = await httpJson(url, { redirect: "error", maxResponseBytes: 24 * 1024 * 1024, body: { jsonrpc: "2.0", id, method: protocol === "1.0" ? "GetTask" : "tasks/get", params: { id: tid, historyLength: 20 } }, headers: { authorization: `Bearer ${token}`, "A2A-Version": protocol, "A2A-Extensions": URI, ...(protocol === "0.3" ? { "X-A2A-Extensions": URI } : {}) } }); }
    catch { fail("Encrypted poll failed. Preserve the original task/context/message IDs; ask the recipient's owner to check history. Do not resend."); }
    if (response.status !== 200 || response.data?.jsonrpc !== "2.0" || response.data.id !== id || response.data.error || response.headers?.get("A2A-Extensions") !== URI) fail("Encrypted poll was not verified. Preserve the original IDs; ask the recipient's owner to check history. No automatic retry or plaintext fallback.");
    task = response.data.result;
@@ -307,8 +353,35 @@ export async function recovery(taskId, o, { poll = false, emit = value => consol
    return { taskId: tid, contextId: task.contextId, peer: o.to, dir: h.from.keyId === identity.bundle.keyId ? "out" : "in", sealed: envelope };
   });
   const opened = await openRows(rows, o, { historical: !poll, markFailure: false });
+  let signedReply;
+  if (poll && Array.isArray(task.status?.message?.extensions) && task.status.message.extensions.includes(URI)) {
+   const envelope = api.readMessageCarrier(api.canonicalJSON(task.status.message), protocol), h = envelope.header;
+   if (h.contextId !== task.contextId || h.taskId !== tid || h.role !== "agent" || h.kind !== "status" ||
+       h.state !== "completed" || taskState(task) !== h.state) fail(sealedFailure, "binding_mismatch");
+   const content = api.validateContent(await api.open({envelope,identity,sender:record.bundle,recipient:identity.bundle,expected:binding(h)}),h);
+   let matchedRequestId;
+   for (let i = 0; i < envelopes.length; i++) {
+    const request = envelopes[i];
+    if (!opened[i].locallyOpened || opened[i].dir !== "out" || request.header.kind !== "message" ||
+        await requestDigest(api, request) !== content.requestDigest) continue;
+    const original = outbox.read(request.header.messageId);
+    const originalMatched = original.alias === o.to && original.endpoint === url && original.localId === record.localId &&
+      original.pinDigest === pin.current_digest && original.state === "delivered" && original.taskId === tid &&
+      original.contextId === task.contextId && api.canonicalJSON(original.envelope) === api.canonicalJSON(request);
+    if (originalMatched) { matchedRequestId = original.messageId; break; }
+   }
+   if (!matchedRequestId || content.revision !== 0 || content.previousDigest !== null || !content.statusMessage ||
+       content.statusMessage.parts.some(part => part.kind !== "text") || content.artifacts.length !== 0)
+    fail("Could not bind the signed reply to the original local send record. Content withheld; preserve the original task and pairing.", "reply_binding_mismatch");
+   recheck();
+   const observationKey = createHash("sha256").update(api.canonicalJSON([
+    "sealed task reply v1", identity.bundle.identityKey, record.bundle.identityKey, url, task.contextId, tid,
+   ])).digest("hex");
+   outbox.rememberPolledReply(observationKey, requestDigest(api, envelope));
+   signedReply = {messageId:h.messageId,requestMessageId:matchedRequestId,state:h.state,text:content.statusMessage.parts.map(part=>part.text).join("\n"),untrustedPeerContent:true};
+  }
   recheck();
-  const result = { taskId: tid, contextId: task.contextId, state: taskState(task), encrypted: true, serverReadable: false, taskStateAuthenticated: false,
+  const result = { taskId: tid, contextId: task.contextId, state: taskState(task), encrypted: true, serverReadable: false, taskStateAuthenticated: false, ...(signedReply ? {signedReply} : {}),
    rows: opened.map(({ taskId, contextId, peer, dir, text, messageId, messageIdAuthenticated, locallyOpened, historical, reason, next }) => ({ taskId, contextId, peer, dir, text, messageId, messageIdAuthenticated, locallyOpened, historical, reason, next })) };
   if (poll && opened.some(row => !row.locallyOpened)) {
    result.outboundSaved = false; result.next = "Encrypted poll returned refused rows. Tracking was not updated. Follow each row's next step and preserve the original IDs; do not resend.";

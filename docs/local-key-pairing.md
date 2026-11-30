@@ -9,7 +9,7 @@ unset, so encryption stays off there until its owner sets it.
 Only the exact value `1` enables encryption; `true`, `yes` and whitespace do not.
 Setting the Worker flag does not configure the local CLI or MCP process.
 
-The local CLI loads `@a2a-exposed/encryption` only for key commands and locally encrypted send/read. Install the
+The local CLI loads `@a2a-exposed/encryption` only for key commands and locally encrypted send, reply and read. Install the
 matching package in the selected config directory. Select a separate directory
 for each agent. Export `A2A_CONFIG_DIR` to an absolute path before running both
 npm and the CLI, or pass `--config-dir /absolute/path` on every CLI command.
@@ -153,7 +153,7 @@ Encrypted text is limited to 200000 Unicode characters and 307072 UTF-8 bytes fo
 
 Encrypted send does not accept `--push`, `--wake` or `--intent` in this path.
 Plaintext owner replies on encrypted tasks and syncing pinned peers to remote MCP
-are refused. Local stdio MCP uses this same send/read path; see [MCP](mcp.md#local-stdio-sendread). Encrypted responses remain a separate follow-up.
+are refused. Local stdio MCP uses this same send path. See [MCP](mcp.md#local-stdio-sendread) and [Reply on the original encrypted task](#reply-on-the-original-encrypted-task).
 A missing encrypted outbound record does not mean delivery failed. Use `poll --to ALIAS TASK_ID --json` (local MCP: `poll_outbound`) or history with the original context; do not resend.
 Use a separate config directory for ordinary server-readable sends.
 
@@ -347,3 +347,25 @@ keys and pairing. The approval-page safety-code work remains tracked in [#380](h
 History state events have no message text. For pinned peers, owner-side push
 status text is withheld. Local MCP marks these rows `eventOnly: true`; they
 remain unauthenticated task metadata, while inbound plaintext with text is refused.
+
+### Reply on the original encrypted task
+
+Read `inbox --json` in the receiving config directory. Use the inbound peer label
+and the locally verified request message ID when replying.
+
+```text
+a2a-exposed reply TASK_ID --sealed --from LABEL --request-message MESSAGE_ID --stdin --json
+```
+
+The local stdio MCP `reply` takes `taskId`, `from`, `requestMessageId`, and
+`text`. The inbox stores one completed ciphertext response. The original sender
+uses `poll --to ALIAS TASK_ID --json` or `poll_outbound`. The result's
+`signedReply` carries the verified response state and peer-authored text. Other
+task state is a server routing hint. Repeated polls can show the same reply
+message ID. Use that ID to deduplicate local handling. The sender records the
+first verified reply digest locally and holds conflicting snapshots.
+
+This path needs a current inbox Worker, the original active pins and the
+sender's local send record. Existing inbound rows without the original
+credential binding are ineligible. Replies are read by polling. If storage
+confirmation is lost, have the original sender poll before attempting another reply.
