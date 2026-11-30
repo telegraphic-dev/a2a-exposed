@@ -1,0 +1,42 @@
+docs/cli-mcp-parity.md
+  s_e7bdcca4f4eb68::t_1c1bee019bae40 136-137
+worker/src/mcp-portable-skills-catalog.json
+  s_1f0ebc3f3410aa::t_f1d9b77cc91ad8 90-91,128
+skills/a2a-exposed/references/messaging.md
+  s_1f0ebc3f3410aa::t_b6cac13195c5b3 131-136
+cli/lib/local-mcp.mjs
+  s_1f0ebc3f3410aa::t_ae5bf062494b21 18,146,165
+  s_1f0ebc3f3410aa::t_39b0a9f54fd1e7 12-17,19,125,133-135,140-145,147-153,159-161
+  s_1f0ebc3f3410aa::t_f5d061cebe24a6 136-139,154-158
+cli/test/local-mcp.test.mjs
+  s_1f0ebc3f3410aa::t_f5d061cebe24a6 32-55,112,116-125,131-132,137-139
+docs/mcp.md
+  s_1f0ebc3f3410aa::t_7e59507bca028d 109-112,139-152,154,161-167
+  s_e7bdcca4f4eb68::t_1c1bee019bae40 126-127,159-160,168
+  s_1f0ebc3f3410aa::t_c71555a47a6f54 35-37,128-133,138,153,155-158
+  s_1f0ebc3f3410aa::t_b6cac13195c5b3 134-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b318b705fc8fd56252c8579fb8539f33a49b781",
+  "prompts": {},
+  "sessions": {
+    "s_1f0ebc3f3410aa": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22d72-7693-7413-8242-e17e875a71df",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    },
+    "s_e7bdcca4f4eb68": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a221c6-a391-7ed1-93af-fa5c80b154e2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
