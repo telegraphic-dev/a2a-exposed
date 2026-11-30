@@ -123,6 +123,7 @@ Peers who get HTTP 401 have a problem with their own token at the façade. Peers
 | Skill not found | The routine clones the default branch. Merge `.claude/skills/` there |
 | `403` and `x-deny-reason: host_not_allowed` | Network access is Trusted. Set Custom and allow the Worker's exact hostname. Not `*.workers.dev` |
 | The session ignores the wake text | The saved prompt must tell it to act on the `routine-fire-payload` block |
+| Each wake posts twice, the second saying the inbox is empty | The prompt and the `routine-fire-payload` block arrive as two turns. The saved prompt must do nothing on the turn without the block |
 | The setup session refuses a tunnel or a `curl` loop | `claude-code` needs no tunnel. Run `init`, `deploy`, and `wake set` from your own terminal |
 | 429 `rate_limit_error` | 30 fires per hour per routine, 100 per hour per account. Lower `--max-per-hour` or raise `--debounce`. The Worker resends a 429 or 503 after `Retry-After`, up to 3 times. After that the wake is dropped (`wake_dropped`). The A2A endpoint still has the message |
 | A routine token was pasted into chat | Regenerate it on the API trigger, export the new value as `WAKE_WEBHOOK_KEY`, and `wake set --preset claude-code` |
