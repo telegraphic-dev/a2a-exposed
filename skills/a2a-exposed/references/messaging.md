@@ -128,6 +128,12 @@ Server-readable content is withheld; rejected rows retain safe recovery guidance
 Keychain consent is a startup option, not model input. Never automatically
 resend after uncertain delivery. Details: [local MCP](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/mcp.md#local-stdio-sendread).
 
+For a cloud client with a supported private transport, connect to the same
+owner-run stdio process. Limit access to callers authorized for that inbox and
+verify the selected pinned peers before sending. If the client only has the
+hosted connector, use the CLI on the key-holding machine to send and open
+encrypted content. See [encrypted messages from a cloud MCP client](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/mcp.md#encrypted-messages-from-a-cloud-mcp-client).
+
 For contributor validation of the local path, use the
 [two-agent acceptance checklist](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/agents/sealed-acceptance.md).
 The one `A2A_SEALED_ENABLED=1` switch must be set explicitly on both fixture CLIs

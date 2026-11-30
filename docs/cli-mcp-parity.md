@@ -133,6 +133,8 @@ This page tracks what an owner or agent can do on each a2a.exposed surface, so t
 Local encrypted history preserves text-free state and push events as unauthenticated
 metadata; stdio MCP returns `eventOnly: true` for these rows and withholds push
 status text. Inbound plaintext with text still fails for a pinned peer.
+Cloud MCP clients with a supported private transport can call the owner-run
+stdio server. See [encrypted messages from a cloud MCP client](mcp.md#encrypted-messages-from-a-cloud-mcp-client).
 
 Committed-message source/incarnation reads are owner API and hosted owner-RPC reads only;
 there is no CLI command or MCP tool for them. The optional callback library is not

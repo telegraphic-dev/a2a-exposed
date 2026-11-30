@@ -25,10 +25,33 @@ test("stdio MCP negotiates lifecycle, lists only bounded local send/read tools",
  const names = (await handle(request("tools/list"))).result.tools.map(t => t.name);
  assert.deepEqual(names, ["list_peers", "send", "inbox", "history", "outbound", "poll_outbound"]);
  assert.equal(TOOLS.find(t => t.name === "inbox").annotations.readOnlyHint, false);
- assert.equal((await handle(initialize)).error.code, -32602);
  assert.equal((await handle(request("tools/list", { cursor: "bad" }))).error.code, -32602);
  assert.equal((await handle([])).error.code, -32600);
  assert.equal((await handle(request("resources/list"))).error.code, -32601);
+});
+test("stateless MCP checks version and capabilities on each request without arming the legacy handshake", async () => {
+ const versionKey = "io.modelcontextprotocol/protocolVersion";
+ const capabilitiesKey = "io.modelcontextprotocol/clientCapabilities";
+ const version = "2026-07-28";
+ const params = { _meta: { [versionKey]: version, [capabilitiesKey]: {} } };
+ let calls = 0;
+ const handle = session({}, async () => { calls++; return { peers: [] }; });
+ const tool = { name: "list_peers" };
+ const call = await handle(request("tools/call", { ...params, ...tool }));
+ assert.deepEqual(call.result.structuredContent, { peers: [] });
+ assert.equal(call.result.resultType, "complete");
+ assert.equal(call.result._meta["io.modelcontextprotocol/serverInfo"].name, "a2a-exposed-local");
+ const discovery = await handle(request("server/discover", params));
+ assert.deepEqual(discovery.result.supportedVersions, [version, "2025-11-25", "2025-06-18", "2025-03-26"]);
+ assert.deepEqual(discovery.result.capabilities, { tools: {} });
+ assert.deepEqual((await handle(request("tools/list", params))).result.tools, TOOLS);
+ const unsupported = await handle(request("tools/call", { ...tool, _meta: { ...params._meta, [versionKey]: "2999-01-01" } }));
+ assert.equal(unsupported.error.code, -32022);
+ assert.deepEqual(unsupported.error.data, { supported: discovery.result.supportedVersions, requested: "2999-01-01" });
+ assert.equal((await handle(request("tools/call", { ...tool, _meta: { [versionKey]: version } }))).error.code, -32602);
+ assert.equal((await handle(request("tools/call", { ...tool, _meta: { [capabilitiesKey]: {} } }))).error.code, -32602);
+ assert.equal((await handle(request("tools/call", tool))).error.code, -32000);
+ assert.equal(calls, 1);
 });
 test("tool input rejects hidden admin/config/consent choices before execution", async () => {
  const calls = [];
@@ -86,21 +109,34 @@ test("framing accepts split UTF-8 and multiple lines; stdout is only JSON-RPC", 
  await assert.rejects(wire([Buffer.alloc(1024 * 1024 + 1, 32)]), /1 MiB/);
 });
 
-test("real CLI preserves stdout framing, blocks disabled sends and creates no config", t => {
+test("real CLI handles repeated handshakes in one child, blocks disabled sends and creates no config", t => {
  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-"));
  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
  const config = path.join(dir, "new-config");
- const frames = [initialize, { jsonrpc: "2.0", method: "notifications/initialized" }, request("tools/call", { name: "send", arguments: { to: "bob", text: "never sent" } }, 2), request("tools/call", { name: "list_peers" }, 3)];
+ const frames = [
+  initialize,
+  { jsonrpc: "2.0", method: "notifications/initialized" },
+  request("tools/call", { name: "send", arguments: { to: "bob", text: "never sent" } }, 2),
+  request("tools/call", { name: "list_peers" }, 3),
+  request("initialize", { ...initialize.params, protocolVersion: "2025-06-18" }, 4),
+  request("tools/call", { name: "list_peers" }, 5),
+  { jsonrpc: "2.0", method: "notifications/initialized" },
+  request("tools/list", {}, 6),
+ ];
  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(A2A_|WAKE_|PEER_|CF_|CLOUDFLARE_|NODE_OPTIONS$)/.test(k)));
  const bin = fileURLToPath(new URL("../bin/a2a-exposed.mjs", import.meta.url));
  const result = spawnSync(process.execPath, [bin, "--config-dir", config, "mcp"], { env, input: frames.map(f => JSON.stringify(f)).join("\n") + "\n", encoding: "utf8", timeout: 10000 });
  assert.equal(result.status, 0, result.stderr);
  const lines = result.stdout.trim().split("\n").map(s => JSON.parse(s));
- assert.equal(lines.length, 3); assert.equal(lines[1].result.isError, true);
+ assert.deepEqual(lines.map(line => line.id), [1, 2, 3, 4, 5, 6]);
+ assert.equal(lines[1].result.isError, true);
  assert.match(lines[1].result.content[0].text, /disabled/);
  assert.deepEqual(lines[2].result.structuredContent.peers, []);
  assert.equal(lines[2].result.structuredContent.encryptionEnabled, false);
  assert.match(lines[2].result.structuredContent.next, /local CLI or MCP process.*inbox Worker.*exact value 1/);
+ assert.equal(lines[3].result.protocolVersion, "2025-06-18");
+ assert.deepEqual(lines[4].result, lines[2].result);
+ assert.deepEqual(lines[5].result.tools, TOOLS);
  assert.equal(fs.existsSync(config), false);
  const invalid = spawnSync(process.execPath, [bin, "--config-dir", config, "mcp", "--token", "must-not-echo"], { env, encoding: "utf8", timeout: 10000 });
  assert.equal(invalid.status, 1);assert.equal(invalid.stdout, "");assert.equal(invalid.stderr.includes("must-not-echo"), false);
