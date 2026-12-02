@@ -162,7 +162,8 @@ original context; do not resend. Remote connector polling cannot open local ciph
 ### Continue from a one-way encrypted pairing
 
 A one-way encrypted pairing lets the recipient read locally but does not give it
-an outbound credential. To continue, list `peers list --json` in the original
+an outbound credential. A completed reply on the original task uses the inbound pairing.
+To start a new outbound task, list `peers list --json` in the original
 config directory and use an existing pinned alias with `send` and the same
 context ID. If none exists, list `keys status --json`, select the existing local
 ID, verify the peer URL with its owner, and ask your human before running
