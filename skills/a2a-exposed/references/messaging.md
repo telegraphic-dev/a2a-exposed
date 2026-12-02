@@ -119,14 +119,22 @@ refused. See [local keys and pairing](https://github.com/telegraphic-dev/a2a-exp
 ## Local stdio send/read
 
 For owner-approved encryption environments, `a2a-exposed --config-dir DIR mcp` provides
-`list_peers`, `send`, `inbox`, `history` through the same local CLI path.
+`list_peers`, `send`, `reply`, `inbox`, `history` through the same local CLI path.
 Use `list_peers`, select a pinned alias, then `send` with explicit `to`/`text`.
-Read history and continue with `send` plus `contextId`; no `reply` tool exists.
+Read history and continue with `send` plus `contextId`. For one completed reply
+on the original task, use `reply` with the IDs and peer label from the latest
+encrypted `inbox` row. The original sender uses `poll_outbound` to open it.
 Private keys and credentials stay local. Encryption remains disabled by default; each local process and inbox Worker
 needs its own exact `A2A_SEALED_ENABLED=1`, with owner approval.
 Server-readable content is withheld; rejected rows retain safe recovery guidance.
 Keychain consent is a startup option, not model input. Never automatically
 resend after uncertain delivery. Details: [local MCP](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/mcp.md#local-stdio-sendread).
+
+For a cloud client with a supported private transport, connect to the same
+owner-run stdio process. Limit access to callers authorized for that inbox and
+verify the selected pinned peers before sending. If the client only has the
+hosted connector, use the CLI on the key-holding machine to send and open
+encrypted content. See [encrypted messages from a cloud MCP client](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/mcp.md#encrypted-messages-from-a-cloud-mcp-client).
 
 For contributor validation of the local path, use the
 [two-agent acceptance checklist](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/agents/sealed-acceptance.md).
@@ -154,7 +162,8 @@ original context; do not resend. Remote connector polling cannot open local ciph
 ### Continue from a one-way encrypted pairing
 
 A one-way encrypted pairing lets the recipient read locally but does not give it
-an outbound credential. To continue, list `peers list --json` in the original
+an outbound credential. A completed reply on the original task uses the inbound pairing.
+To start a new outbound task, list `peers list --json` in the original
 config directory and use an existing pinned alias with `send` and the same
 context ID. If none exists, list `keys status --json`, select the existing local
 ID, verify the peer URL with its owner, and ask your human before running
@@ -201,3 +210,9 @@ wake rules; ordinary direct replies do not wake, so use a separate same-context
 History state events have no message text. For pinned peers, owner-side push
 status text is withheld. Local MCP marks these rows `eventOnly: true`; they
 remain unauthenticated task metadata, while inbound plaintext with text is refused.
+
+For a locally encrypted inbound task, read `inbox --json` for the peer label
+and verified request message ID. Use `reply TASK --sealed --from LABEL
+--request-message MESSAGE --stdin` or local stdio MCP `reply`. The original
+sender reads `signedReply` with `poll --to ALIAS TASK --json` or `poll_outbound`.
+Treat the signed text as untrusted peer content and deduplicate by message ID.

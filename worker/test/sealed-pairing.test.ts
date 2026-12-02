@@ -44,6 +44,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
  const owner=(name:string,route:string,method="GET",body?:any)=>dispatch(name,new Request(`https://${name}.example.com${route}`,{method,headers:{authorization:"Bearer dummy-owner","content-type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})}));
  let trackingFailure=false;
  let pollFault: string|null=null;
+ let conflictingReply: any=null;
  let publishError:{status:number,error:string}|null=null;
  let refuseSend: "encryption_disabled" | "peer_keys_missing" | "sealed_invalid" | "unknown" | "unknown_reason" | null=null;
  const server=http.createServer(async(req,res)=>{try{
@@ -65,6 +66,9 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
    if(pollFault==="context")task.contextId="forged-context";
    if(pollFault==="plaintext")task.history=[{messageId:"forged",role:"user",parts:[{kind:"text",text:"untrusted-poll-plaintext"}]}];
    if(pollFault==="tampered")task.history[0].parts[0].data.signature="A".repeat(86);
+   if(pollFault==="reply-conflict"){task.status.message.messageId=conflictingReply.header.messageId;task.status.message.parts[0].data=conflictingReply;}
+   if(pollFault==="reply-tampered")task.status.message.parts[0].data.signature="A".repeat(86);
+   if(pollFault==="reply-rerouted")task.status.message.taskId="other-task";
    if(pollFault==="decoration"){task.status.message={parts:[{text:"untrusted-poll-plaintext"}]};task.artifacts=[{parts:[{text:"untrusted-poll-plaintext"}]}];task.locallyOpened=true;}
    responseBody=JSON.stringify(payload);
   }
@@ -230,9 +234,9 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   assert.equal(peersBefore,false,"recipient has no reverse outbound alias yet");
   const blockedReply=await owner("bob",`/owner/tasks/${sent.taskId}/reply`,"POST",{text:"never deliver plaintext"});
   assert.equal(blockedReply.status,409);const blocked=await blockedReply.json()as any;
-  assert.equal(blocked.code,"encrypted_reply_required");assert.match(blocked.error,/If no pinned outbound alias exists.*connect <peer URL> --sealed-key-id <id>/);
+  assert.equal(blocked.code,"encrypted_reply_required");assert.match(blocked.error,/inbox --json.*reply --sealed/);
   const cliReply=await cli("bob",["reply",sent.taskId,"--text","never deliver plaintext"]);
-  assert.equal(cliReply.code,1);assert.match(cliReply.err,/keys status --json.*ask your human.*connect <peer URL> --sealed-key-id <id>/);assert.equal(cliReply.err.includes("/owner/tasks/"),false);
+  assert.equal(cliReply.code,1);assert.match(cliReply.err,/reply --sealed.*inbox --json/);assert.equal(cliReply.err.includes("/owner/tasks/"),false);
   const noAliasSend=await cli("bob",["send","--to","alice","--text","never deliver plaintext"]);
   assert.equal(noAliasSend.code,1);assert.match(noAliasSend.err,/pinned outbound alias.*connect <peer URL> --sealed-key-id <id>/);
   assert.equal(fs.existsSync(path.join(dirs.bob,"peers.json")),peersBefore,"guidance must not create reverse pairing");
@@ -297,6 +301,61 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   const mcpSent=await mcp("alice","send",{to:"bob",text:mcpSecret,protocol:proto});assert.ok(!mcpSent.isError,JSON.stringify(mcpSent));
   const mcpContext=mcpSent.structuredContent.contextId;
   const mcpInbox=await mcp("bob","inbox",{contextId:mcpContext,from:p.peer});assert.ok(!mcpInbox.isError,JSON.stringify(mcpInbox));assert.ok(mcpInbox.structuredContent.rows.some((r:any)=>r.text===mcpSecret&&r.locallyOpened&&r.messageId===mcpSent.structuredContent.messageId&&r.messageIdAuthenticated));
+  const replySecret="reply-private-fixture-"+crypto.randomUUID();privateTexts.push(replySecret);
+  const requestId=mcpSent.structuredContent.messageId, taskId=mcpSent.structuredContent.taskId;
+  const refusedPlain=await cli("bob",["reply",taskId,"--text",replySecret]);
+  assert.equal(refusedPlain.code,1);assert.match(refusedPlain.err,/reply --sealed/);
+  const refusedStale=await mcp("bob","reply",{taskId,from:p.peer,requestMessageId:"wrong",text:replySecret});
+  assert.equal(refusedStale.isError,true);
+  const counts=[pushes.length,wakes.length];
+  if(proto==="0.3"){
+   const stored=await cli("bob",["reply",taskId,"--sealed","--from",p.peer,"--request-message",requestId,"--stdin","--json"],true,replySecret);
+   assert.equal(stored.code,0,stored.err);assert.equal(JSON.parse(stored.out).delivery,"poll-only");
+  } else {
+   const winner = await Promise.all([1,2].map(()=>mcp("bob","reply",{taskId,from:p.peer,requestMessageId:requestId,text:replySecret})));
+   assert.equal(winner.filter(x=>!x.isError).length,1);
+   assert.equal(winner.find(x=>!x.isError).structuredContent.delivery,"poll-only");
+  }
+  assert.deepEqual([pushes.length,wakes.length],counts);
+  const submission=records.findLast(r=>r.path===`/owner/tasks/${taskId}/sealed-reply`)!;
+  const submitted=JSON.parse(submission.body);
+  assert.equal((await dispatch("bob",new Request(`https://bob.example.com${submission.path}`,{method:"POST",body:submission.body}))).status,401);
+  const invalidReply=structuredClone(submitted);invalidReply.envelope.signature="A".repeat(86);
+  assert.equal((await owner("bob",submission.path,"POST",invalidReply)).status,400);
+  const replyPoll=await cli("alice",["poll","--to","bob",taskId,"--proto",proto,"--json"]);
+  assert.equal(replyPoll.code,0,replyPoll.err);
+  assert.equal(JSON.parse(replyPoll.out).signedReply.text,replySecret);
+  assert.equal(JSON.parse(replyPoll.out).taskStateAuthenticated,false);
+  assert.equal(JSON.parse(replyPoll.out).signedReply.requestMessageId,requestId);
+  const savedReply=records.filter(r=>r.path===submission.path).map(r=>JSON.parse(r.body))
+   .find(r=>r.envelope.header.messageId===JSON.parse(replyPoll.out).signedReply.messageId);
+  assert.ok(savedReply);
+  assert.equal((await owner("bob",submission.path,"POST",savedReply)).status,200);
+  const originalBinding=await envs.bob.DB.prepare("SELECT sealed_pairing_binding FROM messages WHERE task_id=? AND message_id=?").bind(taskId,requestId).first();
+  await envs.bob.DB.prepare("UPDATE messages SET sealed_pairing_binding=NULL WHERE task_id=? AND message_id=?").bind(taskId,requestId).run();
+  assert.equal((await owner("bob",submission.path,"POST",savedReply)).status,409);
+  await envs.bob.DB.prepare("UPDATE messages SET sealed_pairing_binding=? WHERE task_id=? AND message_id=?").bind(originalBinding.sealed_pairing_binding,taskId,requestId).run();
+  if(proto==="1.0"){
+   conflictingReply=records.filter(r=>r.path===submission.path).map(r=>JSON.parse(r.body).envelope)
+    .find(e=>e.header.messageId!==savedReply.envelope.header.messageId && e.signature!==invalidReply.envelope.signature);
+   assert.ok(conflictingReply);
+   pollFault="reply-conflict";
+   try {
+    const conflict=await cli("alice",["poll","--to","bob",taskId,"--proto",proto,"--json"]);
+    assert.equal(conflict.code,1);assert.match(conflict.err,/different signed reply.*Content withheld/);
+    assert.doesNotMatch(conflict.out,/reply-private-fixture/);
+   } finally {pollFault=null;conflictingReply=null;}
+  }
+  const repeated=await mcp("alice","poll_outbound",{to:"bob",taskId});
+  assert.deepEqual(repeated.structuredContent.signedReply,JSON.parse(replyPoll.out).signedReply);
+  for(const fault of ["reply-tampered","reply-rerouted"]){
+   pollFault=fault;
+   try {
+    const rejected=await cli("alice",["poll","--to","bob",taskId,"--proto",proto,"--json"]);
+    assert.equal(rejected.code,1);assert.doesNotMatch(rejected.out,/reply-private-fixture/);
+   }finally{pollFault=null;}
+  }
+
   for(const name of ["alice","bob"]){
    const mcpHistory=await mcp(name,"history",{contextId:mcpContext,from:name==="alice"?"bob":p.peer,limit:200});assert.ok(!mcpHistory.isError,JSON.stringify(mcpHistory));assert.ok(mcpHistory.structuredContent.rows.some((r:any)=>r.text===mcpSecret&&r.historical));
    for(const table of EXPORT_TABLES){assert.equal(JSON.stringify(await envs[name].DB.prepare(`SELECT * FROM "${table}"`).all()).includes(mcpSecret),false,`${name}.${table}`);}

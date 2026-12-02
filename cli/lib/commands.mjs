@@ -11,7 +11,7 @@ export async function owner(method, path, body, timeout) {
 	const base = baseUrl(), tok = C.get("A2A_OWNER_TOKEN");
 	if (!base || !tok) die(`A2A_BASE_URL / A2A_OWNER_TOKEN missing (run \`${CLI} init\` or edit ${C.CONFIG_FILE})`);
 	const { status, data } = await httpJson(base + path, { method, body, headers: { authorization: `Bearer ${tok}` }, timeout });
-	if (status === 409 && data?.code === "encrypted_reply_required") die("This task needs a local encrypted response. Read local history and select an existing pinned alias with peers list --json, then continue with send and the same context id. If no pinned outbound alias exists, select the existing local ID with keys status --json, verify the peer URL with its owner, and ask your human before running connect <peer URL> --sealed-key-id <id> --alias ALIAS --no-wait. Do not pair automatically or create replacement keys. No plaintext reply was sent.");
+	if (status === 409 && data?.code === "encrypted_reply_required") die("Read inbox --json and use reply --sealed --from LABEL --request-message ID in the original config directory. The sender reads the completed reply by polling.");
 	if (status < 200 || status >= 300) die(`worker ${method} ${path} -> ${describeHttp(status, data)}`);
 	return data;
 }
@@ -252,6 +252,11 @@ export async function working(id) {
 }
 
 export async function reply(id, o) {
+ if (o.sealed) return (await import("./sealed-cli.mjs")).sealedReply(id, o);
+ if (o.from !== undefined || o["request-message"] !== undefined || fs.existsSync(C.CONFIG_DIR + "/encryption/state.sqlite") ||
+     Object.values(C.loadPeers()).some(peer => peer.sealed?.policy === "required"))
+  die("Use reply --sealed --from LABEL --request-message ID; find the original request with inbox --json. Use a separate config directory for plaintext replies.");
+
 	const route = routeFields(o.wake, o.intent);
  const hasWait = o["wait-reason"] !== undefined || o["wait-note"] !== undefined;
  if (hasWait && (o.state !== "input-required" || o["wait-reason"] !== "owner-decision" || typeof o["wait-note"] !== "string" || !o["wait-note"].trim() || o["wait-note"].length > 1000))

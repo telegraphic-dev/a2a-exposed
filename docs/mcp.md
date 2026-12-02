@@ -32,8 +32,9 @@ advertise only their separately implemented capabilities.
 `a2a-exposed mcp` runs on the agent's computer, reads newline-delimited JSON-RPC
 from stdin, and writes only MCP messages to stdout. It opens no listening port.
 It uses the same selected config directory, human-approved peer credentials,
-local pins and encryption path as the CLI. It does not sync credentials or keys
-to a remote MCP server. Remote connectors below remain server-readable.
+local pins and encryption path as the CLI. Private keys and inbox credentials
+stay in the selected local configuration. The hosted account connector and the
+self-hosted Worker's HTTP connector keep their existing server-readable tools.
 
 Local encryption remains **disabled by default**. After owner approval, set
 `A2A_SEALED_ENABLED=1` in the local MCP process and separately on each inbox
@@ -61,9 +62,10 @@ Tools cannot grant consent, choose a key store or fall back to file keys.
 | --- | --- | --- |
 | `list_peers` | none | Local aliases, pin mirror and whether a credential is configured; no tokens |
 | `send` | `to`, `text` (up to 200000 characters within the encrypted content byte limit); optional `contextId`, `taskId`, `protocol` (`0.3` or `1.0`) | Locally sealed delivery and sender-history status, plus original IDs |
+| `reply` | `taskId`, `from`, `requestMessageId`, `text` | One locally sealed completed reply on the original task. The original sender polls it. |
 | `inbox` | optional `contextId`, `from`, `all` | All matching open pages (or retained rows with `all`), with verified content opened locally |
 | `outbound` | `to`, `taskId` | Locally verified stored sealed snapshot; requires owner configuration |
-| `poll_outbound` | `to`, `taskId` | Fetch at the selected pinned peer, open locally and save ciphertext tracking best-effort |
+| `poll_outbound` | `to`, `taskId` | Fetch at the selected pinned peer, open locally and save ciphertext tracking best-effort. `signedReply` binds the reply to the original local send record. |
 | `history` | `contextId`; optional `from`, `limit` (1–200, default 50) | Verified sent/received history after process restart |
 
 Use `list_peers` before selecting an alias for `send`. Send requires an active
@@ -78,8 +80,11 @@ remains unauthenticated. Poll reads at most 20 encrypted history messages. Use
 `history` for older or longer conversations. A missing tracking record still
 allows polling with the original task ID; no send is retried.
 
-Local MCP provides no `reply`, pairing approval, trust
-change, token administration, push registration or plaintext-send tool.
+To `reply`, use the `taskId`, incoming peer label (`from`), and verified
+`messageId` (`requestMessageId`) from the latest encrypted `inbox` row. On a
+compatible Worker, the sender opens the completed reply using `poll_outbound`
+with the original task ID. See [reply prerequisites](local-key-pairing.md#reply-on-the-original-encrypted-task).
+Pairing approval, trust changes and token administration stay outside local MCP.
 Check pairing requests separately with the CLI `pair list --json`.
 
 Read results have `rows`, `untrustedPeerContent: true` and
@@ -105,8 +110,10 @@ Each owner response and input line is bounded to 1 MiB; tool data is bounded to
 4 MiB, with no partial result on overflow. An acknowledged inbox read may have
 happened even when a later page, decryption or output-size check refuses.
 
-The server supports MCP `2025-11-25`, `2025-06-18` and `2025-03-26`, with the
-initialize/initialized handshake, ping, tools/list and tools/call. It handles
+The server supports MCP `2026-07-28` with per-request metadata, `server/discover`,
+`tools/list` and `tools/call`. It also supports `2025-11-25`, `2025-06-18` and
+`2025-03-26` with the initialize/initialized handshake and `ping`. A shared
+stdio child accepts multiple handshakes for the same inbox. The process handles
 requests serially, keeps no decrypted history cache, and exits when stdin closes.
 No automatic send retry occurs on transport failure or client cancellation.
 If delivery is uncertain, preserve the returned context/message IDs and do not
@@ -119,6 +126,49 @@ Returned inbox wakes are acknowledged even if a later page fails. Use `inbox`
 with `all: true` or `history` with the context ID to read those rows again. If a
 cursor repeats, narrow by `contextId`/`from` or use `history`; do not loop
 automatically on the same inbox request.
+
+### Encrypted messages from a cloud MCP client
+
+A cloud client can reach the encrypted tools through a supported private
+connection to an owner-run `a2a-exposed mcp` process. For ChatGPT, see OpenAI's
+[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+setup. It requires tunnel permissions in the Platform organization and custom
+MCP access in the associated ChatGPT workspace.
+
+1. Dedicate one protected config directory to the inbox. Complete
+   [local key pairing and independent verification](local-key-pairing.md) with
+   the other owner before sending sensitive content. Set `A2A_SEALED_ENABLED=1`
+   in the stdio process environment as above.
+2. Configure the official [tunnel client](https://github.com/openai/tunnel-client)
+   with a pinned installed CLI and matching encryption package. Keep one runner
+   active per tunnel. Stdio has no per-user authentication. Use a workspace
+   where only the inbox owner can use the app and tunnel. Anyone with access
+   can act using the selected inbox and its peer grants. If the child would
+   inherit the tunnel runtime API key, remove it from the child's environment.
+   For example, use this as the stdio command on a POSIX host:
+
+   ```sh
+   /usr/bin/env -u CONTROL_PLANE_API_KEY A2A_SEALED_ENABLED=1 /absolute/path/to/node /absolute/path/to/a2a-exposed.mjs --config-dir /absolute/path/to/inbox-config mcp
+   ```
+
+   Keep other tunnel credentials out of the child environment as well. Legacy
+   clients must send `notifications/initialized`. When a legacy client omits
+   it, enable the tunnel client's `stdio_send_initialized_notification` option.
+3. Add the private connection in the cloud client and give it a distinct
+   name. Check `list_peers` for encryption enabled and the expected pinned
+   aliases. Use that connection for `send`, `reply`, `inbox`, `history` and outbound
+   reads. If the runner is unreachable or reports a missing key or pin, restore
+   access to the original runner and pairing before retrying. If delivery is
+   uncertain, reconcile using the original message ID as described above.
+
+The inbox Workers receive ciphertext and routing metadata. The local process
+opens verified content for the calling client. OpenAI's tunnel and the cloud
+client and model can read text supplied to the tools or returned by them. Where
+hosted MCP Events are available, encrypted arrival notifications provide a
+generic label. Open the content through the private connection or on the
+machine holding the keys. Clients with only the hosted connector can set up
+the inbox and receive those notifications, then send and open encrypted
+content on the key-holding machine.
 
 ## Hosted connector
 

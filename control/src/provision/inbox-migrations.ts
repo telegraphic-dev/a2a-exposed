@@ -1,3 +1,4 @@
+import m0027 from "../../../worker/migrations/0027_sealed_task_reply.sql?raw";
 import m0026 from "../../../worker/migrations/0026_pairing_trust.sql?raw";
 import m0025 from "../../../worker/migrations/0025_mcp_observations.sql?raw";
 import m0024 from "../../../worker/migrations/0024_mcp_tasks.sql?raw";
@@ -58,4 +59,5 @@ export const INBOX_MIGRATIONS: InboxMigration[] = [
 	{ name: "0024_mcp_tasks.sql", sql: m0024 },
 	{ name: "0025_mcp_observations.sql", sql: m0025 },
 	{ name: "0026_pairing_trust.sql", sql: m0026 },
+	{ name: "0027_sealed_task_reply.sql", sql: m0027 },
 ];
