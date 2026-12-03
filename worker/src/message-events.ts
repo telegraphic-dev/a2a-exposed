@@ -57,7 +57,7 @@ export async function messageEventStatement(ctx: TenantContext, input: { peer: s
 
 function taskReplyTarget(ctx: TenantContext) {
 	const target = messageEventTarget(ctx);
-	return ctx.stagingTaskReplyEvents && ctx.messageEventIngressOrigin && target?.url === `${ctx.messageEventIngressOrigin}/api/message-events` ? target : null;
+	return ctx.taskReplyEventsEnabled && ctx.messageEventIngressOrigin && target?.url === `${ctx.messageEventIngressOrigin}/api/message-events` ? target : null;
 }
 
 // Outbound peers and inbound pairings have independent lifetimes. Use the exact

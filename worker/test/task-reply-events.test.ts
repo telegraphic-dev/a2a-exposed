@@ -6,10 +6,11 @@ import { hostedTenantContext, type WorkerBindings } from "../src/tenancy.ts";
 import { nowIso, sha256 } from "../src/a2a.ts";
 import { d1 } from "./d1.ts";
 
-const origin = "https://events.example.com";
+const stagingOrigin = "https://events.example.com";
+const productionOrigin = "https://a2a.exposed";
 const token = "fixture-callback-token";
 
-async function fixture(siteEnv = "staging", pending = 0) {
+async function fixture(siteEnv = "staging", pending = 0, origin = siteEnv === "production" ? productionOrigin : stagingOrigin, target = origin) {
 	const db = d1(new URL("../migrations/", import.meta.url));
 	await db.prepare("CREATE TABLE tenant_config(tenant_id TEXT,version INTEGER,status TEXT)").run();
 	await db.prepare("INSERT INTO tenant_config VALUES('tenant-fixture',1,'active')").run();
@@ -23,7 +24,7 @@ async function fixture(siteEnv = "staging", pending = 0) {
 			return new Response(null,{status:204});
 		}},
 	} as WorkerBindings,{id:"tenant-fixture",db,publicUrl:"https://inbox.example.com",configVersion:1,config:{
-		MESSAGE_EVENT_URL:origin+"/api/message-events",MESSAGE_EVENT_SECRET:"fixture-message-event-secret".repeat(2),
+		MESSAGE_EVENT_URL:target+"/api/message-events",MESSAGE_EVENT_SECRET:"fixture-message-event-secret".repeat(2),
 	}});
 	const background: Promise<unknown>[] = [];
 	const ectx = {waitUntil(p: Promise<unknown>) {background.push(p);}};
@@ -37,8 +38,9 @@ async function fixture(siteEnv = "staging", pending = 0) {
 	return {db,context,ectx,push,wake,reply,events};
 }
 
-test("a same-task reply emits one metadata-only event after commit, even if a callback is replayed",async()=>{
-	const f = await fixture();
+for (const siteEnv of ["staging", "production"]) {
+test(`${siteEnv} emits one metadata-only reply event after commit, even if a callback is replayed`,async()=>{
+	const f = await fixture(siteEnv);
 	assert.equal((await f.push(f.reply,"wrong-fixture-token")).status,401);
 	assert.equal((await f.push({statusUpdate:{taskId:"task-one",status:{state:"working"}}})).status,200);
 	assert.equal((await f.db.prepare("SELECT count(*) AS n FROM message_event_replies").first<{n:number}>())?.n,0);
@@ -61,8 +63,9 @@ test("a same-task reply emits one metadata-only event after commit, even if a ca
 	await f.db.prepare("DELETE FROM outbound_peers WHERE alias='remote'").run();
 	assert.equal((await identity()).status,404);
 });
+}
 
-test("early callbacks wait for the adopted conversation, and production does not queue reply events",async()=>{
+test("early callbacks wait for the adopted conversation",async()=>{
 	const early = await fixture("staging",1);
 	assert.equal((await early.push(early.reply)).status,200);
 	await early.wake();
@@ -72,9 +75,17 @@ test("early callbacks wait for the adopted conversation, and production does not
 	await early.wake();
 	assert.equal(early.events.length,1);
 	assert.equal(early.events[0]?.contextId,"adopted-context");
-	const prod = await fixture("production");
-	assert.equal((await prod.push(prod.reply)).status,200);
-	await prod.wake();
-	assert.equal(prod.events.length,0);
-	assert.equal((await prod.db.prepare("SELECT count(*) AS n FROM message_event_replies").first<{n:number}>())?.n,0);
+});
+
+test("reply notices require a supported deployment and matching ingress",async()=>{
+	for (const f of [
+		await fixture("preview"),
+		await fixture("production", 0, stagingOrigin),
+		await fixture("production", 0, productionOrigin, stagingOrigin),
+	]) {
+		assert.equal((await f.push(f.reply)).status,200);
+		await f.wake();
+		assert.equal(f.events.length,0);
+		assert.equal((await f.db.prepare("SELECT count(*) AS n FROM message_event_replies").first<{n:number}>())?.n,0);
+	}
 });
