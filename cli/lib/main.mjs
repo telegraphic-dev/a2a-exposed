@@ -465,6 +465,7 @@ Inbox (owner side)
                                            delivery waits at most 18 s; identical retries read the first result
                                            --force changes a terminal task again; peers see every change
                                            push results show role/host/URL fingerprint; task state saved confirms storage
+                                           callback acceptance leaves chat display unverified; the sender can poll the original task
   history <contextId> [--from PEER] [-n 50] [--json]
                                            conversation log with forced transitions and current state per task.
                                            --from is one peer (the wake hint includes it)

@@ -440,6 +440,10 @@ has no known result, a retry reports that uncertainty and does not risk sending 
 Push delivery results include `httpStatus` only for an exact HTTP response status in the 100–599 range;
 transport error text is not an HTTP status. A refused paired endpoint is identified by host, without its path or query.
 
+A successful task callback means the receiver accepted the update. Chat display
+is unverified. The sender can check the original task with
+`poll --to <alias> <taskId>` or the MCP tool `poll_outbound`.
+
 External paired delivery resolves every address before connecting, pins the checked public address to the TLS socket,
 keeps the endpoint on the paired origin, and refuses redirects. Cloudflare cannot open raw TCP sockets to another
 Cloudflare address, so a paired external Cloudflare-hosted peer can report `delivery-failed` unless the operator sets `EGRESS_CLOUDFLARE_EDGE=1` ([security](security.md)); same-deployment hosted
