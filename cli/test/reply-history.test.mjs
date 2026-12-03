@@ -41,6 +41,18 @@ test("reply prints safe per-callback results and saved state even on failure or 
 	assert.doesNotMatch(old.stderr, /hidden|private|secret=/);
 });
 
+test("reply distinguishes task callback acceptance from chat display", (t) => {
+	const cli = fixture(t);
+	const result = cli(["reply", "task-1", "--text", "done"], {
+		task: { status: { state: "completed" } },
+		delivery: { status: "delivered", method: "push", target: { host: "hooks.example.net" }, httpStatus: 200 },
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stderr, /Task callback accepted the update: hooks\.example\.net \(HTTP 200\)\. Chat display is unverified\./);
+	assert.match(result.stderr, /poll --to <peer> <taskId> with the original task ID/);
+	assert.match(result.stdout, /task state saved: completed/);
+});
+
 test("history marks forced transitions and ends with saved current state even for limited rows", (t) => {
 	const cli = fixture(t);
 	const rows = [{ ts, dir: "out", peer: "ada", task_id: "task-1", event: "forced", state: "input-required", text: "question", data: { forced: true, previousState: "completed", state: "input-required" }, currentState: { state: "completed", timestamp: ts } }];

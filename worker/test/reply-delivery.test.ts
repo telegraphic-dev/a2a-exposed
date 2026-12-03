@@ -139,6 +139,9 @@ test("push wins over paired direct delivery and a revoked inbound peer stores on
 	const pushedTask = await s.sendToBob("push question", "ctx-push", { id: "cfg", url: "https://push.example.net/update" });
 	const pushed = await s.owner(s.b, "acct-bob", "POST", "/owner/mcp/reply", { taskId: pushedTask, text: "push answer" });
 	assert.equal((pushed.body as any).structuredContent.method, "push");
+	assert.equal((pushed.body as any).structuredContent.status, "delivered");
+	assert.equal((pushed.body as any).structuredContent.httpStatus, 204);
+	assert.match((pushed.body as any).text, /task callback accepted the update \(HTTP 204\)\. Chat display is unverified.*poll_outbound with the original task ID/);
 	assert.equal(pushes, 1);
 	assert.equal(s.directPosts, 0, "push and direct message are never both used");
 

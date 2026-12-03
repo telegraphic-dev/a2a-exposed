@@ -5061,6 +5061,12 @@ async function runTool(ctx: TenantContext, ectx: ExecutionContext, name: string,
 			const d: ReplyDelivery = r.delivery;
 			const where = d.target ? `${d.target.alias ? `**${d.target.alias}** at ` : ""}\`${d.target.host}\`` : "the task";
 			const http = d.httpStatus ? ` (HTTP ${d.httpStatus})` : "";
+			if (d.status === "delivered" && d.method === "push") {
+				return {
+					text: `Task \`${d.taskId}\` is now ${d.state}. Reply stored. The task callback accepted the update${http}. Chat display is unverified. The sender can use poll_outbound with the original task ID.`,
+					structuredContent: d,
+				};
+			}
 			const line = d.status === "delivered"
 				? `Task \`${d.taskId}\` is now ${d.state}. Reply stored and delivered to ${where} via ${d.method}${http}.`
 				: d.status === "delivery-failed"
