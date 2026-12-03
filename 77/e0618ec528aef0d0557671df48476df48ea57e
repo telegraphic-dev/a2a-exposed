@@ -1,0 +1,19 @@
+control/src/provision/inbox-migrations.ts
+  s_1f0ebc3f3410aa::t_6a90a37ac2a8d9 1,64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77e0618ec528aef0d0557671df48476df48ea57e",
+  "prompts": {},
+  "sessions": {
+    "s_1f0ebc3f3410aa": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22d72-7693-7413-8242-e17e875a71df",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
