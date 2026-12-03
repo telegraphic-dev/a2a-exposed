@@ -404,7 +404,7 @@ export class TenantContext implements ConfigFields {
 	readonly DB: SqlDb;
 	readonly PUBLIC_URL: string;
 	readonly messageEventIngressOrigin: string;
-	readonly stagingTaskReplyEvents: boolean;
+	readonly taskReplyEventsEnabled: boolean;
 	readonly gates: FeatureGates;
 	readonly limits: Record<string, unknown>;
 	readonly approval: Record<string, unknown>;
@@ -480,12 +480,12 @@ export class TenantContext implements ConfigFields {
 		pairingTrustEnabled?: boolean; stagingWakeRouting?: boolean; configVersion?: number; id: string; mode: TenancyMode; status: string; db: SqlDb; publicUrl: string;
 		gates: FeatureGates; limits: Record<string, unknown>; approval: Record<string, unknown>;
 		config: ConfigFields; ownerToken?: string; ownerTokenHash?: string; secretsKey?: string;
-		approvalClientSecret?: string; controlService?: ControlFetcher; messageEventIngressOrigin?: string; stagingTaskReplyEvents?: boolean;
+		approvalClientSecret?: string; controlService?: ControlFetcher; messageEventIngressOrigin?: string; taskReplyEventsEnabled?: boolean;
 		tenantDirectory?: KvNamespace; tenantNamespace?: DoNamespace; relayNamespace?: DoNamespace; relayRegion?: DataRegion; httpRelayNamespace?: DoNamespace; httpRelayRegion?: DataRegion;
 	}) {
 		this.pairingTrustEnabled = init.pairingTrustEnabled === true;
 		this.stagingWakeRouting = init.stagingWakeRouting === true;
-		this.stagingTaskReplyEvents = init.mode === "host" && init.stagingTaskReplyEvents === true;
+		this.taskReplyEventsEnabled = init.mode === "host" && init.taskReplyEventsEnabled === true;
 		this.id = init.id;
 		this.configVersion = init.configVersion ?? 0;
 		this.mode = init.mode;
@@ -630,7 +630,8 @@ export function hostedTenantContext(env: WorkerBindings, overlay: HostedOverlay)
 		config, ownerTokenHash: hash || undefined, secretsKey: parsed.secretsKey,
 		approvalClientSecret: approval.clientSecret,
 		controlService: env.CONTROL_SERVICE, messageEventIngressOrigin: env.MESSAGE_EVENT_INGRESS_ORIGIN,
-		stagingTaskReplyEvents: env.SITE_ENV === "staging",
+		taskReplyEventsEnabled: env.SITE_ENV === "staging" ||
+			(env.SITE_ENV === "production" && env.MESSAGE_EVENT_INGRESS_ORIGIN === "https://a2a.exposed"),
 		tenantDirectory: env.TENANT_DIRECTORY,
 		tenantNamespace: env.TENANT_DO,
 		httpRelayNamespace: env.HTTP_RELAY_ENABLED === "1" ? env.HTTP_RELAY : undefined,
