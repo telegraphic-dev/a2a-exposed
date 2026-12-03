@@ -1,0 +1,42 @@
+worker/migrations/0028_task_reply_events.sql
+  s_1f0ebc3f3410aa::t_4760476af84ac9 1-7
+worker/src/message-events.ts
+  s_1f0ebc3f3410aa::t_e87a190454b07a 2,58-111,133-134,136,139-152,154,158,160
+worker/src/migrations.ts
+  s_1f0ebc3f3410aa::t_4760476af84ac9 1,61
+worker/src/owner-rpc.ts
+  s_1f0ebc3f3410aa::t_48818bb04faecd 202
+docs/cli-mcp-parity.md
+  s_1f0ebc3f3410aa::t_932f4655b9e71d 141
+worker/cloudflare.config.ts
+  s_1f0ebc3f3410aa::t_4760476af84ac9 99
+worker/src/export.ts
+  s_1f0ebc3f3410aa::t_4760476af84ac9 170
+worker/src/tenancy.ts
+  s_1f0ebc3f3410aa::t_4760476af84ac9 152,407,483,488,633
+worker/src/index.ts
+  s_1f0ebc3f3410aa::t_48818bb04faecd 7,2363-2364,2366,2375,2414-2415,2426,2431,2433,2695-2701
+worker/test/task-reply-events.test.ts
+  s_1f0ebc3f3410aa::t_b00bc1d2488c1d 1-27,30-32,34-80
+  s_1f0ebc3f3410aa::t_5333bb0facc38a 28-29,33
+docs/message-events.md
+  s_1f0ebc3f3410aa::t_932f4655b9e71d 43-50,88-90
+worker/test/migrations.test.ts
+  s_1f0ebc3f3410aa::t_bdf54cb7d4b184 75,82-83,115,212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "91b5e933360b91318672df593c0bad721717fa8b",
+  "prompts": {},
+  "sessions": {
+    "s_1f0ebc3f3410aa": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22d72-7693-7413-8242-e17e875a71df",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
