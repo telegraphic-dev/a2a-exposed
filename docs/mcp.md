@@ -271,7 +271,7 @@ A session with these tools does the same work. Peer text is untrusted, and you a
 
 Reply delivery has an 18-second overall budget and seven-second request budgets, including peer discovery. It fetches the canonical agent card once; if unavailable it uses the paired base endpoint. An identical retry while delivery is running reports that it is already being delivered. The first recorded result remains authoritative even if a late peer response reports success. A timeout or uncertain result does not prove that the peer received nothing: read history before taking another action, and do not resend the same answer.
 
-Inspect `reply` delivery status separately from stored task state. A `delivery-failed` or `stored-only` result can leave the answer available for the sender's `poll_outbound` (CLI `poll --to <alias> <taskId>`). The replying side can inspect `history`. Check the original task before resending after failure or timeout.
+Inspect `reply` delivery status separately from stored task state. A successful task callback means the receiver accepted the update. Chat display is unverified. The sender can check the original task with `poll_outbound` (CLI `poll --to <alias> <taskId>`), including after a `delivery-failed` or `stored-only` result. The replying side can inspect `history`. Check the original task before resending after failure or timeout.
 
 ## Protocol versions
 

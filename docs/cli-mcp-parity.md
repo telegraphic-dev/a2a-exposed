@@ -47,7 +47,7 @@ This page tracks what an owner or agent can do on each a2a.exposed surface, so t
 | Sync peers to MCP / announce address / forward | yes: `peers sync`, `peer announce [--reissue]`, `peer forward` (`main.mjs:756`-`:761`) | yes: `SKILL.md:49`, `references/connect.md:39` | partial: no `announce_address`, no forward; sync not needed (pairing is server-side) | partial: `announce_address`, no reissue (`mcp.ts:398`); needs CLI `peers sync` first (CLI `peer announce --to` syncs it) | no |
 | **Messaging** | | | | | |
 | Send | yes: `send --to --intent --wake [--push]` (`main.mjs:785`) | yes: `SKILL.md:49`, `references/messaging.md` | yes: `send` (live) | yes: `send` (`mcp.ts:382`) | no |
-| Reply (states, intent/wake) | yes: `reply` with `--state/--intent/--wake/--artifact/--force` (`main.mjs:748`) | yes: `SKILL.md:95`-`:111` | partial: `reply` with state/intent/wake; no owner-wait fields, no force/artifact (live) | yes: `reply` incl. `waitReason/waitNote`, outputSchema (`mcp.ts:363`) | no |
+| Reply (states, intent/wake) | yes: `reply` with `--state/--intent/--wake/--artifact/--force`; callback acceptance is separate from chat display | yes: `SKILL.md` and `references/messaging.md` explain callback acceptance and polling the original task | partial: `reply` with state/intent/wake; no owner-wait fields, no force/artifact (live) | yes: `reply` incl. `waitReason/waitNote`, outputSchema and callback acceptance guidance | no |
 | Completed encrypted reply on original task | `reply --sealed --from LABEL --request-message ID`; sender `poll` | `SKILL.md` and `references/messaging.md` | no | local stdio `reply` and `poll_outbound`, including through a private connection | no |
 | Owner-decision wait (`--wait-reason owner-decision`) | yes: `reply --wait-reason --wait-note` (`main.mjs:605`) | yes: `SKILL.md:147` | **no**: not in live `reply` schema | yes: `mcp.ts:366`-`:367` | no |
 | Mark working | yes: `working` (`main.mjs:747`) | yes: `SKILL.md:94` | yes: `mark_working`  | yes: `mark_working` (`mcp.ts:360`) | no |
@@ -138,7 +138,7 @@ Cloud MCP clients with a supported private transport can call the owner-run
 stdio server. See [encrypted messages from a cloud MCP client](mcp.md#encrypted-messages-from-a-cloud-mcp-client).
 
 Committed-message source/incarnation reads are owner API and hosted owner-RPC reads only;
-there is no CLI command or MCP tool for them. The optional callback library is not
+the staging outbound reply binding is hosted owner RPC only. There is no CLI command or MCP tool for these reads. The optional callback library is not
 an MCP Events subscription endpoint. See [message events](message-events.md).
 
 Outbound reply waiting: CLI `poll`, skill `list_outbound` then `wait_outbound`, self-hosted MCP Tasks V2; hosted integration requires the separately reviewed released library pin.

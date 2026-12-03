@@ -39,6 +39,11 @@ function printDelivery(res) {
 	if (!d) return;
 	const target = d.target ? `${d.target.alias ? `${d.target.alias} at ` : ""}${d.target.host}` : "task storage";
 	const http = d.httpStatus ? ` (HTTP ${d.httpStatus})` : "";
+	if (d.status === "delivered" && d.method === "push") {
+		console.error(`Reply stored. Task callback accepted the update: ${target}${http}. Chat display is unverified.`);
+		console.error("The sender can use poll --to <peer> <taskId> with the original task ID.");
+		return;
+	}
 	console.error(`reply -> ${d.status} via ${d.method}: ${target}${http}`);
 	// A stored-only reply does not notify the peer. Say so, with the Worker's next step, so it is not read as sent.
 	if (d.status === "stored-only" && typeof d.next === "string" && d.next) console.error(`next: ${d.next}`);

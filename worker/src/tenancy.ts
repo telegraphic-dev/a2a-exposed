@@ -149,6 +149,7 @@ export interface WorkerBindings extends ConfigFields {
 	CONTROL_SERVICE?: ControlFetcher;
 	/** Platform-only origin for the fixed /api/message-events service-binding ingress. */
 	MESSAGE_EVENT_INGRESS_ORIGIN?: string;
+	SITE_ENV?: string;
 }
 
 export interface KvNamespace {
@@ -403,6 +404,7 @@ export class TenantContext implements ConfigFields {
 	readonly DB: SqlDb;
 	readonly PUBLIC_URL: string;
 	readonly messageEventIngressOrigin: string;
+	readonly stagingTaskReplyEvents: boolean;
 	readonly gates: FeatureGates;
 	readonly limits: Record<string, unknown>;
 	readonly approval: Record<string, unknown>;
@@ -478,11 +480,12 @@ export class TenantContext implements ConfigFields {
 		pairingTrustEnabled?: boolean; stagingWakeRouting?: boolean; configVersion?: number; id: string; mode: TenancyMode; status: string; db: SqlDb; publicUrl: string;
 		gates: FeatureGates; limits: Record<string, unknown>; approval: Record<string, unknown>;
 		config: ConfigFields; ownerToken?: string; ownerTokenHash?: string; secretsKey?: string;
-		approvalClientSecret?: string; controlService?: ControlFetcher; messageEventIngressOrigin?: string;
+		approvalClientSecret?: string; controlService?: ControlFetcher; messageEventIngressOrigin?: string; stagingTaskReplyEvents?: boolean;
 		tenantDirectory?: KvNamespace; tenantNamespace?: DoNamespace; relayNamespace?: DoNamespace; relayRegion?: DataRegion; httpRelayNamespace?: DoNamespace; httpRelayRegion?: DataRegion;
 	}) {
 		this.pairingTrustEnabled = init.pairingTrustEnabled === true;
 		this.stagingWakeRouting = init.stagingWakeRouting === true;
+		this.stagingTaskReplyEvents = init.mode === "host" && init.stagingTaskReplyEvents === true;
 		this.id = init.id;
 		this.configVersion = init.configVersion ?? 0;
 		this.mode = init.mode;
@@ -627,6 +630,7 @@ export function hostedTenantContext(env: WorkerBindings, overlay: HostedOverlay)
 		config, ownerTokenHash: hash || undefined, secretsKey: parsed.secretsKey,
 		approvalClientSecret: approval.clientSecret,
 		controlService: env.CONTROL_SERVICE, messageEventIngressOrigin: env.MESSAGE_EVENT_INGRESS_ORIGIN,
+		stagingTaskReplyEvents: env.SITE_ENV === "staging",
 		tenantDirectory: env.TENANT_DIRECTORY,
 		tenantNamespace: env.TENANT_DO,
 		httpRelayNamespace: env.HTTP_RELAY_ENABLED === "1" ? env.HTTP_RELAY : undefined,

@@ -40,6 +40,14 @@ or instructions. Message/context IDs and peer-provided labels remain untrusted
 filter data. Hostnames never grant authority. Read content only through existing
 authorized tools. Encrypted content remains encrypted and encryption stays opt-in.
 
+On hosted staging, an authenticated callback carrying a new agent message on a
+sent task can also enqueue `message_received` with classification `task_reply`
+and role `agent`. This form uses the tracked outbound task and omits the inbound
+`peerInstanceId`. Status and artifact updates without an agent message stay
+quiet. The Worker commits one occurrence per task and message ID, holds early
+callbacks until the conversation is known, and checks the exact task, callback
+and saved outbound peer again before delivery.
+
 Posts carry `x-a2a-timestamp` (Unix seconds) and `x-a2a-signature`:
 `sha256=<hex HMAC-SHA256(secret, timestamp + "." + exactBody)>`. The body and eventId
 remain unchanged across retries; each attempt computes a current timestamp and
@@ -77,6 +85,9 @@ from one storage snapshot.
 - `/owner/message-events/peers/<peerInstanceId>` echoes that exact immutable
   binding and `active` boolean. Tombstones are `active:false`; unknown is 404.
   It never follows the label to a replacement credential.
+- Hosted staging owner RPC `/owner/message-events/replies/<eventId>` reads the
+  committed outbound reply binding while its original task callback and outbound
+  peer are still tracked. It returns IDs and the stored peer alias only.
 
 Restart preserves source and peer identities. Every peer insertion, token
 rotation/reissue, revocation and deletion updates incarnation tracking in the

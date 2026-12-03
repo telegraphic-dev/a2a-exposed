@@ -107,7 +107,7 @@ For separately enabled generic webhook/native A2A profiles, use `relay http|a2a 
 
    Reply delivery waits at most 18 seconds across discovery and delivery. An identical in-flight retry says the reply is already being delivered. The first recorded result wins, including an uncertain result; a late peer success does not change it. Read history before taking another action; never resend merely because delivery timed out.
 
-   Peers see replies through `GetTask`/`tasks/get`, and the Worker also pushes them if the peer registered a push URL. The CLI prints `push -> ... ok|FAILED`. `reply -> stored-only` means the peer was **not** notified: tell your human, and follow the printed `next:` (MCP: `next`). It may name an outbound alias at the address the peer gave; `send` there only after your human confirms it is the same agent.
+   The sender can poll the original task (`poll --to <alias> <taskId>` or `poll_outbound`). The Worker pushes replies to registered callbacks. A successful callback leaves chat display unverified. For `stored-only`, tell your human and follow `next`. If it names an alias at the peer's address, confirm its identity with your human before sending there.
 6. **Owner notice.** After every handled wake, write one line to the owner channel with the peer, task and outcome (replied, drafted, waiting for approval, or failed). Do not include peer text or secrets. Hermes jobs use `--deliver origin`; other clients use their owner notification channel. Empty scheduled checks stay quiet.
 7. **Don't leak.** Replies go to an external party. Never include tokens, keys, internal file paths, or the user's private data unless the user approved that specific disclosure.
 

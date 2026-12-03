@@ -1,3 +1,4 @@
+import m0028 from "../migrations/0028_task_reply_events.sql?raw";
 import m0027 from "../migrations/0027_sealed_task_reply.sql?raw";
 import m0026 from "../migrations/0026_pairing_trust.sql?raw";
 import m0025 from "../migrations/0025_mcp_observations.sql?raw";
@@ -57,4 +58,5 @@ export const MIGRATIONS: Migration[] = [
 	{ name: "0025_mcp_observations.sql", sql: m0025 },
 	{ name: "0026_pairing_trust.sql", sql: m0026 },
 	{ name: "0027_sealed_task_reply.sql", sql: m0027 },
+	{ name: "0028_task_reply_events.sql", sql: m0028 },
 ];
