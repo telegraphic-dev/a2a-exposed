@@ -4,7 +4,7 @@ import * as McpTasks from "./mcp-tasks.ts";
 import { attestFromPairingSource, ownedPairingCurrent, pairingOwnershipForRead, pairingOwnershipProof } from "./pairing-ownership.ts";
 import { OWNER_TRUST_OPTIONS, currentTrustFields, readPeerTrust, trustFields, validOwnerPeerTrust, validPeerIncarnation, type PeerTrust } from "./peer-trust.ts";
 import * as PeerWake from "./peer-wake-policy.ts";
-import { messageEventTarget, messageEventIdentity, messageEventStatement, flushMessageEvents } from "./message-events.ts";
+import { messageEventTarget, messageEventIdentity, messageEventStatement, flushMessageEvents, taskReplyEventIdentity, taskReplyEventStatements } from "./message-events.ts";
 import { LANDING_SOCIAL_IMAGE } from "./landing-social-image.ts";
 import { SOCIAL_CARD_PATH, cardLayout, socialCardKey, socialCardPng } from "./social-card.ts";
 import { LANDING_WEBMCP_SCRIPT } from "./landing-webmcp.ts";
@@ -2360,10 +2360,10 @@ function pushUpdateView(body: Json): { state: string | null; text: string; owner
 }
 
 /** Message-level and task-level metadata on a push. Message fields win when both are present and agree; a conflict is rejected by readRouteFields. */
-function pushRouteSources(body: Json): { messageMeta: unknown; taskMeta: unknown } {
-	if (!body || typeof body !== "object") return { messageMeta: undefined, taskMeta: undefined };
+function pushRouteSources(body: Json): { messageMeta: unknown; taskMeta: unknown; message: Record<string, unknown> | null } {
+	if (!body || typeof body !== "object") return { messageMeta: undefined, taskMeta: undefined, message: null };
 	const inner: Json = body.task || body.statusUpdate || body.artifactUpdate || body.message || body;
-	if (!inner || typeof inner !== "object") return { messageMeta: undefined, taskMeta: undefined };
+	if (!inner || typeof inner !== "object") return { messageMeta: undefined, taskMeta: undefined, message: null };
 	const statusMessage = inner.status && typeof inner.status === "object" ? inner.status.message : undefined;
 	const message = statusMessage && typeof statusMessage === "object" ? statusMessage
 		: inner.message && typeof inner.message === "object" ? inner.message
@@ -2372,6 +2372,7 @@ function pushRouteSources(body: Json): { messageMeta: unknown; taskMeta: unknown
 	return {
 		messageMeta: message && typeof message === "object" ? message.metadata : undefined,
 		taskMeta: inner.kind === "message" ? undefined : inner.metadata,
+		message: message ?? (Array.isArray(inner.parts) ? inner : null),
 	};
 }
 
@@ -2410,7 +2411,8 @@ async function handlePush(req: Request, ctx: TenantContext, ectx: ExecutionConte
 	const view = pushUpdateView(body);
 	const t = "status" in inner ? A.taskFromAny(inner) : null;
 	const updates = JSON.parse(rec.updates_json || "[]");
-	updates.push({ receivedAt: A.nowIso(), payload: body });
+	const receivedAt = A.nowIso();
+	updates.push({ receivedAt, payload: body });
 	const state = view.state;
 	const text = view.text;
  // Choose once and commit the marker with the authenticated update/history.
@@ -2421,11 +2423,14 @@ async function handlePush(req: Request, ctx: TenantContext, ectx: ExecutionConte
  const fields = labelled.ok ? labelled.fields : { wake: (sources.messageMeta as Json)?.["a2a.exposed/wake"] === "never" || (sources.taskMeta as Json)?.["a2a.exposed/wake"] === "never" ? "never" : null, intent: null };
  const plan = await peerWakePlan(ctx,rec.peer,false,view.state,view.text,pushCarriesFile(body),fields.wake,fields.intent,samePayload,"outbound",rec.wake_policy_peer_id || null);
  const batchStmt = peerBatchStmt(ctx,plan,rec.peer,rec.context_id,taskId,false,fields.intent);
+ const replyEvent = await taskReplyEventStatements(ctx,taskId,givenHash,sources.message,receivedAt);
  await ctx.DB.batch([
   ctx.DB.prepare("UPDATE outbound SET updates_json = ?, task_json = COALESCE(?, task_json), updates_seen = 0 WHERE task_id = ?").bind(JSON.stringify(updates.slice(-20)), t && t.id ? JSON.stringify(inner) : null, taskId),
   ctx.DB.prepare("INSERT INTO history(context_id,ts,dir,peer,task_id,state,event,text,data_json) SELECT context_id,?,'in',peer,task_id,?,'push',?,? FROM outbound WHERE task_id=?").bind(A.nowIso(),state,text,view.ownerWait ? JSON.stringify({ownerWait:view.ownerWait}) : null,taskId),
   ...(batchStmt ? [batchStmt] : []),
+  ...replyEvent,
  ]);
+ if (replyEvent.length) ectx.waitUntil(flushMessageEvents(ctx));
  log("push_received",{peer:rec.peer,taskId,state});
  await peerWake(ctx,ectx,rec.context_id,taskId,rec.peer,`[update on outbound task: ${state}] ${text}`,false,fields.wake,fields.intent,samePayload,plan);
 
@@ -2687,6 +2692,13 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
   if (seg.length === 2 && seg[1] === "source" && !url.search) data = await messageEventIdentity(ctx);
   else if (seg.length === 2 && seg[1] === "peers" && [...url.searchParams.keys()].every(k => k === "label") && url.searchParams.getAll("label").length === 1) data = await messageEventIdentity(ctx, { label: url.searchParams.get("label")! });
   else if (seg.length === 3 && seg[1] === "peers" && /^[a-f0-9]{32}$/.test(seg[2]!) && !url.search) data = await messageEventIdentity(ctx, { instance: seg[2]! });
+  else if (trusted && seg.length === 3 && seg[1] === "replies" && /^[a-f0-9-]{36}$/.test(seg[2]!) && !url.search) {
+   const reply = await taskReplyEventIdentity(ctx, seg[2]!);
+   if (reply && !reply.pending) {
+    const {pending: _pending, ...identity} = reply;
+    data = {version:1,tenantId:ctx.id,...identity};
+   }
+  }
   return data ? json(data) : json({ error: "not found" }, 404);
  }
 

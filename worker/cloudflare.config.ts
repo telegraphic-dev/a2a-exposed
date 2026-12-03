@@ -96,6 +96,7 @@ const plain: Record<string, string> = {
 	EVENT_URL: v("EVENT_URL"),
 	MESSAGE_EVENT_URL: v("MESSAGE_EVENT_URL"),
 	MESSAGE_EVENT_INGRESS_ORIGIN: v("MESSAGE_EVENT_INGRESS_ORIGIN"),
+	SITE_ENV: v("SITE_ENV"),
 };
 const hosted = v("TENANCY") === "host";
 const relay = v("A2A_WAKE_RELAY") === "1";
