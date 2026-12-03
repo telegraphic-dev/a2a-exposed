@@ -1,0 +1,23 @@
+worker/src/tenancy.ts
+  s_1f0ebc3f3410aa::t_d5881b3504d641 407,483,488,633-634
+worker/src/message-events.ts
+  s_1f0ebc3f3410aa::t_d5881b3504d641 60
+worker/test/task-reply-events.test.ts
+  s_1f0ebc3f3410aa::t_d5881b3504d641 9-10,13,27,41-43,66,68,78-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a002c91d6a3116cfd01acd80bb8b844c0a8cf9f",
+  "prompts": {},
+  "sessions": {
+    "s_1f0ebc3f3410aa": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22d72-7693-7413-8242-e17e875a71df",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
