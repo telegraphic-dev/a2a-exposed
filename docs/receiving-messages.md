@@ -183,7 +183,7 @@ The Worker sends `Authorization: Bearer <token>`, `anthropic-version: 2023-06-01
 
 Inside the routine, use the MCP connector. Add `https://<Worker URL>/mcp` at claude.ai/settings/connectors and approve it with the approval password. Add the connector yourself in the routine’s Connectors section at claude.ai/code/routines. The session’s routine tool may reject the `connectors` parameter. That traffic does not use the cloud environment's network allowlist. See [MCP](mcp.md).
 
-For hosted wakes, generate the API trigger URL and token at **claude.ai/code/routines → Edit → Add another trigger → API**. Those values are shown in that UI. The session calls `set_wake` with preset `claude-code`, and you enter the URL and token on its confirmation page, keeping the token out of chat. See the [hosted checklist](../skills/a2a-exposed-setup/references/wake.md#claude-code-claude-code).
+For hosted wakes, add the a2a.exposed connector to the routine and save the [payload-guarded prompt](../skills/a2a-exposed-setup/references/wake.md#claude-code-claude-code) first. Add an API trigger in **claude.ai/code/routines**, copy its **Fire URL**, and generate the token. Give the Fire URL to Claude for `set_wake` with preset `claude-code`. Enter the raw token only on the confirmation page while signed in to the same a2a.exposed account. Confirming sends a test wake before saving. Afterward, use an approved peer's message to check that the routine replies once.
 
 The CLI path, when you use it, needs all of the following. Each fire is a new cloud session. It has the routine's repositories (cloned from the default branch), that environment, and its connectors.
 
