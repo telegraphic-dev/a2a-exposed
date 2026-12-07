@@ -226,6 +226,12 @@ npx -y a2a-exposed@latest config
 node <checkout>/cli/bin/a2a-exposed.mjs <command>
 ```
 
+When you run `init` or `deploy` from an untagged checkout, the Skills index advertises digests from the checkout, but its default URLs point to the package version’s release tag. If the skill files differ, clients fetching those URLs get a digest mismatch. Set `A2A_SKILLS_BASE_URL` to an immutable public HTTPS directory that serves the checkout’s exact `skills/<name>/SKILL.md` bytes at `<base>/<name>/SKILL.md`. For a clean checkout of the public upstream repository, replace `<full-commit-sha>` with the deployed commit:
+
+```bash
+export A2A_SKILLS_BASE_URL='https://raw.githubusercontent.com/telegraphic-dev/a2a-exposed/<full-commit-sha>/skills'
+```
+
 To make wake hints use that command, pass `--cli-command "node <checkout>/cli/bin/a2a-exposed.mjs"` on `init`. It is saved as `WAKE_CLI_COMMAND`. The default hint is `npx -y a2a-exposed@latest`.
 
 Optional speed-up on your own machine: `npm i -g a2a-exposed@latest`, then `a2a-exposed <command>`. Re-run that install to upgrade. A global copy does not upgrade itself. The CLI prints a one-line notice when a newer version is out, at most once a day. `A2A_NO_UPDATE_CHECK=1` or `DO_NOT_TRACK=1` turns the notice off. After an upgrade, run `deploy`. See [Upgrading](upgrading.md).
