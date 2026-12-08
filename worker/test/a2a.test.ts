@@ -37,6 +37,28 @@ test("0.3 tasks/get: status.message and history keep user/agent", () => {
 	assert.equal(t.history[0].parts[0].kind, "text");
 });
 
+test("typed file references survive normalization and task serialization in history and artifacts", () => {
+	const url = "https://example.invalid/draft.pdf";
+	const metadata = { revision: 2 };
+	const v1 = { url, filename: "draft.pdf", mediaType: "application/pdf", metadata };
+	const legacy = { kind: "file", file: { uri: url, name: "draft.pdf", mimeType: "application/pdf" }, metadata };
+
+	for (const input of [v1, legacy]) {
+		const message = normMessage({ role: "user", messageId: "m1", parts: [structuredClone(input)] });
+		assert.deepEqual(message.parts, [legacy]);
+		const referenceTask = {
+			...task,
+			history: [message],
+			artifacts: [{ artifactId: "a1", parts: message.parts }],
+		};
+		for (const [version, expected] of [["1.0", v1], ["0.3", legacy]] as const) {
+			const result = publicTask(referenceTask, version);
+			assert.deepEqual(result.history[0].parts, [expected]);
+			assert.deepEqual(result.artifacts[0].parts, [expected]);
+		}
+	}
+});
+
 test("publicTask does not mutate the stored task", () => {
 	publicTask(task, "1.0");
 	assert.equal(task.status.message.role, "agent");
