@@ -109,3 +109,25 @@ test("message inspection help works without a profile or a task or context ID", 
 	}
 	assert.deepEqual(fs.readdirSync(home), []);
 });
+
+test("status help shows both forms before deployment or hosted checks", (t) => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2a-status-help-"));
+	t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+	const env = { HOME: home, USERPROFILE: home, A2A_CONFIG_DIR: path.join(home, "profile") };
+	let help;
+	for (const args of [["--help"], ["-h"], ["--agent", "sample", "--help"],
+		["--agent", "sample", "--control-url", "https://control.example", "--json", "-h"]]) {
+		const result = spawnSync(process.execPath, [BIN, "status", ...args], { env, encoding: "utf8", timeout: 5000 });
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(result.stderr, "");
+		help ??= result.stdout;
+		assert.equal(result.stdout, help);
+	}
+	assert.deepEqual(help.split("\n").slice(0, 2).map(line => line.trim()), [
+		"Usage: npx -y a2a-exposed@latest status [--json]",
+		"npx -y a2a-exposed@latest status --agent NAME [--control-url URL] [--json]",
+	]);
+	assert.match(help, /configured deployment/);
+	assert.match(help, /saved wake settings/);
+	assert.deepEqual(fs.readdirSync(home), []);
+});
