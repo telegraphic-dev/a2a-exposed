@@ -67,3 +67,25 @@ test("every a2a-exposed flag named in skills/ is in --help", () => {
 	assert.match(upstream, /--access-client-secret-file.*--access-client-secret-env/s);
 
 });
+
+test("peers help describes the selected operation before accessing a profile", (t) => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2a-peers-help-"));
+	t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+	const env = { HOME: home, USERPROFILE: home, A2A_CONFIG_DIR: path.join(home, "profile") };
+	for (const [args, expected] of [
+		[["--help"], "peers <command> [options]"],
+		[["list", "-h"], "peers list [--json]"],
+		[["add", "--token-stdin", "--help"], "peers add <alias> <url>"],
+		[["rm", "--help"], "peers rm <alias>"],
+		[["sync", "--help"], "peers sync [alias...]"],
+		[["unsync", "--help"], "peers unsync <alias>..."],
+	]) {
+		const result = spawnSync(process.execPath, [BIN, "peers", ...args], { env, encoding: "utf8", timeout: 5000 });
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(result.stderr, "");
+		assert.ok(result.stdout.startsWith("Usage: npx -y a2a-exposed@latest " + expected));
+		if (args.length === 1) assert.match(result.stdout, /peers unsync/);
+		else assert.equal(result.stdout.trim().split("\n").length, 1);
+	}
+	assert.deepEqual(fs.readdirSync(home), []);
+});
