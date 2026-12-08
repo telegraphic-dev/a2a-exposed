@@ -165,6 +165,8 @@ Wake secrets are read from `WAKE_WEBHOOK_URL`, `WAKE_WEBHOOK_KEY`, and `WAKE_HMA
 
 ### `wake`
 
+Use `wake --help` to list commands. Each inspection command accepts `--help` to show usage offline, including the self-hosted and hosted forms of `wake preview`.
+
 | Command | Effect |
 | --- | --- |
 | `wake set` | Self-hosted: save wake settings, upload secrets from the environment, redeploy. Flags: `--preset`, `--agent-id`, `--key-header`, `--key-prefix`, `--body-template`, `--cli-command`, `--debounce`, `--busy`, `--max-per-hour`. Hosted: use the configured address and owner token to test then save through the hosted service; no Cloudflare deploy. Read presets with `hosted capabilities --json`; supply `WAKE_WEBHOOK_URL` or `--url` and protected secrets |

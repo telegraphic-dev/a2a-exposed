@@ -131,3 +131,29 @@ test("status help shows both forms before deployment or hosted checks", (t) => {
 	assert.match(help, /saved wake settings/);
 	assert.deepEqual(fs.readdirSync(home), []);
 });
+
+test("wake help lists inspection commands and explains their selected forms", (t) => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2a-wake-help-"));
+	t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+	const env = { HOME: home, USERPROFILE: home, A2A_CONFIG_DIR: path.join(home, "profile") };
+	const usage = "Usage: npx -y a2a-exposed@latest wake ";
+	for (const [args, expected, details] of [
+		[[], "<command> [options]", /status, preview, fingerprint, receipts, policy, peers/],
+		[["status", "--json"], "status [--json]", /selected owner config/],
+		[["preview"], "preview", /Self-hosted:.*credentials masked/],
+		[["preview", "--agent", "sample"], "preview", /wake preview \[--agent NAME\] \[--control-url URL\] \[--json\]/],
+		[["fingerprint"], "fingerprint", /exported in this shell/],
+		[["receipts", "ID"], "receipts [ID] [--json]", /Missing reports are unknown/],
+		[["policy", "--policy"], "policy [--json]", /--policy smart\|legacy/],
+		[["peers", "--policy-file", "absent"], "peers [--json]", /--peer-id ID --policy-file FILE/],
+	]) {
+		for (const flag of ["--help", "-h"]) {
+			const result = spawnSync(process.execPath, [BIN, "wake", ...args, flag], { env, encoding: "utf8", timeout: 5000 });
+			assert.equal(result.status, 0, result.stderr);
+			assert.equal(result.stderr, "");
+			assert.equal(result.stdout.split("\n")[0], usage + expected);
+			assert.match(result.stdout, details);
+		}
+	}
+	assert.deepEqual(fs.readdirSync(home), []);
+});
