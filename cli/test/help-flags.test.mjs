@@ -89,3 +89,23 @@ test("peers help describes the selected operation before accessing a profile", (
 	}
 	assert.deepEqual(fs.readdirSync(home), []);
 });
+
+test("message inspection help works without a profile or a task or context ID", (t) => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2a-inspection-help-"));
+	t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+	const env = { HOME: home, USERPROFILE: home, A2A_CONFIG_DIR: path.join(home, "profile") };
+	for (const [command, usage, description] of [
+		["inbox", "inbox [--context C] [--from PEER] [--all] [--json] [--allow-os-consent]", /marks returned replies seen/],
+		["history", "history <contextId> [--from PEER] [-n COUNT] [--json] [--allow-os-consent]", /default 50/],
+		["show", "show <taskId>", /full task as JSON/],
+	]) {
+		for (const flag of ["--help", "-h"]) {
+			const result = spawnSync(process.execPath, [BIN, command, flag], { env, encoding: "utf8", timeout: 5000 });
+			assert.equal(result.status, 0, result.stderr);
+			assert.equal(result.stderr, "");
+			assert.equal(result.stdout.split("\n")[0], "Usage: npx -y a2a-exposed@latest " + usage);
+			assert.match(result.stdout, description);
+		}
+	}
+	assert.deepEqual(fs.readdirSync(home), []);
+});

@@ -249,7 +249,7 @@ Keep Access, hook authentication and HTTPS verification enabled.
 
 ## Inbox
 
-The owner token authenticates these commands.
+The owner token authenticates these commands. Run `inbox --help`, `history --help`, or `show --help` to see usage before opening an inbox or task.
 
 | Command | Effect |
 | --- | --- |
