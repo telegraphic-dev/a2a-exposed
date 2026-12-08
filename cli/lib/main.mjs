@@ -701,6 +701,12 @@ export async function main(argv) {
 	if (!name || name === "help" || name === "--help" || name === "-h") return console.log(HELP);
 	if (name === "--version" || name === "-v") return console.log(VERSION);
 	if (rest.includes("--help") || rest.includes("-h")) {
+		if (name === "status") return console.log(`Usage: npx -y a2a-exposed@latest status [--json]
+       npx -y a2a-exposed@latest status --agent NAME [--control-url URL] [--json]
+
+Check the configured deployment and report diagnostics and next steps.
+With --agent, read the selected hosted agent’s saved wake settings. Choose NAME with hosted list --json.
+Use --control-url to select the hosted control service and --json for machine-readable output.`);
 		if (name === "inbox") return console.log(`Usage: npx -y a2a-exposed@latest inbox [--context C] [--from PEER] [--all] [--json] [--allow-os-consent]
 List open inbound tasks and pending replies. Reading marks returned replies seen and clears matching pending wakes.
 Use --all to include other task states and previously seen replies. --allow-os-consent permits a keychain prompt for encrypted messages.`);
