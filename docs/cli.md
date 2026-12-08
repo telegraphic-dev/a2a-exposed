@@ -285,7 +285,7 @@ The owner token authenticates these commands.
 | `token list [--json]` | Labels, how each was created (pairing code and date, or a reverse pairing), and MCP connectors (`mcp-*`) |
 | `token revoke <label>` | Immediate. A later push reply to a task already sent is rejected. Works for peer labels and MCP connectors. An unknown label exits 1 |
 | `peers add <alias> <url> [--token-env VAR \| --token-stdin]` | Store an outbound peer. The token is `PEER_<ALIAS>_TOKEN` in the config file |
-| `peers list` / `peers rm <alias>` | List or remove |
+| `peers list` / `peers rm <alias>` | List or remove. Use `peers --help` for all peer commands or `peers list --help` for listing options |
 | `peers sync [alias...]` / `peers unsync <alias>` | Upload peers so the MCP connector can send to them. URL and token are encrypted on the Worker with a key derived from the owner token. Re-run after `connect`, a token change, or an owner-token rotation |
 | `peer announce (--to <alias> \| --all) [--reissue] [--json]` | Tell synced peers this inbox's current https card URL. They switch only after the card proves the same pairing identity. A peer that does not support this keeps the current pairing. A revoked return token stays revoked unless `--to` and `--reissue`. The return token is not printed. `--to` first uploads a connected peer this endpoint lacks, as `peers sync ALIAS` does; `--all` announces synced peers only and names the local ones it skipped |
 | `peer forward --to <card-url> [--hours N]` / `peer forward --off` | On the inbox you are leaving, forward a direct reply to the new card and answer with a moved pointer. `--hours` is 1 to 720 (default 168) |

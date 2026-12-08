@@ -629,6 +629,14 @@ Self-hosted only. Hosted configs use hosted webhook settings or polling. Check s
 
 --dir and --worker-dir are the Worker project directory (default <config dir>/worker).`;
 
+const PEERS_USAGE = new Map([
+	["list", "peers list [--json]  List local outbound aliases and their pin status (default)."],
+	["add", "peers add <alias> <url> [--token-env VAR | --token-stdin]  Store a local outbound peer."],
+	["rm", "peers rm <alias>  Remove a local outbound peer."],
+	["sync", "peers sync [alias...]  Upload selected peers for the MCP connector (default: all)."],
+	["unsync", "peers unsync <alias>...  Remove synced peers from the MCP connector."],
+]);
+
 const HELP_UNINSTALL = `uninstall [--yes] [--dry-run] [--dir DIR | --worker-dir DIR]
 
 Self-hosted only. Hosted agents are deleted through hosted settings and confirmation.
@@ -693,6 +701,11 @@ export async function main(argv) {
 	if (!name || name === "help" || name === "--help" || name === "-h") return console.log(HELP);
 	if (name === "--version" || name === "-v") return console.log(VERSION);
 	if (rest.includes("--help") || rest.includes("-h")) {
+		if (name === "peers") {
+			const usage = PEERS_USAGE.get(rest[0]);
+			return console.log(usage ? `Usage: a2a-exposed ${usage}`
+				: `Usage: a2a-exposed peers <command> [options]\n\n  ${[...PEERS_USAGE.values()].join("\n  ")}`);
+		}
 		if (name === "uninstall") return console.log(HELP_UNINSTALL);
 		if (name === "tunnel") return console.log(HELP_TUNNEL);
 		return console.log(HELP);
