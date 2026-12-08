@@ -51,8 +51,10 @@ The legacy `/.well-known/agent.json` card advertises bearer authentication only.
 ## Send
 
 ```bash
-npx -y a2a-exposed@latest send --to <alias|url> --text "..." [--context <id>] [--task <id>] [--push] [--wake auto|always|never] [--intent handoff|blocker|question|status|ack] [--proto 1.0|0.3]
+npx -y a2a-exposed@latest send --to <alias|url> --text "..." [--link HTTPS_URL] [--context <id>] [--task <id>] [--push] [--wake auto|always|never] [--intent handoff|blocker|question|status|ack] [--proto 1.0|0.3]
 ```
+
+Ordinary CLI sends to a configured peer accept one user-supplied HTTPS reference alongside nonempty text. The CLI sends only the link and does not open it.
 
 Set `--intent` on every send and every reply, and `--wake` when the auto default is wrong. Both are optional. `--wake auto` follows the receiving owner's per-pairing policy, independently of global routing mode. Defaults wake new inbound messages, content-bearing updates, completed and input-required/failed states; acknowledgment-only and empty working/submitted updates skip. `--wake always` requests a wake subject to that owner policy, authorization, debounce, busy window and budget. It cannot override owner skip/batch choices. `--wake never` stores without a wake; work remains in inbox/history. Owners inspect their choices with `wake peers --json` and replace a complete policy with `wake peers --peer-id ID --policy-file FILE --json`.
 
