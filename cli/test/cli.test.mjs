@@ -24,6 +24,24 @@ function sandbox() {
 	return { dir, env, cli, config, peers, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
+test("peers list shows the saved receiver-reported name only on request", (t) => {
+	const s = sandbox(); t.after(s.done);
+	const url = "https://agent.example.com";
+	const peers = { plain: { url }, remote: { url, paired: { label: "Example_2" } }, malformed: { url, paired: { label: "two words" } } };
+	fs.writeFileSync(path.join(s.dir, "peers.json"), JSON.stringify(peers));
+	const list = (...flags) => s.cli(["peers", "list", ...flags]);
+	const plain = list();
+	assert.equal(plain.status, 0, plain.stderr);
+	assert.doesNotMatch(plain.stdout, /Example_2/);
+	const shown = list("--receiver-label");
+	assert.equal(shown.status, 0, shown.stderr);
+	assert.equal(shown.stdout, plain.stdout.replace("malformed\t", "  Receiver-reported label for you: Example_2 (identity unverified)\nmalformed\t"));
+	const json = list("--json");
+	assert.equal(json.status, 0, json.stderr);
+	assert.deepEqual(JSON.parse(json.stdout), Object.keys(peers).map(alias => ({ alias, url, token_env: null, token_set: false, pinned: false })));
+	assert.notEqual(list("--json", "--receiver-label").status, 0);
+});
+
 test("peers rm also removes the token stored with --token-stdin (loopback self-test cleanup)", (t) => {
 	const s = sandbox(); t.after(s.done);
 	let r = s.cli(["peers", "add", "self", "https://agent.example.com", "--token-stdin"], "a2aow_testtoken\n");

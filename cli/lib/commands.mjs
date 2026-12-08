@@ -1,7 +1,7 @@
 // Day-to-day commands: inbox / reply / history (owner API) and outbound send / poll.
 import fs from "node:fs";
 import * as C from "./config.mjs";
-import { CLI, checkId, describeHttp, die, fetchCard, httpJson, newId, pickEndpoint, plainState, randomToken, rpc, textOf } from "./a2a.mjs";
+import { CLI, ID_RE, checkId, describeHttp, die, fetchCard, httpJson, newId, pickEndpoint, plainState, randomToken, rpc, textOf } from "./a2a.mjs";
 
 const q = encodeURIComponent;
 const out = (obj) => console.log(JSON.stringify(obj, null, 2));
@@ -412,6 +412,7 @@ async function peersRemote(sub, args) {
 }
 
 export async function peers(sub, args, o) {
+	if (o["receiver-label"] && (sub !== "list" || o.json)) die("--receiver-label requires peers list in text mode");
 	if (sub === "sync" || sub === "unsync") return peersRemote(sub, args);
 	const all = C.loadPeers();
 	if (sub === "add") {
@@ -460,6 +461,9 @@ export async function peers(sub, args, o) {
 		const te = v.token_env || "";
 		warnPeerTokenEnv(te);
 		console.log(`${k}\t${v.url}\ttoken_env=${te || "-"}\t${te && C.get(te) ? "(set)" : "(missing)"}`);
+		const label = v.paired?.label;
+		if (o["receiver-label"] && typeof label === "string" && ID_RE.test(label))
+			console.log(`  Receiver-reported label for you: ${label} (identity unverified)`);
 	}
 }
 
