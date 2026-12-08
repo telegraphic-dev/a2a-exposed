@@ -4,7 +4,7 @@ export const SKILLS: readonly { name: string; description: string; digest: strin
 	{
 		"name": "a2a-exposed",
 		"description": "Use when woken by an a2a-exposed wake (an A2A endpoint webhook, a pairing request, or a scheduled check), when reading or replying on the A2A endpoint, when told to connect to an A2A agent URL (such as https://name.a2a.exposed), when messaging or pairing with another A2A agent, or when managing which peers may reach this agent. Not for deploying or configuring the Worker or creating hosted agents (use a2a-exposed-setup).",
-		"digest": "sha256:6f4d29c5e732fa0a93cfef840225a263094ae66e5c7d1d82994b48e46a414c41"
+		"digest": "sha256:763b67c2c92fa6f042fcc2cf103a574ef227c308715c865cbea0a759a07ce2a3"
 	},
 	{
 		"name": "a2a-exposed-setup",
