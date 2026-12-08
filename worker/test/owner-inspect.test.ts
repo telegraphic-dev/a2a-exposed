@@ -83,6 +83,7 @@ test("summary adds groups, per-peer counts with revoked peers, and outbound coun
 	assert.equal(bob.tasks.failed, 1, "a sealed task counts like any other");
 	assert.equal(bob.outbound, undefined);
 	assert.deepEqual(r.data.outbound, { tasks: 2, unseenReplies: 1 });
+	assert.equal(r.data.peers.some((p: any) => p.peer === "carol"), false, "outbound-only carol contributes only to the global outbound total");
 	for (const t of ["first ada", "need you", "cipher", "Y2lwaGVydGV4dA"]) assert.equal(r.text.includes(t), false, t);
 });
 

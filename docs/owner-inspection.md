@@ -57,6 +57,7 @@ rows, with no cursor or filters.
 | `pairingPending` | Pairing requests that have not expired |
 
 - A count is a number of tasks, never messages.
+- Outbound-only aliases appear in the global outbound total and the outbound list. Summing the outbound subtotals in `peers[]` can therefore undercount sent tasks.
 - Counts are a snapshot taken when the call runs. A list read a moment later
   can differ; do not present them as one atomic total.
 - A revoked peer stays in `peers[]` with `revoked: true` while it has tasks.
