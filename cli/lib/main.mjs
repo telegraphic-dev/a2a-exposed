@@ -526,7 +526,7 @@ Outbound (agents you call)
                              returns bearer headers to the invoking client (sensitive stdout).
                              Exact saved peer endpoint/card only; no pairing or network calls.
                              First inspect peers list --json; encrypted configs use send instead.
-  peers list [--json] | peers rm <alias>
+  peers list [--json | --receiver-label] | peers rm <alias>
   peers sync [alias...] | peers unsync <alias>
                           upload peers (URL + token, encrypted on the Worker) so the MCP connector can send to
                           them; default: all peers. Re-run after connect, token changes or an owner-token rotation
@@ -652,7 +652,7 @@ Configure or report: set, unset, receipt. Hosted setup also supports request, pr
 Use the root --help for configuration options and owner approval steps.`;
 
 const PEERS_USAGE = new Map([
-	["list", "peers list [--json]  List local outbound aliases and their pin status (default)."],
+	["list", "peers list [--json | --receiver-label]  List local outbound aliases and pin status (default). --receiver-label shows the saved name the receiver reported for you. It does not verify identity."],
 	["add", "peers add <alias> <url> [--token-env VAR | --token-stdin]  Store a local outbound peer."],
 	["rm", "peers rm <alias>  Remove a local outbound peer."],
 	["sync", "peers sync [alias...]  Upload selected peers for the MCP connector (default: all)."],
@@ -692,7 +692,7 @@ const SPEC = {
 	reply: { sealed: B, from: S, "request-message": S, "allow-os-consent": B, json: B, "wait-reason": S, "wait-note": S, text: S, stdin: B, state: { type: "string", default: "completed" }, artifact: B, "artifact-name": { type: "string", default: "response" }, force: B, wake: S, intent: S },
 	history: { "allow-os-consent": B, from: S, n: { type: "string", short: "n", default: "50" }, json: B },
 	token: { rotate: B, json: B },
-	peers: { "token-env": S, "token-stdin": B, json: B },
+	peers: { "receiver-label": B, "token-env": S, "token-stdin": B, json: B },
 	peer: { to: S, all: B, reissue: B, hours: S, off: B, json: B },
 	send: { link: { type: "string", multiple: true }, json: B, "allow-os-consent": B, to: S, text: S, context: S, task: S, push: B, proto: S, wake: S, intent: S, recover: S },
 	poll: { to: S, proto: S, json: B, "allow-os-consent": B },

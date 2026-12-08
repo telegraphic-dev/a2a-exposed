@@ -74,7 +74,7 @@ test("peers help describes the selected operation before accessing a profile", (
 	const env = { HOME: home, USERPROFILE: home, A2A_CONFIG_DIR: path.join(home, "profile") };
 	for (const [args, expected] of [
 		[["--help"], "peers <command> [options]"],
-		[["list", "-h"], "peers list [--json]"],
+		[["list", "-h"], "peers list [--json | --receiver-label]"],
 		[["add", "--token-stdin", "--help"], "peers add <alias> <url>"],
 		[["rm", "--help"], "peers rm <alias>"],
 		[["sync", "--help"], "peers sync [alias...]"],
