@@ -83,7 +83,7 @@ test("peers help describes the selected operation before accessing a profile", (
 		const result = spawnSync(process.execPath, [BIN, "peers", ...args], { env, encoding: "utf8", timeout: 5000 });
 		assert.equal(result.status, 0, result.stderr);
 		assert.equal(result.stderr, "");
-		assert.ok(result.stdout.startsWith("Usage: a2a-exposed " + expected));
+		assert.ok(result.stdout.startsWith("Usage: npx -y a2a-exposed@latest " + expected));
 		if (args.length === 1) assert.match(result.stdout, /peers unsync/);
 		else assert.equal(result.stdout.trim().split("\n").length, 1);
 	}

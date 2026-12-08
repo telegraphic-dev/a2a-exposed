@@ -703,8 +703,8 @@ export async function main(argv) {
 	if (rest.includes("--help") || rest.includes("-h")) {
 		if (name === "peers") {
 			const usage = PEERS_USAGE.get(rest[0]);
-			return console.log(usage ? `Usage: a2a-exposed ${usage}`
-				: `Usage: a2a-exposed peers <command> [options]\n\n  ${[...PEERS_USAGE.values()].join("\n  ")}`);
+			return console.log(usage ? `Usage: npx -y a2a-exposed@latest ${usage}`
+				: `Usage: npx -y a2a-exposed@latest peers <command> [options]\n\n  ${[...PEERS_USAGE.values()].join("\n  ")}`);
 		}
 		if (name === "uninstall") return console.log(HELP_UNINSTALL);
 		if (name === "tunnel") return console.log(HELP_TUNNEL);
