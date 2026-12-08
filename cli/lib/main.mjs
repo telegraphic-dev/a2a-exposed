@@ -540,9 +540,10 @@ Outbound (agents you call)
                           (default 168, max 720)
                           a token variable set in the environment overrides config.env; when a peer token
                           differs between the two, connect/send/poll/peers/status warn (values never shown)
-  send --to <alias|url> [--text T | stdin] [--context C] [--task T] [--push]
+  send --to <alias|url> [--text T | stdin] [--link HTTPS_URL] [--context C] [--task T] [--push]
                           [--wake auto|always|never] [--intent handoff|blocker|question|status|ack]
                           [--proto 0.3|1.0] [--json]
+                          For a configured ordinary peer, --link appends one HTTPS reference to nonempty text.
                           --json prints only the task JSON; send and poll omit the # task line
                           Set intent on every send and every reply, and wake when the auto default
                           is wrong. auto follows the receiving owner's per-pairing policy.
@@ -693,7 +694,7 @@ const SPEC = {
 	token: { rotate: B, json: B },
 	peers: { "token-env": S, "token-stdin": B, json: B },
 	peer: { to: S, all: B, reissue: B, hours: S, off: B, json: B },
-	send: { json: B, "allow-os-consent": B, to: S, text: S, context: S, task: S, push: B, proto: S, wake: S, intent: S, recover: S },
+	send: { link: { type: "string", multiple: true }, json: B, "allow-os-consent": B, to: S, text: S, context: S, task: S, push: B, proto: S, wake: S, intent: S, recover: S },
 	poll: { to: S, proto: S, json: B, "allow-os-consent": B },
 	cancel: { to: S, proto: S, json: B },
 	outbound: { to: S, json: B, "allow-os-consent": B },
@@ -771,7 +772,9 @@ Print the full task as JSON, including messages and artifacts.`);
 		if (extra.length && !ok)
 			throw new CliError("`pair set-password` takes no password argument: it reads the password from the terminal, without echo (never from argv, stdin or the environment). For a one-time web link instead: `pair set-password --web [--ttl MIN] [--json]`");
 	}
-	if (name !== "mcp" && name !== "env" && name !== "credential" && !(name === "init" && (rest.includes("--dry-run") || rest.includes("--json")))) upd.check(VERSION);
+	// A rejected link send must not start a background update request.
+	const linkSend = name === "send" && rest.some(arg => arg === "--link" || arg.startsWith("--link="));
+	if (!linkSend && name !== "mcp" && name !== "env" && name !== "credential" && !(name === "init" && (rest.includes("--dry-run") || rest.includes("--json")))) upd.check(VERSION);
 	let parsed;
 	try {
 		parsed = parseArgs({ args: rest, options: SPEC[name] || {}, allowPositionals: true, strict: true });

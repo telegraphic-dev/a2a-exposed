@@ -479,16 +479,39 @@ async function logHistory(ctx, entry) {
 
 export async function send(o) {
  // --recover never falls through to an ordinary send: the encrypted path refuses it there.
- if (o.recover !== undefined || fs.existsSync(C.CONFIG_DIR + "/encryption/state.sqlite") || Object.values(C.loadPeers()).some(p => p.sealed?.policy === "required")) return (await import("./sealed-cli.mjs")).send(o);
+ if (o.recover !== undefined || fs.existsSync(C.CONFIG_DIR + "/encryption/state.sqlite") || Object.values(C.loadPeers()).some(p => p.sealed?.policy === "required")) {
+		if (o.link !== undefined) die("--link requires ordinary send; encrypted and recovery sends do not accept it");
+		return (await import("./sealed-cli.mjs")).send(o);
+	}
 	if (!o.to) die("--to required");
 	// The callback authenticates against the token saved through the owner API.
 	if (o.push && !ownerConfigured()) die("--push needs A2A_BASE_URL and A2A_OWNER_TOKEN (your Worker); configure both or omit --push and poll instead");
+	let linkText;
+	if (o.link !== undefined) {
+		if (o.link.length !== 1) die("supply --link exactly once");
+		const [link] = o.link;
+		const parsed = URL.parse(link);
+		if (!/^https:\/\/[^/?#]/i.test(link) || /[\s\\\x00-\x1f\x7f]/u.test(link) ||
+			/%(?![0-9a-f]{2})/i.test(link) || !parsed || parsed.username || parsed.password)
+			die("--link requires an absolute HTTPS URL without embedded credentials");
+		linkText = o.text ?? readStdin();
+		if (!linkText.trim()) die("--link requires accompanying text");
+	}
 	const [alias, base, tok] = resolvePeer(o.to);
+	if (o.link !== undefined) {
+		const peers = C.loadPeers();
+		if (!Object.hasOwn(peers, alias) || peers[alias].sealed)
+			die("--link requires a configured ordinary peer");
+	}
 	const card = await fetchCard(base);
 	const [url, version] = pickEndpoint(base, card, o.proto);
-	const text = o.text ?? readStdin();
+	const text = linkText ?? o.text ?? readStdin();
 	const v1 = version.startsWith("1");
 	const msg = { messageId: newId(), role: v1 ? "ROLE_USER" : "user", parts: v1 ? [{ text }] : [{ kind: "text", text }] };
+	if (o.link !== undefined) {
+		const [link] = o.link;
+		msg.parts.push(v1 ? { url: link } : { kind: "file", file: { uri: link } });
+	}
 	if (!v1) msg.kind = "message";
 	if (o.context) msg.contextId = checkId(o.context, "contextId");
 	if (o.task) msg.taskId = checkId(o.task, "taskId");
