@@ -701,6 +701,14 @@ export async function main(argv) {
 	if (!name || name === "help" || name === "--help" || name === "-h") return console.log(HELP);
 	if (name === "--version" || name === "-v") return console.log(VERSION);
 	if (rest.includes("--help") || rest.includes("-h")) {
+		if (name === "inbox") return console.log(`Usage: npx -y a2a-exposed@latest inbox [--context C] [--from PEER] [--all] [--json] [--allow-os-consent]
+List open inbound tasks and pending replies. Reading marks returned replies seen and clears matching pending wakes.
+Use --all to include other task states and previously seen replies. --allow-os-consent permits a keychain prompt for encrypted messages.`);
+		if (name === "history") return console.log(`Usage: npx -y a2a-exposed@latest history <contextId> [--from PEER] [-n COUNT] [--json] [--allow-os-consent]
+Read the conversation log. Filter by peer with --from and limit the number of rows with -n (default 50).
+Use --allow-os-consent to permit a keychain prompt for encrypted messages.`);
+		if (name === "show") return console.log(`Usage: npx -y a2a-exposed@latest show <taskId>
+Print the full task as JSON, including messages and artifacts.`);
 		if (name === "peers") {
 			const usage = PEERS_USAGE.get(rest[0]);
 			return console.log(usage ? `Usage: npx -y a2a-exposed@latest ${usage}`
