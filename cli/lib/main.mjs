@@ -629,6 +629,27 @@ Self-hosted only. Hosted configs use hosted webhook settings or polling. Check s
 
 --dir and --worker-dir are the Worker project directory (default <config dir>/worker).`;
 
+const WAKE_USAGE = new Map([
+	["status", "status [--json]\nRead pending and retrying wakes and the last HTTP acceptance for the selected owner config."],
+	["preview", `preview
+Self-hosted: show the rendered request with credentials masked and compare uploaded fingerprints with exported values.
+Hosted: npx -y a2a-exposed@latest wake preview [--agent NAME] [--control-url URL] [--json]
+Read saved wake settings for the configured or selected hosted agent.`],
+	["fingerprint", "fingerprint\nSelf-hosted: print fingerprints of wake values exported in this shell."],
+	["receipts", "receipts [ID] [--json]\nList recent receiver reports or inspect task bindings for one receipt ID. Missing reports are unknown."],
+	["policy", `policy [--json]
+Read the global policy and available choices. To change it, use wake policy --policy smart|legacy [--json].`],
+	["peers", `peers [--json]
+List pairing IDs, event classes, actions and saved policies.
+To replace one pairing’s policy, use wake peers --peer-id ID --policy-file FILE [--json].`],
+]);
+const HELP_WAKE = `Usage: npx -y a2a-exposed@latest wake <command> [options]
+
+Inspect: ${[...WAKE_USAGE.keys()].join(", ")}. Use wake <command> --help for usage.
+Test delivery: test, check (self-hosted).
+Configure or report: set, unset, receipt. Hosted setup also supports request, prepare and remove.
+Use the root --help for configuration options and owner approval steps.`;
+
 const PEERS_USAGE = new Map([
 	["list", "peers list [--json]  List local outbound aliases and their pin status (default)."],
 	["add", "peers add <alias> <url> [--token-env VAR | --token-stdin]  Store a local outbound peer."],
@@ -701,6 +722,11 @@ export async function main(argv) {
 	if (!name || name === "help" || name === "--help" || name === "-h") return console.log(HELP);
 	if (name === "--version" || name === "-v") return console.log(VERSION);
 	if (rest.includes("--help") || rest.includes("-h")) {
+		if (name === "wake") {
+			if (rest[0] === "--help" || rest[0] === "-h") return console.log(HELP_WAKE);
+			const usage = WAKE_USAGE.get(rest[0]);
+			if (usage) return console.log(`Usage: npx -y a2a-exposed@latest wake ${usage}`);
+		}
 		if (name === "status") return console.log(`Usage: npx -y a2a-exposed@latest status [--json]
        npx -y a2a-exposed@latest status --agent NAME [--control-url URL] [--json]
 
