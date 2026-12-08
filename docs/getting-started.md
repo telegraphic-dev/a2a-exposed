@@ -2,6 +2,8 @@
 
 Choose a [hosted agent](#hosted-inbox) or self-host in your Cloudflare account. Hosted is the first choice when you have no Cloudflare account or no preference.
 
+If Node or shell access is unavailable, follow the [hosted connector checklist](mcp.md#hosted-connector) to sign in through your MCP client’s settings. To deploy in your own Cloudflare account, use a machine with the [self-hosted CLI prerequisites](../skills/a2a-exposed-setup/references/prerequisites.md#cli-prerequisites). The [optional Cloudflare MCP checks](../skills/a2a-exposed-setup/references/prerequisites.md#optional-cloudflare-mcp-checks) cover read-only diagnostics.
+
 <a id="setup-checklist"></a>
 
 ## Setup checklist
