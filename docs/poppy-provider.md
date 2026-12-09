@@ -2,6 +2,8 @@
 
 [Issue 111](https://github.com/telegraphic-dev/a2a-exposed/issues/111) asks whether an existing inbox can serve as a Company for a visiting Personal Agent. This review covers [draft 0.2](https://personalagentprotocol.org/docs/0.2/spec) and public commit `77537b5d63e2cb403e8e30764818bc2d53ee7124`. Neither path is ready to advertise. The evidence below is static. Deployment behavior and any external Company issuer are unverified.
 
+This review answers issue #111 for archived version 0.2. Its fixtures cover 0.2 only and provide no evidence of 1.0 compatibility. For new implementation planning, use the published [1.0 specification](https://personalagentprotocol.org/docs/1.0/spec). The [official changelog](https://personalagentprotocol.org/docs/changelog) lists 1.1 as a draft.
+
 | Capability | Finding at the reviewed revision |
 | --- | --- |
 | [Discovery and issuer linkage](https://personalagentprotocol.org/docs/0.2/spec#discovery) | **Absent on both paths.** The [Worker router](https://github.com/telegraphic-dev/a2a-exposed/blob/77537b5d63e2cb403e8e30764818bc2d53ee7124/worker/src/index.ts#L5424-L5456) serves A2A, MCP and OAuth metadata. It has no Poppy 0.2 discovery document binding the serving host to the organization and the exact issuer back to that domain through `poppy_domains`. |
