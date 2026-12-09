@@ -67,13 +67,16 @@ enabled; this checklist grants no access and changes no deployed configuration.
 
 Signer rotation (#379) and the independent `keys verify` ceremony (#380) are
 covered by the two-CLI fixture. Deferred work remains linked from #173:
-Worker-side key continuity after rotation, and interactive keychain prompts from #384. Abandoning a stuck pending
-connect request, native keychain restore and MCP recovery tools are not covered yet.
+Worker-side key continuity after rotation and interactive keychain prompts.
+Separate recovery work includes abandoning a stuck pending connect request,
+restoring a backup directly to a keychain store and adding MCP recovery tools.
 The side-channel and push scans cover fixture transports, not an external push receiver.
 Transaction fault injection runs locally; file custody and the native keychain round
 trip run on the three CI operating systems. The keychain test runs unattended on
-disposable runners, where no OS consent prompt appears. Prompt wording, denial and
-timeout on a person's desktop remain open in #384; record them with a human present.
+disposable runners, where no OS consent prompt appears. The desktop check in
+[#496](https://github.com/telegraphic-dev/a2a-exposed/issues/496) still needs a
+person to record the prompt wording and what happens when they allow, deny or
+ignore it on macOS, Windows and Linux.
 
 The native keychain test writes to the current user's OS credential store, so it
 skips unless `A2A_NATIVE_KEYCHAIN_TEST=1`. Set that only on a disposable CI runner,
