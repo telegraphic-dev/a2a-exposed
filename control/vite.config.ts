@@ -8,6 +8,7 @@ const publicDir = process.env.CONTROL_PUBLIC_DIR
 	: path.join(root, "public");
 
 export default defineConfig({
+	environments: { ssr: { build: { sourcemap: true } } },
 	plugins: [cloudflare()],
 	publicDir,
 });
