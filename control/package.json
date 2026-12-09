@@ -19,10 +19,10 @@
 		"hono": "4.13.23"
 	},
 	"devDependencies": {
-		"@cloudflare/vite-plugin": "2.0.0-rc.5",
-		"@cloudflare/vitest-plugin": "^1.9.2",
+		"@cloudflare/vite-plugin": "2.0.1",
+		"@cloudflare/vitest-plugin": "^1.11.1",
 		"@msw/cloudflare": "^0.2.0",
-		"cf": "1.0.0-rc.5",
+		"cf": "1.0.0",
 		"esbuild": "^0.28.1",
 		"msw": "^3.0.10",
 		"typescript": "^7.0.2",
