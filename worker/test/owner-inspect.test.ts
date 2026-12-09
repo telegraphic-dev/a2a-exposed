@@ -174,6 +174,40 @@ test("GET /owner/outbound lists sent tasks read-only with unseen replies", async
 	assert.equal((await s.call("/owner/outbound/o1")).status, 200, "the single outbound read still works");
 });
 
+test("GET /owner/outbound keeps the original page order and counts matching sends until refresh", async (t) => {
+	const s = setup();
+	const send = s.DB.db.prepare("INSERT INTO outbound (task_id, context_id, peer, sent_at) VALUES (?, ?, ?, ?)");
+	send.run("first", "ctx-a", "ada", stamp(1));
+	send.run("second", "ctx-a", "ada", stamp(2));
+
+	t.mock.timers.enable({ apis: ["Date"], now: Date.parse(stamp(3)) });
+	const path = "/owner/outbound?to=ada&context=ctx-a&order=newest&limit=1";
+	const first = await s.call(path);
+	assert.equal(first.status, 200);
+	assert.deepEqual(first.data.items.map((item: any) => item.taskId), ["second"]);
+	assert.equal(first.data.asOf, stamp(3));
+	assert.equal(first.data.updatedSince, 0);
+	assert.ok(first.data.nextCursor);
+
+	t.mock.timers.tick(1000);
+	send.run("third", "ctx-a", "ada", stamp(4));
+	send.run("other-peer", "ctx-a", "bob", stamp(4));
+	send.run("other-context", "ctx-b", "ada", stamp(4));
+
+	const last = await s.call(path + "&cursor=" + encodeURIComponent(first.data.nextCursor));
+	assert.equal(last.status, 200);
+	assert.deepEqual(last.data.items.map((item: any) => item.taskId), ["first"]);
+	assert.equal(last.data.asOf, first.data.asOf);
+	assert.equal(last.data.updatedSince, 1);
+	assert.equal(last.data.nextCursor, null);
+
+	const refresh = await s.call(path);
+	assert.equal(refresh.status, 200);
+	assert.deepEqual(refresh.data.items.map((item: any) => item.taskId), ["third"]);
+	assert.equal(refresh.data.asOf, stamp(4));
+	assert.equal(refresh.data.updatedSince, 0);
+});
+
 test("GET /owner/history pages by sequence, binds from, and hides sealed envelopes", async () => {
 	const s = setup();
 	seed(s.DB.db);
