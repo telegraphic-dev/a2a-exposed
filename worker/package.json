@@ -23,7 +23,7 @@
 		"esbuild": "^0.28.2",
 		"miniflare": "^5.20261207.1",
 		"typescript": "^7.0.2",
-		"vite": "^8.3.8",
+		"vite": "^8.4.1",
 		"ws": "^8.23.1",
 		"yaml": "2.9.1"
 	},
@@ -31,6 +31,6 @@
 		"@modelcontextprotocol/ext-tasks": "0.2.3",
 		"@modelcontextprotocol/core": "2.4.0",
 		"@modelcontextprotocol/server": "2.4.0",
-		"tunnelfetch": "1.13.1"
+		"tunnelfetch": "1.14.0"
 	}
 }
