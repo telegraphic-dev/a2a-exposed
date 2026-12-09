@@ -104,7 +104,7 @@ test("gates unset: the hosted entry matches the self-host handler, including TEN
 	assert.match(issued.token, /^a2aow_/);
 	const peers = await (await plain.getD1Database("DB")).prepare("SELECT label FROM peers").all();
 	assert.deepEqual(peers.results?.map((r) => (r as { label: string }).label), ["ada"]);
-	assert.deepEqual(await plain.listDurableObjectIds("TENANT_DO"), [], "the flag is off, so the object is never addressed");
+	assert.deepEqual(await plain.listDurableObjectIds("TenantStore"), [], "the flag is off, so the object is never addressed");
 
 	// TENANCY=host but no TENANT_DO binding: still the self-host path. The class is registered unbound so the
 	// script can load; the router only switches when the binding is present.
@@ -147,15 +147,15 @@ test("per-tenant SQLite: directory, config push, and isolation", async (t) => {
 	const hashA = await sha256(tokenA);
 	const hashB = await sha256(tokenB);
 
-	const before = await mf.listDurableObjectIds("TENANT_DO");
+	const before = await mf.listDurableObjectIds("TenantStore");
 	assert.equal((await mf.dispatchFetch("https://nope.example.com/health")).status, 404);
 	assert.equal((await mf.dispatchFetch("https://example.com/health")).status, 404);
 	assert.equal((await mf.dispatchFetch("https://a.b.example.com/health")).status, 404);
-	assert.deepEqual(await mf.listDurableObjectIds("TENANT_DO"), before, "unknown names do not create an object");
+	assert.deepEqual(await mf.listDurableObjectIds("TenantStore"), before, "unknown names do not create an object");
 
 	await kv.put("tenant:paused", JSON.stringify({ id: "id-paused", status: "suspended", region: "", version: 1 }));
 	assert.equal((await mf.dispatchFetch("https://paused.example.com/health")).status, 403);
-	assert.deepEqual(await mf.listDurableObjectIds("TENANT_DO"), before, "suspended is answered from the directory");
+	assert.deepEqual(await mf.listDurableObjectIds("TenantStore"), before, "suspended is answered from the directory");
 
 	await kv.put("tenant:dave", JSON.stringify({ id: "id-dave", status: "active", region: "", version: 1 }));
 	assert.equal((await mf.dispatchFetch("https://dave.example.com/health")).status, 404);
