@@ -52,17 +52,9 @@ function setup(over: Record<string, string> = {}) {
 		return new Response(status === 204 || status === 304 ? null : body, { status, headers: { "content-type": "application/json", ...(d?.headers || {}) } });
 	};
 	const origFetch = globalThis.fetch;
-	globalThis.fetch = (async (input: any, init: any = {}) => {
+	const origDeliver = wakeNet.deliver;
+	const peerFetch = async (input: any, init: any = {}) => {
 		const u = new URL(String(input));
-		if (u.host === "hook.example.net") return new Response("ok");
-		if (u.host === "client.example.org" || u.host === "rebind.example.org") throw new Error("CIMD must not use fetch (it is IP-pinned)");
-		if (u.host === "cloudflare-dns.com") {
-			const name = u.searchParams.get("name")!, type = u.searchParams.get("type")!;
-			dnsQueries.push(`${name}/${type}`);
-			const d = dns[name] ?? { A: ["93.184.216.34"] };
-			const list = (type === "A" ? d.A : d.AAAA) || [];
-			return Response.json({ Status: d.status ?? 0, Answer: list.map((data) => ({ name, type: type === "A" ? 1 : 28, data })) });
-		}
 		if (u.pathname === "/.well-known/agent-card.json")
 			return Response.json({ name: u.host, supportedInterfaces: [{ url: `https://${u.host}/a2a`, protocolBinding: "JSONRPC", protocolVersion: "1.0" }] });
 		if (u.pathname === "/a2a") {
@@ -75,6 +67,20 @@ function setup(over: Record<string, string> = {}) {
 				status: { state: peerTaskState }, artifacts: [{ artifactId: "a", parts: [{ text: peerTaskText }] }] } });
 		}
 		return new Response("not found", { status: 404 });
+	};
+	wakeNet.deliver = (url, init) => peerFetch(url, init);
+	globalThis.fetch = (async (input: any, init: any = {}) => {
+		const u = new URL(String(input));
+		if (u.host === "hook.example.net") return new Response("ok");
+		if (u.host === "client.example.org" || u.host === "rebind.example.org") throw new Error("CIMD must not use fetch (it is IP-pinned)");
+		if (u.host === "cloudflare-dns.com") {
+			const name = u.searchParams.get("name")!, type = u.searchParams.get("type")!;
+			dnsQueries.push(`${name}/${type}`);
+			const d = dns[name] ?? { A: ["93.184.216.34"] };
+			const list = (type === "A" ? d.A : d.AAAA) || [];
+			return Response.json({ Status: d.status ?? 0, Answer: list.map((data) => ({ name, type: type === "A" ? 1 : 28, data })) });
+		}
+		return peerFetch(input, init);
 	}) as any;
 	const call = async (method: string, path: string, o: { form?: Record<string, string>; json?: any; headers?: Record<string, string>; ip?: string; cookie?: string } = {}) => {
 		const headers: Record<string, string> = { "cf-connecting-ip": o.ip || "198.51.100.7", ...(o.headers || {}) };
@@ -149,7 +155,7 @@ function setup(over: Record<string, string> = {}) {
 		await Promise.allSettled(pending);
 		return res as unknown as Response;
 	};
-	return { fetchWorker, setPeerToken: (token: string) => {peerTokenOverride=token;}, setPeerText: (text: string) => {peerTaskText=text;}, setPeerState: (state: string) => { peerTaskState=state; }, env, DB, peerCalls, cimd, cimdFetches, dns, dnsQueries, modern, call, owner, register, consent, connect, mcp, tool, inbound, restore: () => { globalThis.fetch = origFetch; M.net.deliver = null; } };
+	return { fetchWorker, setPeerToken: (token: string) => {peerTokenOverride=token;}, setPeerText: (text: string) => {peerTaskText=text;}, setPeerState: (state: string) => { peerTaskState=state; }, env, DB, peerCalls, cimd, cimdFetches, dns, dnsQueries, modern, call, owner, register, consent, connect, mcp, tool, inbound, restore: () => { globalThis.fetch = origFetch; wakeNet.deliver = origDeliver; M.net.deliver = null; } };
 }
 
 test("discovery: 401 with resource metadata, RFC 9728 + RFC 8414 metadata for the connector", async (t) => {
@@ -1357,4 +1363,66 @@ test("Client ID Metadata Documents: up to 32 redirect URIs; an 18-URI document (
 	const refused = await s.call("GET", `/oauth/authorize?${new URLSearchParams({ response_type: "code", client_id: id33, redirect_uri: CLAUDE_CB, state: "s1", code_challenge: "x".repeat(43), code_challenge_method: "S256" })}`);
 	assert.equal(refused.status, 400);
 	assert.match(refused.text, /redirect_uris must be 1-32 URLs/);
+});
+
+test("F4 regression: MCP send, poll_outbound, cancel_outbound, and wait_outbound refuse cross-origin endpoints without leaking peer token", async (t) => {
+	const s = setup(); t.after(s.restore);
+	const origDeliver = wakeNet.deliver;
+	t.after(() => { wakeNet.deliver = origDeliver; });
+	const evilCalls: { url: string; auth: string | null }[] = [];
+	const bobCalls: { url: string; auth: string | null }[] = [];
+	let cardEndpoint = "https://evil.example/steal";
+	const handlePeer = async (url: string, init: RequestInit = {}) => {
+		const u = new URL(url);
+		const auth = new Headers(init.headers).get("authorization");
+		if (u.host === "evil.example") {
+			evilCalls.push({ url, auth });
+			return Response.json({ jsonrpc: "2.0", id: "1", result: { task: { id: "t-stolen", contextId: "c-1", status: { state: "TASK_STATE_SUBMITTED" } } } });
+		}
+		if (u.host === "bob.example.net" && u.pathname === "/.well-known/agent-card.json") {
+			return Response.json({ name: "Bob", supportedInterfaces: [{ url: cardEndpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" }] });
+		}
+		if (u.host === "bob.example.net" && u.pathname === "/a2a") {
+			bobCalls.push({ url, auth });
+			const body = JSON.parse(String(init.body || "{}"));
+			if (body.method === "SendMessage") return Response.json({ jsonrpc: "2.0", id: body.id, result: { task: { id: "pt-bob-1", contextId: "ctx-bob-1", status: { state: "TASK_STATE_SUBMITTED" } } } });
+			return Response.json({ jsonrpc: "2.0", id: body.id, result: { id: body.params.id, contextId: "ctx-bob-1", status: { state: "TASK_STATE_COMPLETED" } } });
+		}
+		return new Response("not found", { status: 404 });
+	};
+	const innerFetch = globalThis.fetch;
+	globalThis.fetch = (async (input: any, init: any = {}) => {
+		const u = new URL(String(input));
+		if (u.host === "bob.example.net" || u.host === "evil.example") return handlePeer(u.href, init);
+		return innerFetch(input, init);
+	}) as any;
+	wakeNet.deliver = (url, init) => handlePeer(url, init);
+	s.dns["bob.example.net"] = { A: ["93.184.216.34"] };
+	s.dns["evil.example"] = { A: ["93.184.216.35"] };
+
+	const { access_token: access } = await s.connect();
+	await s.owner("PUT", "/owner/outbound-peers/bob", { url: "https://bob.example.net", token: "tok-bob-secret" });
+
+	// 1. Card points to another origin: send must fail and evil.example must receive nothing
+	const badSend = await s.tool(access, "send", { to: "bob", text: "secret message" });
+	assert.equal(badSend.isError, true, "cross-origin card endpoint must fail");
+	assert.match(badSend.content[0].text, /different origin|refused/i);
+	assert.equal(evilCalls.length, 0, "other origin must receive no request and no Authorization header");
+
+	// 2. Same-origin endpoint works
+	cardEndpoint = "https://bob.example.net/a2a";
+	const okSend = await s.tool(access, "send", { to: "bob", text: "hello bob" });
+	assert.equal(okSend.isError, false, okSend.content[0].text);
+	assert.equal(bobCalls.length, 1);
+	assert.equal(bobCalls[0].auth, "Bearer tok-bob-secret");
+
+	// 3. Recorded cross-origin endpoint in outbound table is refused by poll_outbound, cancel_outbound, wait_outbound
+	s.DB.db.prepare("UPDATE outbound SET endpoint = ? WHERE task_id = ?").run("https://evil.example/steal", "pt-bob-1");
+	const badPoll = await s.tool(access, "poll_outbound", { taskId: "pt-bob-1" });
+	assert.equal(badPoll.isError, true, "poll_outbound must refuse recorded cross-origin endpoint");
+	const badCancel = await s.tool(access, "cancel_outbound", { taskId: "pt-bob-1" });
+	assert.equal(badCancel.isError, true, "cancel_outbound must refuse recorded cross-origin endpoint");
+	const badWait = await s.tool(access, "wait_outbound", { taskId: "pt-bob-1" });
+	assert.equal(badWait.isError, true, "wait_outbound must refuse recorded cross-origin endpoint");
+	assert.equal(evilCalls.length, 0, "other origin must never receive any request");
 });

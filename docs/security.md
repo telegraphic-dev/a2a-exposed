@@ -6,7 +6,7 @@ A self-hosted A2A endpoint runs in your Cloudflare account. The owner pages on t
 
 ## Peers
 
-Each peer has its own bearer token, from pairing (`connect`, approved by the owner) or from `token issue <label>`. A new token is `a2aow_` plus 43 base64url characters (32 random bytes). Only the SHA-256 hash is stored. The token is shown once. You can revoke or rotate any label. Every task records which peer sent it. The same context id is a separate conversation for each peer. A caller cannot tell a fresh id from one another peer holds: both start that caller's own conversation, and the other peer's tasks, history, and wake stay on that peer. Lookups are by hash.
+Each peer has its own bearer token, from pairing (`connect`, approved by the owner) or from `token issue <label>`. A new token is `a2aow_` plus 43 base64url characters (32 random bytes). Only the SHA-256 hash is stored. The token is shown once. You can revoke or rotate any label. Every task records which peer sent it. The same context id is a separate conversation for each peer. A caller cannot tell a fresh id from one another peer holds: both start that caller's own conversation, and the other peer's tasks, history, and wake stay on that peer. Lookups are by hash. Outbound peer credentials and card/RPC requests are sent only to the paired origin over DNS-checked, IP-pinned HTTPS with redirects refused (or internally for same-deployment hosted tenants), never to a card-selected endpoint on another origin.
 
 Rate limit: 60 requests per minute per peer. Request bodies are limited to 1 MiB.
 
@@ -85,7 +85,7 @@ A wake carries metadata, a hint command, and at most a 300-character preview. `o
 
 ## MCP clients
 
-MCP access tokens (`a2amcp_`) and refresh tokens are stored hashed, separate from peer tokens and the owner token. They are accepted only in the `Authorization` header. The tools reach `inbox`, reply, send, read-only listings, and `send_feedback`. They cannot mint peer tokens or approve pairing. Registration and consent rules are in [MCP](mcp.md).
+MCP access tokens (`a2amcp_`) and refresh tokens are stored hashed, separate from peer tokens and the owner token. They are accepted only in the `Authorization` header. The tools reach `inbox`, reply, send, read-only listings, and `send_feedback`. They cannot mint peer tokens or approve pairing. Every outbound MCP peer card fetch and RPC (`send`, `poll_outbound`, `cancel_outbound`, `wait_outbound`) goes through the checked peer transport so outbound peer credentials are sent only to the paired origin with DNS checking, IP pinning, and redirects refused. Registration and consent rules are in [MCP](mcp.md).
 
 The hosted connector at https://a2a.exposed/mcp signs in as the owner. The owner token stays on the A2A endpoint. Send, reply, and mark working from that connector run as an owner call on the A2A endpoint. The peer token stays there. Claude Code cloud sessions use the [hosted connector](mcp.md#hosted-connector).
 

@@ -9,6 +9,7 @@ import { sha256 } from "../src/a2a.ts";
 import { dispatch, runOwnerRpc } from "../src/index.ts";
 import { hostedTenantContext, resolveTenant, type WorkerBindings } from "../src/tenancy.ts";
 import { d1, testExecutionContext } from "./d1.ts";
+import { mockPushTransport } from "./push-transport-mock.ts";
 
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const ectx = testExecutionContext();
@@ -175,6 +176,7 @@ test("send omits push unless the peer card advertises it", async (t) => {
 		return new Response(JSON.stringify({ jsonrpc: "2.0", id: "1", result: taskResult(id, "ctx-nopush", "1.0") }), { status: 200, headers: { "content-type": "application/json" } });
 	}) as typeof fetch;
 	t.after(() => { globalThis.fetch = orig; });
+	mockPushTransport(t);
 
 	for (const [alias, url] of [["ada", "https://ada.example.net"], ["bea", "https://bea.example.net"]] as const) {
 		const synced = await owner(ctx, "PUT", `/owner/outbound-peers/${alias}`, { url });
@@ -237,6 +239,7 @@ test("the push hash is stored before SendMessage returns, and a fast callback au
 		return new Response(JSON.stringify({ jsonrpc: "2.0", id: "1", result: taskResult(taskId, contextId, version) }), { status: 200, headers: { "content-type": "application/json" } });
 	}) as typeof fetch;
 	t.after(() => { globalThis.fetch = orig; });
+	mockPushTransport(t);
 
 	for (const [alias, url] of [["ada", "https://ada.example.net"], ["cara", "https://cara.example.net"]] as const) {
 		const synced = await owner(ctx, "PUT", `/owner/outbound-peers/${alias}`, { url });
@@ -290,6 +293,7 @@ test("a failed send drops an empty pending push row and keeps a callback that al
 		throw new Error("peer down");
 	}) as typeof fetch;
 	t.after(() => { globalThis.fetch = orig; });
+	mockPushTransport(t);
 	const synced = await owner(ctx, "PUT", "/owner/outbound-peers/ada", { url: "https://ada.example.net" });
 	assert.equal(synced.status, 200, synced.text);
 
@@ -377,6 +381,7 @@ test("revoking a peer rejects its old push token on the self-hosted and hosted p
 		globalThis.fetch = origFetch;
 		console.log = origLog;
 	});
+	mockPushTransport(t);
 
 	const secrets: string[] = [];
 	const outputs: string[] = [];
