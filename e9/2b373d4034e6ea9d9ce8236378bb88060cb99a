@@ -1,0 +1,16 @@
+control/src/provision/grant.ts
+  h_9cdf39679e9fc6 156-159,163-169
+control/test/cloudflare-provision.test.ts
+  h_9cdf39679e9fc6 8,1330-1363
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e92b373d4034e6ea9d9ce8236378bb88060cb99a",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
