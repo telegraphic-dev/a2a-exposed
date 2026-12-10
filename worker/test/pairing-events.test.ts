@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import worker, { dispatch } from "../src/index.ts";
 import { hostedTenantContext, type WorkerBindings } from "../src/tenancy.ts";
 import { postPairingEvent, type PairingEvent } from "../src/pairing-events.ts";
+import { wakeNet } from "../src/wake-target.ts";
 import { openWakeSecrets, sealWakeSecrets, WAKE_SECRET_KEYS } from "../src/wake-secrets.ts";
 import { EVENT_REPLAY_WINDOW_S, verifyEventSignature } from "../../control/src/tenants/events.ts";
 import { d1 } from "./d1.ts";
@@ -312,4 +313,96 @@ test("approve posts pairing_decided with the remaining open count", async () => 
 	assert.equal(decided[0].code, first.user_code);
 	assert.equal(decided[0].pending, 1);
 	assert.equal(decided[0].name, "Barry Bot");
+});
+
+test("WAKE_TARGET_POLICY=public-https pins hosted UPSTREAM_URL and non-binding EVENT_URL and blocks private DNS answers", async (t) => {
+	const DB = d1(new URL("../migrations/", import.meta.url));
+	await DB.prepare("SELECT 1").first();
+	const directCalls: string[] = [];
+	const pinnedCalls: { url: string; ip: string }[] = [];
+	const prevDeliver = wakeNet.deliver;
+	wakeNet.deliver = async (url, _init, target) => {
+		pinnedCalls.push({ url, ip: target.ip });
+		if (url.endsWith("/.well-known/agent-card.json")) return new Response(JSON.stringify({ name: "Public Upstream", supportedInterfaces: [{ url: "https://public-target.example.net/a2a", protocolBinding: "JSONRPC", protocolVersion: "1.0" }] }), { status: 200, headers: { "content-type": "application/json" } });
+		if (url.endsWith("/a2a")) return new Response(JSON.stringify({ jsonrpc: "2.0", id: "1", error: { code: -32601, message: "method not found" } }), { status: 200, headers: { "content-type": "application/json" } });
+		return new Response("ok", { status: 200 });
+	};
+	t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
+			const u = new URL(url);
+			const name = u.searchParams.get("name") || "";
+			const type = u.searchParams.get("type") || "A";
+			if (type === "AAAA") return new Response(JSON.stringify({ Status: 0, Answer: [] }), { status: 200, headers: { "content-type": "application/dns-json" } });
+			if (name === "private-target.example.net") return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: "127.0.0.1" }] }), { status: 200, headers: { "content-type": "application/dns-json" } });
+			if (name === "public-target.example.net") return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: "93.184.216.34" }] }), { status: 200, headers: { "content-type": "application/dns-json" } });
+			return new Response(JSON.stringify({ Status: 3, Answer: [] }), { status: 200, headers: { "content-type": "application/dns-json" } });
+		}
+		directCalls.push(url);
+		return new Response(JSON.stringify({ jsonrpc: "2.0", id: "1", result: {} }), { status: 200, headers: { "content-type": "application/json" } });
+	});
+	t.after(() => { wakeNet.deliver = prevDeliver; });
+
+	const ownerHash = "0".repeat(64);
+	// Use a real hash for owner token so /owner/facade/verify authorizes.
+	const ownerToken = "a2aot_policy_test_owner";
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ownerToken));
+	const realHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+	void ownerHash;
+
+	const privateCtx = hostedTenantContext({
+		DB, TENANCY: "host", WAKE_TARGET_POLICY: "public-https",
+	} as WorkerBindings, {
+		id: "ten_ssrf", db: DB, publicUrl: "https://ssrf.example.com", ownerTokenHash: realHash,
+		config: {
+			UPSTREAM_URL: "https://private-target.example.net/a2a",
+			EVENT_URL: "https://private-target.example.net/hook",
+			EVENT_SECRET: SECRET,
+		},
+	});
+	const pending: Promise<unknown>[] = [];
+	const ectx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException() {} } as ExecutionContext;
+
+	// Pairing event to DNS-rebinding private IP must be refused, never fetched directly.
+	const pairRes = await dispatch(new Request("https://ssrf.example.com/oauth/device_authorization", {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.11" },
+		body: new URLSearchParams({ client_name: "Peer", client_id: "peer" }),
+	}), privateCtx, ectx);
+	assert.equal(pairRes.status, 200);
+	await Promise.all(pending.splice(0));
+	assert.deepEqual(directCalls, [], "EVENT_URL must not bypass WAKE_TARGET_POLICY=public-https via direct fetch");
+	assert.deepEqual(pinnedCalls, [], "EVENT_URL resolving to 127.0.0.1 must be refused before delivery");
+
+	// Upstream verify / card fetch to DNS-rebinding private IP must be refused, never fetched directly.
+	const verifyRes = await dispatch(new Request("https://ssrf.example.com/owner/facade/verify", {
+		method: "POST",
+		headers: { authorization: `Bearer ${ownerToken}` },
+	}), privateCtx, ectx);
+	assert.equal(verifyRes.status, 200);
+	const verifyBody = await verifyRes.json() as { ok: boolean; detail?: string };
+	assert.equal(verifyBody.ok, false);
+	assert.deepEqual(directCalls, [], "UPSTREAM_URL must not bypass WAKE_TARGET_POLICY=public-https via direct fetch");
+	assert.deepEqual(pinnedCalls, [], "UPSTREAM_URL resolving to 127.0.0.1 must be refused before delivery");
+
+	// Public-IP targets succeed through the pinned transport without falling back to direct fetch.
+	const publicCtx = hostedTenantContext({
+		DB, TENANCY: "host", WAKE_TARGET_POLICY: "public-https",
+	} as WorkerBindings, {
+		id: "ten_pub", db: DB, publicUrl: "https://pub.example.com", ownerTokenHash: realHash,
+		config: {
+			UPSTREAM_URL: "https://public-target.example.net/a2a",
+			EVENT_URL: "https://public-target.example.net/hook",
+			EVENT_SECRET: SECRET,
+		},
+	});
+	const okVerify = await dispatch(new Request("https://pub.example.com/owner/facade/verify", {
+		method: "POST",
+		headers: { authorization: `Bearer ${ownerToken}` },
+	}), publicCtx, ectx);
+	assert.equal(okVerify.status, 200);
+	const okBody = await okVerify.json() as { ok: boolean };
+	assert.equal(okBody.ok, true);
+	assert.deepEqual(directCalls, []);
+	assert.ok(pinnedCalls.some((c) => c.url === "https://public-target.example.net/a2a" && c.ip === "93.184.216.34"));
 });

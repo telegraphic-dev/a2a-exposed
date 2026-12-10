@@ -333,7 +333,7 @@ async function peerResponseForCaller(res: Response): Promise<Response> {
 	return new Response(body, { status: res.status, headers: new Headers(res.headers) });
 }
 
-async function deliverPinnedPeer(url: string, init: RequestInit, target: { ip: string; hostname: string }, connect: WakeConnect): Promise<Response> {
+async function deliverPinnedPeer(url: string, init: RequestInit, target: { ip: string; hostname: string }, connect: WakeConnect, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
 	const client = new Client({
 		connect: dialChecked(target.ip, connect),
 		forceTunnel: true,
@@ -341,7 +341,7 @@ async function deliverPinnedPeer(url: string, init: RequestInit, target: { ip: s
 		maxBodyBytes: 1 << 20,
 		http2: false,
 		keepAlive: false,
-		timeouts: { totalMs: REQUEST_TIMEOUT_MS },
+		timeouts: { totalMs: timeoutMs },
 	});
 	try {
 		const res = await client.fetch(url, { method: init.method, headers: init.headers, body: init.body, redirect: "manual", signal: init.signal ?? undefined });
@@ -409,9 +409,10 @@ export async function fetchCheckedPeer(
 	else if (wakeNet.deliver) response = await wakeNet.deliver(url, nextInit, target);
 	else {
 		const attempts: SocketAttempt[] = [];
-		const deadline = Date.now() + (deps.timeoutMs ?? REQUEST_TIMEOUT_MS);
+		const timeoutMs = deps.timeoutMs ?? REQUEST_TIMEOUT_MS;
+		const deadline = Date.now() + timeoutMs;
 		try {
-			response = await deliverPinnedPeer(url, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts));
+			response = await deliverPinnedPeer(url, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts), timeoutMs);
 		} catch (e) {
 			if (!deps.edge) throw e;
 			response = await cappedResponse(await edgeRetry(url, nextInit, checked.hostname, attempts, e, deadline, deps.edge, deps.lookup, init.signal), 1 << 20);

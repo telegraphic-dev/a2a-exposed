@@ -887,6 +887,17 @@ const cardCache = new Map<string, { at: number; card: Json }>();
 const CARD_RETRY_MS = 30000;
 const cardFailures = new Map<string, { at: number; status: number | null; error: string }>();
 
+/** Outbound fetch for upstream façade or non-binding event targets: pins DNS to a checked public IP when public-https policy is active. */
+async function checkedPolicyFetch(ctx: TenantContext, url: string, init: RequestInit, timeoutMs?: number): Promise<Response> {
+	if (ctx.gates.wakeTargetPolicy !== "public-https") return fetch(url, init);
+	const checked = await fetchCheckedPeer(url, { ...init, redirect: "manual" }, {
+		...(ctx.gates.cloudflareEdgeEgress ? { edge: edgeFetch } : {}),
+		...(timeoutMs !== undefined ? { timeoutMs } : {}),
+	});
+	if ("refused" in checked) throw new Error(`target refused: ${checked.refused}`);
+	return checked.response;
+}
+
 async function fetchUpstreamCard(ctx: TenantContext, fresh = false): Promise<{ card: Json | null; status: number | null; error?: string; url: string }> {
 	const [ep] = F.upstreamEndpoint(ctx.UPSTREAM_URL);
 	if (!ep) return { card: null, status: null, error: "UPSTREAM_URL invalid", url: "" };
@@ -898,7 +909,7 @@ async function fetchUpstreamCard(ctx: TenantContext, fresh = false): Promise<{ c
 	if (!fresh && failed && Date.now() - failed.at < CARD_RETRY_MS) return { card: hit?.card ?? null, status: failed.status, error: failed.error, url };
 	const fail = (status: number | null, error: string) => { cardFailures.set(url, { at: Date.now(), status, error }); return { card: hit?.card ?? null, status, error, url }; };
 	try {
-		const r = await fetch(url, { headers: upstreamHeaders(ctx, url, { accept: "application/json" }), redirect: "manual", signal: AbortSignal.timeout(10000) });
+		const r = await checkedPolicyFetch(ctx, url, { headers: upstreamHeaders(ctx, url, { accept: "application/json" }), redirect: "manual", signal: AbortSignal.timeout(10000) }, 10000);
 		const text = (await r.text()).slice(0, 262144);
 		let card: Json = null;
 		try { card = JSON.parse(text); } catch { /* not JSON (an Access login page, a tunnel error) */ }
@@ -1608,7 +1619,7 @@ async function verifyUpstream(ctx: TenantContext): Promise<Json> {
 	const rid = `a2a-exposed-verify-${A.newId()}`;
 	let verdict: F.UpstreamVerdict;
 	try {
-		const r = await fetch(ep, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: rid, method: VERIFY_METHOD, params: {} }), redirect: "manual", signal: AbortSignal.timeout(20000) });
+		const r = await checkedPolicyFetch(ctx, ep, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: rid, method: VERIFY_METHOD, params: {} }), redirect: "manual", signal: AbortSignal.timeout(20000) }, 20000);
 		verdict = F.classifyUpstream({ status: r.status, headers: r.headers, body: (await r.text()).slice(0, 8192), bearerSent: sent.bearer, accessSent: sent.accessServiceToken });
 	} catch (e) {
 		verdict = F.classifyUpstream({ status: null, error: String(e), bearerSent: sent.bearer, accessSent: sent.accessServiceToken });
@@ -1672,7 +1683,7 @@ async function proxyRpc(req: Request, ctx: TenantContext, c: { rq: Json; rid: Js
 	if (declared.version) headers["a2a-version"] = declared.version;
 	let r: Response;
 	try {
-		r = await fetch(ep, { method: "POST", headers, body: canonical, redirect: "manual", signal: AbortSignal.timeout(90000) });
+		r = await checkedPolicyFetch(ctx, ep, { method: "POST", headers, body: canonical, redirect: "manual", signal: AbortSignal.timeout(90000) }, 90000);
 	} catch (e) {
 		const v = F.classifyUpstream({ status: null, error: String(e), bearerSent: !!ctx.UPSTREAM_TOKEN, accessSent: hasAccess(ctx) });
 		log("upstream_error", { reason: v.reason, peer: c.label, method: c.method, detail: v.detail });
@@ -3767,8 +3778,13 @@ function publishPairingEvent(ctx: TenantContext, ectx: ExecutionContext, event: 
 		ectx.waitUntil((async () => {
 			try {
 				const row: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM device_requests WHERE status = 'pending' AND expires_ms > ?").bind(Date.now()).first();
+				const fetchImpl: typeof fetch | undefined = control
+					? control.fetch.bind(control)
+					: ctx.gates.wakeTargetPolicy === "public-https"
+						? ((input, init) => checkedPolicyFetch(ctx, typeof input === "string" ? input : input instanceof URL ? input.href : input.url, init || {}))
+						: undefined;
 				await postPairingEvent(target, { ...event, agent, pending: Number(row?.n ?? 0) },
-					control ? { fetchImpl: control.fetch.bind(control) } : undefined);
+					fetchImpl ? { fetchImpl } : undefined);
 			} catch (error) {
 				log("pairing_event_failed", { type: event.type, error: String(error).slice(0, 200) });
 			}
