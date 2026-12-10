@@ -1,0 +1,32 @@
+cli/lib/a2a.mjs
+  h_9cdf39679e9fc6 124-133,136-142
+cli/lib/commands.mjs
+  h_9cdf39679e9fc6 5,32,36-38,43,50,52,178-179,229,279,290,292,294,305,557,602,623,679-680
+cli/lib/untrusted.mjs
+  h_9cdf39679e9fc6 10-15,24-25
+cli/test/outbound-persistence.test.mjs
+  h_9cdf39679e9fc6 277-289
+cli/test/peer-trust.test.mjs
+  h_9cdf39679e9fc6 171-176
+cli/test/reply-history.test.mjs
+  h_9cdf39679e9fc6 276-315
+docs/security.md
+  h_9cdf39679e9fc6 43
+worker/src/a2a.ts
+  h_9cdf39679e9fc6 74-82
+worker/src/index.ts
+  h_9cdf39679e9fc6 2428-2430
+worker/test/outbound-push.test.ts
+  h_9cdf39679e9fc6 538-567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aea156b247158c928d74629b638ede4c7f6f55ce",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
