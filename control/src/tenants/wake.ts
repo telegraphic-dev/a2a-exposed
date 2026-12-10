@@ -1,5 +1,5 @@
 import type { Sql } from "../core/sql.ts";
-import { TENANT_NAME } from "./reserved.ts";
+import { parseTenantLabel } from "./reserved.ts";
 import { deliverOutbox, type DataPlane, type OutboxRow } from "./push.ts";
 import { WAKE_SECRET_KEYS, openWakeSecrets, sealWakeSecrets, type WakeSecrets } from "./wake-secrets.ts";
 
@@ -64,6 +64,8 @@ interface TenantRow {
 	owner_token_hash: string;
 	secrets_enc: string | null;
 	config_version: number;
+	/** "" on the deployment's first tenant domain. */
+	domain: string;
 }
 
 export function configFields(text: string): Record<string, string> {
@@ -107,13 +109,17 @@ export function wakeSettingsOf(config: Record<string, string>): WakeSettings {
 	};
 }
 
-/** The signed-in account's agent, or null. Another account's agent is the same result. */
+/**
+ * The signed-in account's agent, or null. Another account's agent is the same result. `name` is the agent's
+ * label: the bare name on the first tenant domain, `<name>@<domain>` on another one.
+ */
 export async function tenantForAccount(db: Sql, accountId: string, name: string): Promise<TenantRow | null> {
-	if (!TENANT_NAME.test(name)) return null;
+	const label = parseTenantLabel(name);
+	if (!label) return null;
 	return db.prepare(
-		`SELECT id, name, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version
-		 FROM tenants WHERE name = ? AND owner_account_id = ?`,
-	).bind(name, accountId).first<TenantRow>();
+		`SELECT id, name, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, domain
+		 FROM tenants WHERE name = ? AND domain = ? AND owner_account_id = ?`,
+	).bind(label.name, label.domain, accountId).first<TenantRow>();
 }
 
 export async function saveWakeSettings(
@@ -214,7 +220,7 @@ export async function saveWakeSettings(
 	const outbox: OutboxRow = {
 		id: row.id, name: row.name, status: row.status, region: row.region,
 		config_json: configJson, limits_json: row.limits_json, approval_json: row.approval_json,
-		owner_token_hash: row.owner_token_hash, secrets_enc: secretsEnc, version, created_at: now,
+		owner_token_hash: row.owner_token_hash, secrets_enc: secretsEnc, version, created_at: now, domain: row.domain,
 	};
 	console.log(JSON.stringify({ ts: now, event: "wake_settings", tenant: row.id, accountId: input.accountId, preset }));
 	try { await deliverOutbox(db, plane, outbox); }

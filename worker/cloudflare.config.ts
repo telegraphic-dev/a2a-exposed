@@ -77,6 +77,7 @@ const plain: Record<string, string> = {
 	// Discovery only: remains off until the platform implements agent-scoped registration.
 	AGENT_REGISTRATION_ENABLED: e.AGENT_REGISTRATION_ENABLED === "1" ? "1" : "",
 	TENANT_DOMAIN: v("TENANT_DOMAIN"),
+	TENANT_DOMAINS: v("TENANT_DOMAINS"), // extra tenant parent domains, comma-separated; each agent answers on its own
 	DATA_REGION: v("DATA_REGION"), // eu | fedramp; unset = Cloudflare's default placement
 	QUOTAS: v("QUOTAS"),
 	USAGE_SINK: v("USAGE_SINK"),

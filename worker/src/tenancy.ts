@@ -102,6 +102,11 @@ export interface WorkerBindings extends ConfigFields {
 	AGENT_REGISTRATION_ENABLED?: string;
 	TENANT_SECRETS_KEY?: string;
 	TENANT_DOMAIN?: string;
+	/**
+	 * Extra parent domains for tenant hosts, comma-separated. `TENANT_DOMAIN` stays the first one and the default
+	 * for a directory entry that names no domain. Each agent answers only on its own domain.
+	 */
+	TENANT_DOMAINS?: string;
 	/** KV name directory: tenant name → {id,status,region,version}. Read by the hosted router. */
 	TENANT_DIRECTORY?: KvNamespace;
 	/**
@@ -214,6 +219,8 @@ export interface FeatureGates {
 	agentRegistrationOrigin: string;
 	dataRegion: DataRegion;
 	tenantDomain: string;
+	/** `tenantDomain` first, then each valid `TENANT_DOMAINS` entry once. Empty when `tenantDomain` is empty. */
+	tenantDomains: string[];
 	approvalOidc: ApprovalOidcGate;
 }
 
@@ -338,6 +345,27 @@ export function approvalFromRecord(raw: Record<string, unknown> | undefined): { 
 	};
 }
 
+function normalDomain(value: string | undefined): string {
+	return (value || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+}
+
+const DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * The primary tenant domain, then the extras from `TENANT_DOMAINS`. A value that is not a hostname with at least
+ * two labels is dropped, and so is a repeat. Without a primary domain there are no tenant hosts at all.
+ */
+export function tenantDomainList(primary: string | undefined, extra: string | undefined): string[] {
+	const first = normalDomain(primary);
+	if (!first) return [];
+	const out = [first];
+	for (const part of (extra || "").split(",")) {
+		const d = normalDomain(part);
+		if (d && DOMAIN.test(d) && !out.includes(d)) out.push(d);
+	}
+	return out;
+}
+
 /** Exact tokens only. Anything else is the unset behaviour, so a typo cannot turn a gate on. */
 export function parseGates(env: WorkerBindings): ParsedGates {
 	const tenancy: TenancyMode = env.TENANCY === "host" ? "host" : "single";
@@ -359,7 +387,8 @@ export function parseGates(env: WorkerBindings): ParsedGates {
 			agentRegistrationOrigin: tenancy === "host" && env.AGENT_REGISTRATION_ENABLED === "1"
 				? httpsOriginOnly(env.FEEDBACK_URL) : "",
 			dataRegion,
-			tenantDomain: (env.TENANT_DOMAIN || "").trim().toLowerCase().replace(/^\.+|\.+$/g, ""),
+			tenantDomain: normalDomain(env.TENANT_DOMAIN),
+			tenantDomains: tenantDomainList(env.TENANT_DOMAIN, env.TENANT_DOMAINS),
 			approvalOidc: {
 				issuer: httpsUrl(env.APPROVAL_OIDC_ISSUER),
 				clientId: (env.APPROVAL_OIDC_CLIENT_ID || "").trim(),

@@ -519,6 +519,8 @@ test("sameZoneHost matches a parent zone and not a lookalike label", () => {
 	assert.equal(reachesControl("northwind.example.com", "control.example.com", "example.com"), true);
 	assert.equal(reachesControl("northwind.example.com", "control.example.com", ""), false);
 	assert.equal(reachesControl("agent.example.com", "idp.example", "example.com"), false);
+	assert.equal(reachesControl("northwind.example.net", "control.example.net", ["example.com", "example.net"]), true);
+	assert.equal(reachesControl("northwind.example.net", "idp.example", ["example.com", "example.net"]), false);
 });
 
 const ZONE = "https://example.com";

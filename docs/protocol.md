@@ -345,9 +345,24 @@ lets both auth.md paths advertise the platform's
 `POST /oauth/agent/identity` flow. `FEEDBACK_URL` supplies its HTTPS origin; a
 tenant's documentation override cannot select that authority. The start request
 includes `target_agent` and `scope=agents:read`. `target_agent` is exactly
-`https://<name>.<TENANT_DOMAIN>`, lowercase, with no port, path, query or trailing
-slash. Without `TENANT_DOMAIN`, or when the tenant URL is not that canonical form,
-auth.md advertises no registration.
+`https://<name>.<domain>`, where `<domain>` is the agent's own tenant domain,
+lowercase, with no port, path, query or trailing slash. Without `TENANT_DOMAIN`,
+or when the tenant URL is not that canonical form, auth.md advertises no
+registration.
+
+### Hosted tenant domains
+
+`TENANT_DOMAIN` is the parent domain of hosted agents. A platform can serve more
+parent domains with `TENANT_DOMAINS`, a comma-separated list. The same name on
+two domains is two different agents with different owners, tokens and peers:
+`https://alice.<TENANT_DOMAIN>` and `https://alice.<other domain>` share
+nothing, and neither redirects to the other. The directory key is
+`tenant:<name>` on `TENANT_DOMAIN` (every agent created before there was a
+second domain) and `tenant:<name>@<domain>` on any other. Control stores the
+domain in `tenants.domain` (`''` for `TENANT_DOMAIN`, migration
+`0019_tenant_domain.sql`), sends it with each config push, and owner routes take
+the same label where they took the name. A domain is fixed when the agent is
+created. Self-hosted inboxes ignore both settings.
 The human must claim and approve before any credential is issued. That credential
 is sent as `Authorization: Bearer <access_token>` and reads only the approved
 address and status at platform `GET /api/v1/tenants`; it

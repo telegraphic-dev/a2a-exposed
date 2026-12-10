@@ -48,6 +48,39 @@ export function reservedLabelsFromHostnames(hostnames: Iterable<string>, tenantD
 	return out;
 }
 
+const LABEL_DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * Platform-wide key of an agent: the bare name on the deployment's first tenant domain (`domain` ""), and
+ * `<name>@<domain>` on any other. The same name on two domains is two different agents. The data-plane
+ * directory key is `tenant:<label>`, and dashboard routes take the label where they took the name.
+ */
+export function tenantLabel(name: string, domain: string): string {
+	return domain ? `${name}@${domain}` : name;
+}
+
+/** Name and stored domain ("" for the first tenant domain) of a label, or null when it is malformed. */
+export function parseTenantLabel(label: string): { name: string; domain: string } | null {
+	const value = (label || "").trim().toLowerCase();
+	const at = value.indexOf("@");
+	const name = at < 0 ? value : value.slice(0, at);
+	const domain = at < 0 ? "" : value.slice(at + 1);
+	if (!TENANT_NAME.test(name)) return null;
+	if (at >= 0 && !LABEL_DOMAIN.test(domain)) return null;
+	return { name, domain };
+}
+
+/**
+ * Domain to store for a new agent: "" when it is the deployment's first tenant domain (or there is no first
+ * domain to compare with), otherwise the chosen domain, normalized.
+ */
+export function storedTenantDomain(chosen: string | undefined, primary: string | undefined): string {
+	const norm = (v: string | undefined) => (v || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+	const d = norm(chosen);
+	const p = norm(primary);
+	return !p || !d || d === p ? "" : d;
+}
+
 export function tenantNameProblem(name: string, extraReserved?: Iterable<string>): string {
 	const normalized = name.trim().toLowerCase();
 	if (!normalized) return "invalid_name";

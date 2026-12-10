@@ -235,7 +235,7 @@ async function postFeedback(ctx: TenantContext, endpoint: string, body: string, 
 	const binding = ctx.controlService();
 	let host = "";
 	try { host = new URL(endpoint).hostname; } catch { host = ""; }
-	const viaBinding = !!(binding && host && reachesControl(pageHost(ctx), host, ctx.gates.tenantDomain));
+	const viaBinding = !!(binding && host && reachesControl(pageHost(ctx), host, ctx.gates.tenantDomains));
 	const signal = AbortSignal.timeout(TIMEOUT_MS);
 	if (viaBinding) {
 		const bound = new Headers(headers);

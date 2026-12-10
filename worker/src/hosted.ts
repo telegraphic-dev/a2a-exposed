@@ -22,12 +22,12 @@ import { doSqlD1, migrateDo, type SqlStorageLike, type TxRunner } from "./storag
 import { MIGRATIONS } from "./migrations.ts";
 import { bookmarkForTime as readBookmark, exportRows, restoreBookmark as applyBookmark, restartAfterResult, toSql, ExportError, type BookmarkStorage } from "./export.ts";
 import { hostedDailyBackup } from "./backup.ts";
-import { lookupDirectory, parseDirectoryEntry, pinDirectoryRegion, tenantNameFromHost, tenantRegion, TENANT_NAME, type DirectoryEntry } from "./directory.ts";
+import { directoryLabel, lookupDirectory, parseDirectoryEntry, parseDirectoryLabel, pinDirectoryRegion, tenantFromHost, tenantRegion, TENANT_NAME, type DirectoryEntry } from "./directory.ts";
 import { hostedTenantContext, namespaceForRegion, parseGates, type WorkerBindings, type DataRegion } from "./tenancy.ts";
 import { WAKE_SECRET_KEYS, omitSealedSecrets, openWakeSecrets } from "./wake-secrets.ts";
 import { SOCIAL_CARD_PATH, cachedSocialCard } from "./social-card.ts";
 
-export { clearDirectoryCache, directoryKey, lookupDirectory, parseDirectoryEntry, pinDirectoryRegion, tenantNameFromHost, tenantRegion, TENANT_NAME } from "./directory.ts";
+export { clearDirectoryCache, directoryKey, directoryLabel, lookupDirectory, parseDirectoryEntry, parseDirectoryLabel, pinDirectoryRegion, tenantFromHost, tenantNameFromHost, tenantRegion, TENANT_NAME } from "./directory.ts";
 export type { DirectoryEntry };
 export { WakeRelay } from "./relay.ts";
 export { HttpRelay } from "./http-relay.ts";
@@ -51,6 +51,11 @@ export interface TenantConfigPush {
 	approval?: Record<string, unknown>;
 	ownerTokenHash?: string | null;
 	secretsEnc?: string | null;
+	/**
+	 * Parent domain when it is not the deployment's first tenant domain; absent or "" otherwise. Set with the
+	 * first push and immutable after that, like the tenant id.
+	 */
+	domain?: string;
 }
 
 interface StoredConfig {
@@ -124,6 +129,7 @@ function checkPush(body: TenantConfigPush): void {
 	if (typeof body.status !== "string" || !/^[a-z]{1,32}$/.test(body.status)) throw new Error("pushConfig: status is invalid");
 	if (body.ownerTokenHash != null && body.ownerTokenHash !== "" && !/^[0-9a-fA-F]{64}$/.test(body.ownerTokenHash)) throw new Error("pushConfig: ownerTokenHash must be 64 hex characters");
 	if (body.secretsEnc != null && typeof body.secretsEnc !== "string") throw new Error("pushConfig: secretsEnc must be a string");
+	if (body.domain != null && body.domain !== "" && (typeof body.domain !== "string" || !parseDirectoryLabel(`${body.name}@${body.domain}`))) throw new Error("pushConfig: domain is invalid");
 }
 
 /** Both are required. TENANCY=host alone, or a binding without the flag, stays on env.DB. */
@@ -197,11 +203,26 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 		if (!response.ok) throw new Error("relay lifecycle fence failed");
 	}
 
+	/**
+	 * Parent domain of this tenant's public URL: the domain control pushed with the agent when the deployment
+	 * still lists it, otherwise the first tenant domain (every agent created before there was a second one).
+	 */
+	async #domain(domains: readonly string[]): Promise<string> {
+		const stored = await this.ctx.storage.get<string>("tenant_domain");
+		return stored && domains.includes(stored) ? stored : (domains[0] ?? "");
+	}
+
+	/** Directory key label of this tenant. */
+	async #label(name: string): Promise<string> {
+		const stored = await this.ctx.storage.get<string>("tenant_domain");
+		return stored ? `${name}@${stored}` : name;
+	}
+
 	async #tenant(fallbackOrigin = "") {
 		const row = this.#row;
 		if (!row) return null;
 		const parsed = parseGates(this.env);
-		const domain = parsed.gates.tenantDomain;
+		const domain = await this.#domain(parsed.gates.tenantDomains);
 		const publicUrl = domain ? `https://${row.name}.${domain}` : (fallbackOrigin || this.env.PUBLIC_URL || "");
 		const config = { ...row.config };
 		const approval = { ...row.approval };
@@ -239,7 +260,7 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 			const saved = await this.ctx.storage.get<string>("wake_relay_region");
 			if (saved === "default" || saved === "eu" || saved === "fedramp") relayRegion = saved === "default" ? "" : saved;
 			else if (this.env.TENANT_DIRECTORY) {
-				const entry = parseDirectoryEntry(await this.env.TENANT_DIRECTORY.get(`tenant:${row.name}`, "json"));
+				const entry = parseDirectoryEntry(await this.env.TENANT_DIRECTORY.get(`tenant:${await this.#label(row.name)}`, "json"));
 				if (entry?.id === row.tenantId && ["default", "eu", "fedramp"].includes(entry.region)) {
 					await this.ctx.storage.put("wake_relay_region", entry.region);
 					relayRegion = entry.region === "default" ? "" : entry.region as DataRegion;
@@ -250,7 +271,7 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 		if (this.env.HTTP_RELAY_ENABLED === "1" && this.env.HTTP_RELAY) {
 			let saved = await this.ctx.storage.get<string>("http_relay_region");
 			if (saved === undefined && this.env.TENANT_DIRECTORY) {
-				const entry = parseDirectoryEntry(await this.env.TENANT_DIRECTORY.get(`tenant:${row.name}`, "json"));
+				const entry = parseDirectoryEntry(await this.env.TENANT_DIRECTORY.get(`tenant:${await this.#label(row.name)}`, "json"));
 				if (entry?.id === row.tenantId && ["default", "eu", "fedramp"].includes(entry.region)) {
 					saved = entry.region;
 					await this.ctx.storage.put("http_relay_region", saved);
@@ -372,6 +393,9 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 				return { version: current.version, applied: false };
 			}
 			if (current && current.tenantId !== body.tenantId) throw new Error("pushConfig: tenant identity is immutable");
+			const storedDomain = (await this.ctx.storage.get<string>("tenant_domain")) ?? "";
+			if (current && storedDomain !== (body.domain || "")) throw new Error("pushConfig: tenant identity is immutable");
+			if (!current && body.domain) await this.ctx.storage.put("tenant_domain", body.domain);
 			const limits = requireObject(body.limits, "limits");
 			const secretsEnc = body.secretsEnc ?? null;
 			const rawApproval = requireObject(body.approval, "approval");
@@ -588,9 +612,11 @@ function routeStatus(entry: DirectoryEntry): Response | null {
 export default {
 	async fetch(req: Request<unknown, IncomingRequestCfProperties>, env: WorkerBindings, ectx: ExecutionContext): Promise<Response> {
 		if (!hostedOn(env)) return worker.fetch(req, env, ectx);
-		const domain = parseGates(env).gates.tenantDomain;
-		const name = tenantNameFromHost(new URL(req.url).hostname, domain);
-		if (!name || !env.TENANT_DIRECTORY) return notFound();
+		const domains = parseGates(env).gates.tenantDomains;
+		const hit = tenantFromHost(new URL(req.url).hostname, domains);
+		if (!hit || !env.TENANT_DIRECTORY) return notFound();
+		// The same name under another tenant domain is a different agent with its own directory key.
+		const name = directoryLabel(hit.name, hit.domain, domains);
 		const entry = await lookupDirectory(env.TENANT_DIRECTORY, name);
 		if (!entry) return notFound();
 		// Pin once, including for a suspended or deleted row, so a later DATA_REGION change cannot move the object.

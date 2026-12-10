@@ -33,7 +33,7 @@ function simultaneousReads() {
 			bind: (...values) => wrap(statement.bind(...values), query),
 			async first<T>() {
 				const row = await statement.first<T>();
-				if (query.includes("FROM tenants WHERE name = ? AND owner_account_id = ?") && reads < 2) {
+				if (query.includes("FROM tenants WHERE name = ? AND domain = ? AND owner_account_id = ?") && reads < 2) {
 					if (++reads === 2) ready.resolve();
 					await ready.promise;
 				}

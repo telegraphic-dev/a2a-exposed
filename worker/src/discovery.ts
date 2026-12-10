@@ -191,15 +191,21 @@ export function apiCatalog(m: ConnectModel): { linkset: Record<string, string | 
 	return { linkset };
 }
 
-/** The platform accepts only the canonical hosted address as target_agent: `https://<name>.<TENANT_DOMAIN>`,
- *  lowercase, with no port, path, query or trailing slash. Anything else (no tenant domain, a fallback origin)
- *  returns "", so auth.md advertises no registration rather than a target the platform would reject. */
-export function registrationTarget(publicUrl: string, tenantDomain: string): string {
-	const domain = (tenantDomain || "").trim().replace(/^\.+|\.+$/g, "").toLowerCase();
-	if (!domain || domain.length > 253 || !/^[a-z0-9.-]+$/.test(domain)) return "";
+/** The platform accepts only the canonical hosted address as target_agent: `https://<name>.<domain>` for one of
+ *  the tenant domains (`TENANT_DOMAIN`, then `TENANT_DOMAINS`), lowercase, with no port, path, query or trailing
+ *  slash. Anything else (no tenant domain, a fallback origin) returns "", so auth.md advertises no registration
+ *  rather than a target the platform would reject. */
+export function registrationTarget(publicUrl: string, tenantDomains: string | readonly string[]): string {
+	const list = typeof tenantDomains === "string" ? [tenantDomains] : tenantDomains;
 	const value = (publicUrl || "").replace(/\/$/, "");
 	const m = /^https:\/\/([a-z0-9][a-z0-9-]{0,61}[a-z0-9])\.(.+)$/.exec(value);
-	return m && m[2] === domain && value === `https://${m[1]}.${domain}` ? value : "";
+	if (!m) return "";
+	for (const raw of list) {
+		const domain = (raw || "").trim().replace(/^\.+|\.+$/g, "").toLowerCase();
+		if (!domain || domain.length > 253 || !/^[a-z0-9.-]+$/.test(domain)) continue;
+		if (m[2] === domain && value === `https://${m[1]}.${domain}`) return value;
+	}
+	return "";
 }
 
 /** GET /auth.md and /.well-known/auth.md: how a visitor gets a credential for this agent, in a few lines. It names

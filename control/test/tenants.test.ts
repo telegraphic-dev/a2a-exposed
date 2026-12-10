@@ -469,3 +469,34 @@ test("reserved tenant names, punycode labels, and served overlay subdomains are 
 	assert.equal(derived.has("other"), false);
 	assert.equal(reserved.tenantNameProblem("edge-eu", derived), "reserved_name");
 });
+
+test("the same name on another tenant domain is a different agent", async () => {
+	const db = openDb();
+	const target = plane();
+	const base = { clientIp: "198.51.100.7", primaryDomain: "example.com" };
+	const legacy = await createTenant(db, target.data, { ...base, accountId: "acct-a", name: "northwind", domain: "example.com" });
+	assert.equal(legacy.ok, true);
+	const fresh = await createTenant(db, target.data, { ...base, accountId: "acct-b", name: "northwind", domain: "Example.NET" });
+	assert.equal(fresh.ok, true);
+	if (!legacy.ok || !fresh.ok) return;
+	assert.equal(legacy.tenant.label, "northwind");
+	assert.equal(fresh.tenant.label, "northwind@example.net");
+	assert.equal(fresh.tenant.publicUrl, "https://northwind.example.net");
+	assert.equal(target.directory.get("northwind")?.id, legacy.tenant.id);
+	assert.equal(target.directory.get("northwind@example.net")?.id, fresh.tenant.id);
+	assert.equal(target.pushes.find((p) => p.body.tenantId === legacy.tenant.id)?.body.domain, undefined);
+	assert.equal(target.pushes.find((p) => p.body.tenantId === fresh.tenant.id)?.body.domain, "example.net");
+	const again = await createTenant(db, target.data, { ...base, accountId: "acct-a", name: "northwind", domain: "example.net" });
+	assert.equal(again.ok, false);
+	if (!again.ok) assert.equal(again.error, "taken");
+	assert.deepEqual((await listTenants(db, "acct-b", "example.com")).map((row) => [row.label, row.publicUrl]), [["northwind@example.net", "https://northwind.example.net"]]);
+	assert.deepEqual((await listTenants(db, "acct-a", "example.com")).map((row) => [row.label, row.publicUrl]), [["northwind", "https://northwind.example.com"]]);
+	// Owner routes take the label, so one owner can tell two agents of the same name apart.
+	const deleted = await deleteTenant(db, { ...target.data, async deleteStorage() {} }, { accountId: "acct-b", name: "northwind" });
+	assert.equal(deleted.ok, true);
+	assert.equal((await listTenants(db, "acct-b", "example.com")).length, 1, "the bare name is not acct-b's agent");
+	assert.equal((await deleteTenant(db, { ...target.data, async deleteStorage() {} }, { accountId: "acct-b", name: "northwind@example.net" })).ok, true);
+	assert.equal((await listTenants(db, "acct-b", "example.com")).length, 0);
+	assert.equal(target.directory.get("northwind@example.net")?.status, "deleted");
+	assert.equal(target.directory.get("northwind")?.status, "active");
+});

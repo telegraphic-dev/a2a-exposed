@@ -1,5 +1,5 @@
 import { sha256 } from "./a2a.ts";
-import { lookupDirectory, pinDirectoryRegion, tenantNameFromHost, tenantRegion } from "./directory.ts";
+import { directoryLabel, lookupDirectory, pinDirectoryRegion, tenantFromHost, tenantRegion } from "./directory.ts";
 import { namespaceForRegion, type ControlFetcher, type TenantContext } from "./tenancy.ts";
 
 const PROOF = /^[a-f0-9]{64}$/;
@@ -48,8 +48,9 @@ export async function attestFromPairingSource(ctx: TenantContext, origin: string
 		const sourceOrigin = new URL(ctx.PUBLIC_URL).origin;
 		const target = new URL(origin);
 		if (target.protocol !== "https:" || target.origin !== origin || target.port) return false;
-		const name = tenantNameFromHost(target.hostname, ctx.gates.tenantDomain);
-		if (!name) return false;
+		const hit = tenantFromHost(target.hostname, ctx.gates.tenantDomains);
+		if (!hit) return false;
+		const name = directoryLabel(hit.name, hit.domain, ctx.gates.tenantDomains);
 		const entry = await lookupDirectory(directory, name);
 		if (!entry || entry.status !== "active" || entry.id === ctx.id) return false;
 		const pinned = await pinDirectoryRegion(directory, name, entry, ctx.gates.dataRegion);

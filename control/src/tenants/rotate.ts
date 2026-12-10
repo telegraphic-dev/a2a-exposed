@@ -2,6 +2,7 @@ import type { Sql } from "../core/sql.ts";
 import { newOwnerToken } from "./create.ts";
 import { pushFromRow, type DataPlane, type OutboxRow } from "./push.ts";
 import { tenantForAccount } from "./wake.ts";
+import { tenantLabel } from "./reserved.ts";
 
 export type RotateResult =
 	| { ok: true; token: string }
@@ -44,7 +45,7 @@ export async function rotateOwnerToken(
 	const outbox: OutboxRow = {
 		id: row.id, name: row.name, status: row.status, region: row.region,
 		config_json: row.config_json, limits_json: row.limits_json, approval_json: row.approval_json,
-		owner_token_hash: hash, secrets_enc: row.secrets_enc, version, created_at: now,
+		owner_token_hash: hash, secrets_enc: row.secrets_enc, version, created_at: now, domain: row.domain,
 	};
 	const stored = (result: { version: number }) => Number.isSafeInteger(result.version) && result.version >= version;
 	const liveHash = async (): Promise<string | null> => {
@@ -63,7 +64,7 @@ export async function rotateOwnerToken(
 		const liveVersion = live?.config_version;
 		const flushVersion = typeof liveVersion === "number" && Number.isSafeInteger(liveVersion) ? liveVersion : version;
 		try {
-			await plane.putDirectory(row.name, { id: row.id, status: row.status, region: row.region, version: confirmed ? version : flushVersion });
+			await plane.putDirectory(tenantLabel(row.name, row.domain), { id: row.id, status: row.status, region: row.region, version: confirmed ? version : flushVersion });
 			if (confirmed) {
 				await db.prepare("DELETE FROM config_outbox WHERE tenant_id = ? AND version <= ?").bind(row.id, version).run();
 			} else {
@@ -148,7 +149,7 @@ export async function rotateOwnerToken(
 		if (restored.meta?.changes !== 1) return false;
 		await db.prepare("DELETE FROM config_outbox WHERE tenant_id = ? AND version <= ?").bind(row.id, next).run();
 		try {
-			await plane.putDirectory(row.name, { id: row.id, status: row.status, region: row.region, version: next });
+			await plane.putDirectory(tenantLabel(row.name, row.domain), { id: row.id, status: row.status, region: row.region, version: next });
 		} catch (error) {
 			console.log(JSON.stringify({ ts: now, event: "outbox_push_failed", tenant: row.id, error: String(error).slice(0, 200) }));
 		}

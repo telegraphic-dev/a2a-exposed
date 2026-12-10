@@ -1,7 +1,8 @@
 // Name directory: host parsing and the 60s isolate cache. Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clearDirectoryCache, DIRECTORY_MAX, directoryKey, lookupDirectory, parseDirectoryEntry, pinDirectoryRegion, TENANT_NAME, tenantNameFromHost, tenantRegion } from "../src/directory.ts";
+import { clearDirectoryCache, DIRECTORY_MAX, directoryKey, directoryLabel, lookupDirectory, parseDirectoryLabel, parseDirectoryEntry, pinDirectoryRegion, TENANT_NAME, tenantFromHost, tenantNameFromHost, tenantRegion } from "../src/directory.ts";
+import { tenantDomainList } from "../src/tenancy.ts";
 
 test("tenant names are 4–32 characters and one label under the domain", () => {
 	assert.equal(TENANT_NAME.test("abcd"), true);
@@ -87,4 +88,21 @@ test("the directory cache evicts the oldest name once it is full", async () => {
 	await lookupDirectory(kv, "overflow", 1);
 	assert.equal(gets, DIRECTORY_MAX + 2, "a name just stored is still cached");
 	clearDirectoryCache();
+});
+
+test("tenant domains: list, host match and directory labels", () => {
+	assert.deepEqual(tenantDomainList(" .Example.COM. ", "example.net, ,bad_domain,EXAMPLE.com,localhost,example.org"), ["example.com", "example.net", "example.org"]);
+	assert.deepEqual(tenantDomainList("", "example.net"), [], "no primary domain: no tenant hosts");
+	const domains = ["example.com", "example.net", "agents.example.com"];
+	assert.deepEqual(tenantFromHost("abcd.example.net", domains), { name: "abcd", domain: "example.net" });
+	assert.deepEqual(tenantFromHost("abcd.agents.example.com", domains), { name: "abcd", domain: "agents.example.com" }, "the longer domain wins");
+	assert.equal(tenantFromHost("abcd.example.org", domains), null);
+	assert.equal(tenantFromHost("example.net", domains), null);
+	assert.equal(directoryLabel("abcd", "example.com", domains), "abcd", "the first domain keeps the bare name");
+	assert.equal(directoryLabel("abcd", "example.net", domains), "abcd@example.net");
+	assert.deepEqual(parseDirectoryLabel("abcd"), { name: "abcd", domain: "" });
+	assert.deepEqual(parseDirectoryLabel("abcd@example.net"), { name: "abcd", domain: "example.net" });
+	assert.equal(parseDirectoryLabel("abcd@"), null);
+	assert.equal(parseDirectoryLabel("ab@example.net"), null);
+	assert.equal(parseDirectoryLabel("abcd@bad_domain"), null);
 });

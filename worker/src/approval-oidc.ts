@@ -77,8 +77,9 @@ export function sameZoneHost(pageHost: string, targetHost: string): boolean {
  * Use the control binding when the target is on the configured tenant domain
  * (`control.example.com` and `northwind.example.com` share `example.com`), or when one host is under the other.
  */
-export function reachesControl(pageHost: string, targetHost: string, tenantDomain: string): boolean {
-	if (hostOnZone(targetHost, tenantDomain)) return true;
+export function reachesControl(pageHost: string, targetHost: string, tenantDomains: string | readonly string[]): boolean {
+	const domains = typeof tenantDomains === "string" ? [tenantDomains] : tenantDomains;
+	if (domains.some((domain) => domain && hostOnZone(targetHost, domain))) return true;
 	return sameZoneHost(pageHost, targetHost);
 }
 
@@ -206,7 +207,7 @@ async function idpFetch(ctx: TenantContext, url: string, init: RequestInit, op: 
 	let host = "";
 	try { host = new URL(url).hostname; } catch { /* logged as a failed fetch */ }
 	const binding = ctx.controlService();
-	const viaBinding = !!(binding && host && reachesControl(pageHostname(ctx), host, ctx.gates.tenantDomain));
+	const viaBinding = !!(binding && host && reachesControl(pageHostname(ctx), host, ctx.gates.tenantDomains));
 	const { signal, stop } = startDeadline();
 	try {
 		const res = await Promise.race([

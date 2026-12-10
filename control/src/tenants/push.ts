@@ -1,10 +1,13 @@
 import type { Sql } from "../core/sql.ts";
+import { tenantLabel } from "./reserved.ts";
 
 /** Versioned copy the data-plane Durable Object stores. Older versions are ignored there. */
 export interface TenantPush {
 	version: number;
 	tenantId: string;
 	name: string;
+	/** Parent domain when it is not the deployment's first tenant domain. Immutable on the data plane. */
+	domain?: string;
 	status: string;
 	config: Record<string, string>;
 	limits: Record<string, unknown>;
@@ -128,6 +131,8 @@ export interface OutboxRow {
 	secrets_enc: string | null;
 	version: number;
 	created_at: string;
+	/** "" on the deployment's first tenant domain. */
+	domain: string;
 }
 
 function parseObject(text: string): Record<string, unknown> {
@@ -149,6 +154,7 @@ export function pushFromRow(row: OutboxRow): TenantPush {
 		version: row.version,
 		tenantId: row.id,
 		name: row.name,
+		...(row.domain ? { domain: row.domain } : {}),
 		status: row.status,
 		config: stringRecord(parseObject(row.config_json)),
 		limits: parseObject(row.limits_json),
@@ -202,11 +208,12 @@ interface LiveTenant {
 	owner_token_hash: string;
 	secrets_enc: string | null;
 	config_version: number;
+	domain: string;
 }
 
 async function liveTenant(db: Sql, id: string): Promise<LiveTenant | null> {
 	return db.prepare(
-		`SELECT id, name, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version
+		`SELECT id, name, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, domain
 		 FROM tenants WHERE id = ?`,
 	).bind(id).first<LiveTenant>();
 }
@@ -225,8 +232,8 @@ export async function deliverOutbox(db: Sql, plane: DataPlane, row: OutboxRow, b
 			await db.prepare("DELETE FROM config_outbox WHERE tenant_id = ?").bind(row.id).run();
 			return true;
 		}
-		const body = pushFromRow({ ...row, status: live.status, config_json: live.config_json, limits_json: live.limits_json, approval_json: live.approval_json, owner_token_hash: live.owner_token_hash, secrets_enc: live.secrets_enc, region: live.region, name: live.name });
-		await plane.putDirectory(live.name, { id: live.id, status: live.status, region: live.region, version: row.version });
+		const body = pushFromRow({ ...row, status: live.status, config_json: live.config_json, limits_json: live.limits_json, approval_json: live.approval_json, owner_token_hash: live.owner_token_hash, secrets_enc: live.secrets_enc, region: live.region, name: live.name, domain: live.domain });
+		await plane.putDirectory(tenantLabel(live.name, live.domain), { id: live.id, status: live.status, region: live.region, version: row.version });
 		const result = await plane.pushConfig(body, live.region);
 		if (result.version < row.version) return false;
 		await db.prepare("DELETE FROM config_outbox WHERE tenant_id = ? AND version <= ?").bind(row.id, result.version).run();
@@ -238,7 +245,7 @@ export async function deliverOutbox(db: Sql, plane: DataPlane, row: OutboxRow, b
 export async function flushOutbox(db: Sql, plane: DataPlane, now = Date.now()): Promise<{ delivered: number; pending: number }> {
 	const listed = await db.prepare(
 		`SELECT t.id, t.name, t.status, t.region, t.config_json, t.limits_json, t.approval_json,
-		        t.owner_token_hash, t.secrets_enc, o.version, o.created_at
+		        t.owner_token_hash, t.secrets_enc, t.domain, o.version, o.created_at
 		 FROM config_outbox o JOIN tenants t ON t.id = o.tenant_id
 		 ORDER BY o.created_at`,
 	).all<OutboxRow>();
