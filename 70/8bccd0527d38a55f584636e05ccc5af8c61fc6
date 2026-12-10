@@ -1,0 +1,18 @@
+skills/a2a-exposed/SKILL.md
+  h_9cdf39679e9fc6 81
+worker/src/mcp-portable-skills-catalog.json
+  h_9cdf39679e9fc6 80-81,126
+worker/src/skills-index.ts
+  h_9cdf39679e9fc6 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "708bccd0527d38a55f584636e05ccc5af8c61fc6",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
