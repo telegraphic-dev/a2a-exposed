@@ -252,9 +252,9 @@ test("per-tenant SQLite: directory, config push, and isolation", async (t) => {
 
 test("two tenant domains: the same name on each domain is a different agent with its own public URL", async (t) => {
 	const mf = await start({
-		bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_DOMAINS: "example.net, bad_domain, example.com", TENANT_SECRETS_KEY: "platform-secret", DATA_REGION: "" },
+		bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_DOMAINS: "example.net, bad_domain, example.com", TENANT_SECRETS_KEY: "platform-secret", DATA_REGION: "", HTTP_RELAY_ENABLED: "1", MCP: "off" },
 		kvNamespaces: { TENANT_DIRECTORY: "tenants" },
-		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
+		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true }, HTTP_RELAY: { className: "HttpRelay", useSQLite: true } },
 	});
 	t.after(() => mf.dispose());
 	await mf.ready;
@@ -267,7 +267,7 @@ test("two tenant domains: the same name on each domain is a different agent with
 	await push("id-new", "alice", { domain: "example.net" });
 	await push("id-gone", "bobby", { domain: "example.org" });
 	await kv.put("tenant:alice", JSON.stringify({ id: "id-old", status: "active", region: "", version: 1 }));
-	await kv.put("tenant:alice.example.net", JSON.stringify({ id: "id-new", status: "active", region: "", version: 1 }));
+	await kv.put("tenant:alice.example.net", JSON.stringify({ id: "id-new", status: "active", region: "default", version: 1 }));
 	await kv.put("tenant:bobby.example.org", JSON.stringify({ id: "id-gone", status: "active", region: "", version: 1 }));
 	const health = async (url: string) => {
 		const res = await mf.dispatchFetch(url);
@@ -283,6 +283,10 @@ test("two tenant domains: the same name on each domain is a different agent with
 	await assert.rejects(push("id-new", "alice", {}, 2), /tenant identity is immutable/, "the domain cannot be dropped");
 	await assert.rejects(push("id-old", "alice", { domain: "example.net" }, 2), /tenant identity is immutable/, "nor added later");
 	await assert.rejects(push("id-bad", "carol", { domain: "Not A Domain" }), /domain is invalid/);
+	// The relay placement is read from the directory under the host label, so relay setup works on another domain.
+	type Owner = { owner(input: Record<string, unknown>): Promise<{ status: number }> };
+	const enrolled = await (ns.get(ns.idFromName("id-new")) as unknown as Owner).owner({ accountId: "acct", method: "POST", path: "/owner/relay/http/a2a", body: { credentialHash: "b".repeat(64), ingressHash: "c".repeat(64), headers: ["content-type"] } });
+	assert.equal(enrolled.status, 200, "an HTTP relay enrolls for alice.example.net");
 });
 
 test("hosted approval reaches a same-zone issuer through CONTROL_SERVICE", async (t) => {

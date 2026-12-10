@@ -129,7 +129,7 @@ function checkPush(body: TenantConfigPush): void {
 	if (typeof body.status !== "string" || !/^[a-z]{1,32}$/.test(body.status)) throw new Error("pushConfig: status is invalid");
 	if (body.ownerTokenHash != null && body.ownerTokenHash !== "" && !/^[0-9a-fA-F]{64}$/.test(body.ownerTokenHash)) throw new Error("pushConfig: ownerTokenHash must be 64 hex characters");
 	if (body.secretsEnc != null && typeof body.secretsEnc !== "string") throw new Error("pushConfig: secretsEnc must be a string");
-	if (body.domain != null && body.domain !== "" && (typeof body.domain !== "string" || !parseDirectoryLabel(`${body.name}@${body.domain}`))) throw new Error("pushConfig: domain is invalid");
+	if (body.domain != null && body.domain !== "" && (typeof body.domain !== "string" || !parseDirectoryLabel(`${body.name}.${body.domain}`))) throw new Error("pushConfig: domain is invalid");
 }
 
 /** Both are required. TENANCY=host alone, or a binding without the flag, stays on env.DB. */
@@ -215,7 +215,7 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 	/** Directory key label of this tenant. */
 	async #label(name: string): Promise<string> {
 		const stored = await this.ctx.storage.get<string>("tenant_domain");
-		return stored ? `${name}@${stored}` : name;
+		return stored ? `${name}.${stored}` : name;
 	}
 
 	async #tenant(fallbackOrigin = "") {
