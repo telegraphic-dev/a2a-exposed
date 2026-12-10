@@ -1,0 +1,18 @@
+docs/mcp.md
+  h_9cdf39679e9fc6 311
+worker/src/index.ts
+  h_9cdf39679e9fc6 4574-4575,4626
+worker/test/mcp.test.ts
+  h_9cdf39679e9fc6 280-281,283-284,1477-1486
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d5f7a99e7646439ea8f2f57fd5dc4fea57921714",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
