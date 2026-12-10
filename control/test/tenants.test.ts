@@ -500,3 +500,18 @@ test("the same name on another tenant domain is a different agent", async () => 
 	assert.equal(target.directory.get("northwind@example.net")?.status, "deleted");
 	assert.equal(target.directory.get("northwind")?.status, "active");
 });
+
+test("deleting an agent keeps the OAuth client of the same name on another domain", async () => {
+	const db = openDb();
+	const target = plane();
+	const data = { ...target.data, async deleteStorage() {} };
+	const base = { clientIp: "198.51.100.7", accountId: "acct-both", primaryDomain: "example.com", issuer: "https://id.example.com", secretsKey: "test-platform-key" };
+	assert.equal((await createTenant(db, data, { ...base, name: "alice", domain: "example.com" })).ok, true);
+	assert.equal((await createTenant(db, data, { ...base, name: "alice", domain: "example.net" })).ok, true);
+	const clients = async () => (await db.prepare("SELECT redirect_uris FROM oauth_client WHERE owner_account_id = 'acct-both'").all<{ redirect_uris: string }>()).results.map((row) => new URL(JSON.parse(row.redirect_uris)[0]).hostname).sort();
+	assert.deepEqual(await clients(), ["alice.example.com", "alice.example.net"]);
+	assert.equal((await deleteTenant(db, data, { accountId: "acct-both", name: "alice" })).ok, true);
+	assert.deepEqual(await clients(), ["alice.example.net"], "the agent on the other domain keeps its client");
+	assert.equal((await deleteTenant(db, data, { accountId: "acct-both", name: "alice@example.net" })).ok, true);
+	assert.deepEqual(await clients(), []);
+});

@@ -18,7 +18,11 @@ function approvalClientId(approvalJson: string): string {
 	}
 }
 
-function redirectTargetsTenant(redirectUrisJson: string, name: string, domain: string): boolean {
+/**
+ * True when a redirect URI points at this agent. Without a known domain any `<name>.` host matches, except
+ * `excludeHosts`: the same name on another tenant domain is a different agent with its own client.
+ */
+function redirectTargetsTenant(redirectUrisJson: string, name: string, domain: string, excludeHosts: readonly string[] = []): boolean {
 	try {
 		const uris = JSON.parse(redirectUrisJson) as unknown;
 		if (!Array.isArray(uris)) return false;
@@ -28,7 +32,7 @@ function redirectTargetsTenant(redirectUrisJson: string, name: string, domain: s
 			if (typeof uri !== "string") continue;
 			let host = "";
 			try { host = new URL(uri).hostname.toLowerCase(); } catch { continue; }
-			if (exactHost ? host === exactHost : host.startsWith(prefix)) return true;
+			if (exactHost ? host === exactHost : host.startsWith(prefix) && !excludeHosts.includes(host)) return true;
 		}
 	} catch { /* ignore malformed JSON */ }
 	return false;
@@ -104,8 +108,13 @@ async function deleteTenantLocked(
 	const existingClients = await db.prepare(
 		"SELECT id, redirect_uris FROM oauth_client WHERE owner_account_id = ?",
 	).bind(input.accountId).all<{ id: string; redirect_uris: string }>();
+	// The same account may own this name on another tenant domain. Those hosts belong to that agent.
+	const siblings = await db.prepare(
+		"SELECT domain FROM tenants WHERE owner_account_id = ? AND name = ? AND id != ? AND domain != ''",
+	).bind(input.accountId, marked.name, marked.id).all<{ domain: string }>();
+	const siblingHosts = siblings.results.map((row) => `${marked.name}.${row.domain}`);
 	for (const row of existingClients.results) {
-		if (redirectTargetsTenant(row.redirect_uris, marked.name, marked.domain || domain)) clientIds.add(row.id);
+		if (redirectTargetsTenant(row.redirect_uris, marked.name, marked.domain || domain, siblingHosts)) clientIds.add(row.id);
 	}
 	const cleanup = [
 		db.prepare("DELETE FROM config_outbox WHERE tenant_id = ?").bind(marked.id),
