@@ -1,0 +1,20 @@
+worker/src/index.ts
+  h_9cdf39679e9fc6 1236-1237,1262-1268,1273,1275,1829-1847
+worker/test/message-events.test.ts
+  h_9cdf39679e9fc6 83
+worker/test/reply-delivery.test.ts
+  h_9cdf39679e9fc6 81-87,253-255,455-501
+worker/test/reply-fallback.test.ts
+  h_9cdf39679e9fc6 137-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "144b42f2eb05e3c93dc7f3731aa0f3ccfd731bec",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
