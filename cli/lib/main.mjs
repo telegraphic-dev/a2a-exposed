@@ -28,7 +28,7 @@ Usage: npx -y a2a-exposed@latest <command> [options]
        --help, -h                    print this help
 
 Setup options: --skip-install skips dependency installation when dependencies already exist.
-Local option and missing-deployment errors appear before Node version guidance; deployment still requires Node 22.18+.
+The CLI requires Node 22.18+. Local option and missing-deployment errors appear before Node version guidance.
 
 Local encrypted CLI draft (disabled by default):
   keys stores --json          list optional local key stores before init
@@ -141,11 +141,14 @@ Local MCP (stdio; local encryption remains disabled by default)
                                 keychain access needs this startup flag and a human OS prompt
                                 no pairing, trust changes, plaintext sends or automatic retries
 
-Setup (needs Node 22.18+, e.g. \`mise exec node@22 -- npx -y a2a-exposed@latest ...\`, and a Cloudflare login:
+Self-hosted Worker setup
+The bundled cf@1.0.0 toolchain requires Node ^22.23.0 || ^24.22.0 || ^26.12.0.
+For example, run \`mise exec node@22.23.0 -- npx -y a2a-exposed@latest ...\`.
+Log in to Cloudflare with
 npx cf auth login --no-browser; on a VPS where it fails with HTTP 403 before showing a code, export
 CLOUDFLARE_API_TOKEN instead: setup skill, Troubleshooting. a2a.exposed hosts the A2A endpoint and is open to everyone
 (https://a2a.exposed/pricing). When to use it:
-https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/getting-started.md#hosted-inbox)
+https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/getting-started.md#hosted-inbox
   env [--json]                 print export A2A_CONFIG_DIR=<absolute dir> (no credentials; read-only).
                                 Pin scheduled jobs: mise exec node@22 -- npx -y a2a-exposed@latest
                                 --config-dir DIR inbox; use an absolute mise path outside your shell.

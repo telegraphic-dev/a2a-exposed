@@ -85,15 +85,15 @@ export const publicBase = () =>
 	WD.baseUrlFor({ hostname: C.get("A2A_HOSTNAME"), worker: workerName(), subdomain: C.get("A2A_WORKERS_DEV_SUBDOMAIN") });
 export const workerDir = (o) => path.resolve(o.dir || C.get("A2A_WORKER_DIR") || path.join(C.CONFIG_DIR, "worker"));
 
-/** How to get Node 22.18+ (printed by the version check; the setup skill says the same). */
-export const NODE_HELP = `How to get Node 22 (any one; no root needed):
+/** Node installation guidance printed by the CLI version check. */
+export const NODE_HELP = `How to get Node 22.23.0, a supported version for both the CLI and Worker toolchain (no root needed):
   mise (recommended; the agent skill: npx skills add telegraphic-dev/mise-skill):
-    one command:   mise exec node@22 -- npx -y a2a-exposed@latest <command>
-    this project:  mise use node@22   (then node/npx are Node 22 in this directory)
-  nvm:   nvm install 22 && nvm use 22
-  fnm:   fnm install 22 && fnm use 22
+    one command:   mise exec node@22.23.0 -- npx -y a2a-exposed@latest <command>
+    this project:  mise use node@22.23.0
+  nvm:   nvm install 22.23.0 && nvm use 22.23.0
+  fnm:   fnm install 22.23.0 && fnm use 22.23.0
   or the official installer / binaries: https://nodejs.org/en/download
-Then check: node --version   (v22.18.0 or newer)`;
+Then check: node --version   (CLI: 22.18+; bundled Worker toolchain cf@1.0.0: ^22.23.0 || ^24.22.0 || ^26.12.0)`;
 
 /** What to do when the Cloudflare login itself is blocked (printed with "not logged in"; the setup skill says the same). */
 export const LOGIN_403_HELP = `If \`cf auth login\` (or \`wrangler login\`) fails with "OAuth error: HTTP 403 Forbidden" or a "Just a moment..." page BEFORE any code is shown, that is Cloudflare's bot mitigation for datacenter / VPS IPs, not a wrong account: don't retry. Use an API token instead: export CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID) in the environment, never argv (setup skill, Troubleshooting: API token).`;
@@ -102,7 +102,7 @@ export const LOGIN_403_HELP = `If \`cf auth login\` (or \`wrangler login\`) fail
 export function checkNode(version = process.versions.node) {
 	const [maj, min] = String(version).replace(/^v/, "").split(".").map(Number);
 	if (maj < 22 || (maj === 22 && min < 18))
-		die(`Node ${version} found; init/deploy need Node 22.18+ (the Cloudflare cf CLI requires it).\n${NODE_HELP}`);
+		die(`Node ${version} found; the a2a-exposed CLI requires Node 22.18+.\n${NODE_HELP}`);
 }
 
 function templateDir() {
