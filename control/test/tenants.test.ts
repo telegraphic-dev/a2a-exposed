@@ -88,13 +88,13 @@ test("create seals the pairing event secret and stores the URL in config", async
 	assert.equal(row?.config_json.includes(url), true);
 	assert.equal(row?.secrets_enc, sealed);
 
-	const partial = await createTenant(db, target.data, { accountId: "acct", name: "partial1", eventUrl: "http://example.com/api", eventSecret: secret, secretsKey });
+	const partial = await createTenant(db, target.data, { accountId: "acct-partial", name: "partial1", eventUrl: "http://example.com/api", eventSecret: secret, secretsKey });
 	assert.equal(partial.ok, true);
 	assert.equal(target.pushes[1].body.config.EVENT_URL, undefined);
 	assert.equal(target.pushes[1].body.config.EVENT_SECRET, undefined);
 	assert.equal(target.pushes[1].body.secretsEnc, null);
 
-	const open = await createTenant(db, target.data, { accountId: "acct", name: "opensecret", eventUrl: url, eventSecret: secret });
+	const open = await createTenant(db, target.data, { accountId: "acct-open", name: "opensecret", eventUrl: url, eventSecret: secret });
 	assert.equal(open.ok, true);
 	assert.equal(target.pushes[2].body.config.EVENT_URL, undefined);
 	assert.equal(target.pushes[2].body.secretsEnc, null);
@@ -156,14 +156,16 @@ function tenantInsert(db: ReturnType<typeof openDb>, accountId: string) {
 	).bind(crypto.randomUUID(), name, accountId, "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z").run();
 }
 
-test("creates are not capped when no limit is configured", async () => {
+test("creates enforce the finite default cap when no limit is configured", async () => {
 	const db = openDb();
 	const plane = { async putDirectory() {}, async pushConfig() { return { version: 1, applied: true }; } };
-	for (const name of ["alpha1", "bravo1", "charlie"]) {
+	for (const name of ["alpha1", "bravo1"]) {
 		const created = await createTenant(db, plane, { accountId: "acct", name });
 		assert.equal(created.ok, true, name);
 	}
-	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM tenants").first<{ n: number }>())?.n, 3);
+	const third = await createTenant(db, plane, { accountId: "acct", name: "charlie" });
+	assert.deepEqual(third, { ok: false, error: "limit" });
+	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM tenants").first<{ n: number }>())?.n, 2);
 });
 
 test("the free default is enforced inside the insert", async () => {
@@ -259,4 +261,54 @@ test("a deleted directory id is not overwritten and a new id can replace the tom
 	assert.equal(JSON.parse(store.get("tenant:northwind")!).status, "active");
 	await bound.putDirectory("northwind", { id: "old", status: "active", region: "default", version: 20 });
 	assert.equal(JSON.parse(store.get("tenant:northwind")!).id, "new");
+});
+
+test("F8 regression: create without freeAgentLimit preserves existing cap, fresh DB enforces finite default, and rate limits apply", async () => {
+	const db = openDb();
+	const target = plane();
+	// 1. Existing cap in control_settings must not be overwritten when freeAgentLimit is omitted.
+	await db.prepare("INSERT INTO control_settings (id, free_agent_limit) VALUES (1, 1)").run();
+	const first = await createTenant(db, target.data, { accountId: "acct-cap", name: "capone" });
+	assert.equal(first.ok, true);
+	const setting = await db.prepare("SELECT free_agent_limit FROM control_settings WHERE id = 1").first<{ free_agent_limit: number | null }>();
+	assert.equal(setting?.free_agent_limit, 1, "create without freeAgentLimit must keep existing control_settings cap");
+	const second = await createTenant(db, target.data, { accountId: "acct-cap", name: "captwo" });
+	assert.deepEqual(second, { ok: false, error: "limit" });
+
+	// 2. Fresh DB with no control_settings enforces the safe finite default cap (2).
+	const fresh = openDb();
+	assert.equal((await createTenant(fresh, target.data, { accountId: "acct-fresh", name: "fresh1" })).ok, true);
+	assert.equal((await createTenant(fresh, target.data, { accountId: "acct-fresh", name: "fresh2" })).ok, true);
+	const third = await createTenant(fresh, target.data, { accountId: "acct-fresh", name: "fresh3" });
+	assert.deepEqual(third, { ok: false, error: "limit" });
+
+	// 3. Per-account-per-day and per-IP creation rate limits reject bursts.
+	const rateDb = openDb();
+	const now = "2026-01-01T00:00:00.000Z";
+	await rateDb.prepare(
+		`INSERT INTO "user" (id, name, email, emailVerified, image, createdAt, updatedAt, agent_limit)
+		 VALUES ('acct-rate', 'R', 'r@example.com', 1, NULL, ?, ?, 50)`,
+	).bind(now, now).run();
+	for (let i = 0; i < 2; i++) {
+		const res = await createTenant(rateDb, target.data, {
+			accountId: "acct-rate", name: `ratea${i}`, clientIp: "2001:db8:abcd:1::10", maxCreatesPerAccountPerDay: 2,
+		} as never);
+		assert.equal(res.ok, true);
+	}
+	const acctBlocked = await createTenant(rateDb, target.data, {
+		accountId: "acct-rate", name: "ratea2", clientIp: "2001:db8:abcd:1::10", maxCreatesPerAccountPerDay: 2,
+	} as never);
+	assert.deepEqual(acctBlocked, { ok: false, error: "rate_limited" });
+
+	// Per-IP cap across different accounts sharing an IPv6 /64
+	for (let i = 0; i < 2; i++) {
+		const res = await createTenant(rateDb, target.data, {
+			accountId: `acct-ip-${i}`, name: `rateip${i}`, clientIp: `2001:db8:ffff:2::${i + 1}`, maxCreatesPerIpPerHour: 2,
+		} as never);
+		assert.equal(res.ok, true);
+	}
+	const ipBlocked = await createTenant(rateDb, target.data, {
+		accountId: "acct-ip-2", name: "rateip2", clientIp: "2001:db8:ffff:2::99", maxCreatesPerIpPerHour: 2,
+	} as never);
+	assert.deepEqual(ipBlocked, { ok: false, error: "rate_limited" });
 });

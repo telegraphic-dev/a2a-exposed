@@ -28,7 +28,7 @@ export interface ControlEnv extends PlaneEnv {
 	INVITES_REQUIRED?: string;
 	/** Comma-separated exact emails and `*@domain` wildcards. Unset or empty: sign-in is open. */
 	SIGNUP_ALLOWLIST?: string;
-	/** Default agents per account. Unset or empty: no cap, unless that account sets agent_limit. An explicit non-negative integer sets the cap. */
+	/** Default agents per account. Unset or empty: safe finite default (2), unless that account sets agent_limit. An explicit non-negative integer sets the cap. */
 	FREE_AGENT_LIMIT?: string;
 	/** Same raw key or JSON rotation keyring as the data-plane Worker. Seals tenant secrets. Unset: a new key cannot be saved. */
 	TENANT_SECRETS_KEY?: string;

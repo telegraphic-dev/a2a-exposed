@@ -4,11 +4,15 @@
 // type, redaction, and the D1 migrations from that published module.
 
 export {
+	DEFAULT_CREATES_PER_ACCOUNT_PER_DAY,
+	DEFAULT_CREATES_PER_IP_PER_HOUR,
+	DEFAULT_FREE_AGENT_LIMIT,
 	accountAgentLimit,
 	configuredFreeAgentLimit,
 	createTenant,
 	listTenants,
 	newOwnerToken,
+	setFreeAgentLimit,
 } from "../tenants/create.ts";
 export type { CreateResult, CreatedTenant } from "../tenants/create.ts";
 export { deleteTenant } from "../tenants/delete.ts";

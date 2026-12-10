@@ -3,7 +3,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import type { Sql, SqlStatement } from "../../src/core/sql.ts";
-import { createTenant, flushOutbox, saveWakeSettings, tenantForAccount, type DataPlane } from "../../src/core/index.ts";
+import { createTenant, flushOutbox, saveWakeSettings, setFreeAgentLimit, tenantForAccount, type DataPlane } from "../../src/core/index.ts";
 
 const db = env.DB as unknown as Sql;
 const plane: DataPlane = {
@@ -14,6 +14,7 @@ const baseInput = { accountId: "owner", name: "northwind", url: "https://hooks.e
 
 beforeAll(async () => {
 	await applyD1Migrations(env.DB as D1Database, env.TEST_MIGRATIONS as { name: string; queries: string[] }[]);
+	await setFreeAgentLimit(db, 10);
 });
 
 function deferred() {
