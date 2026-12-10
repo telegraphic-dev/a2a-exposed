@@ -110,7 +110,7 @@ async function deleteTenantLocked(
 	).bind(input.accountId).all<{ id: string; redirect_uris: string }>();
 	// The same account may own this name on another tenant domain. Those hosts belong to that agent.
 	const siblings = await db.prepare(
-		"SELECT domain FROM tenants WHERE owner_account_id = ? AND name = ? AND id != ? AND domain != ''",
+		"SELECT domain FROM tenants WHERE owner_account_id = ? AND tenant_name = ? AND id != ? AND domain != ''",
 	).bind(input.accountId, marked.name, marked.id).all<{ domain: string }>();
 	const siblingHosts = siblings.results.map((row) => `${marked.name}.${row.domain}`);
 	for (const row of existingClients.results) {
