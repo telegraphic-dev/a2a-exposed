@@ -95,7 +95,7 @@ export async function migratePlaintextApprovalSecrets(
 	const rows = await db.prepare(
 		`SELECT id, approval_json, secrets_enc, config_version
 		 FROM tenants
-		 WHERE approval_json LIKE '%clientSecret%' OR approval_json LIKE '%client_secret%'`,
+		 WHERE instr(approval_json, '"clientSecret":') > 0 OR instr(approval_json, '"client_secret":') > 0`,
 	).all<{ id: string; approval_json: string; secrets_enc: string | null; config_version: number }>();
 	let migrated = 0;
 	let failed = 0;

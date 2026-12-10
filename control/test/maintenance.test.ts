@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.ts";
 import { runControlMaintenance } from "../src/tenants/maintenance.ts";
+import { migratePlaintextApprovalSecrets } from "../src/tenants/approval.ts";
 import { openWakeSecrets } from "../src/tenants/wake-secrets.ts";
 import { openDb } from "./sql.ts";
 
@@ -11,6 +12,36 @@ const legacyApproval = JSON.stringify({
 	clientSecret: "a2acs_legacyPlaintextClientSecret1234567890",
 	allowedSubjects: ["acct-legacy"],
 	methods: ["oidc"],
+});
+
+test("plaintext secret migration reads only rows with a plaintext client secret key", async () => {
+	const db = openDb();
+	const now = "2026-01-01T00:00:00.000Z";
+	for (const [id, approval] of [
+		["camel", { clientSecret: "example-secret" }],
+		["snake", { client_secret: "example-secret" }],
+		["sealed", { clientSecretRef: "secrets_enc" }],
+		["label", { label: "clientSecret" }],
+	] as const) {
+		await db.prepare(
+			`INSERT INTO tenants (id, name, owner_account_id, status, region, config_json, limits_json, approval_json, owner_token_hash, config_version, created_at, updated_at)
+			 VALUES (?, ?, ?, 'active', 'default', '{}', '{}', ?, 'hash', 1, ?, ?)`,
+		).bind(id, id, `acct-${id}`, JSON.stringify(approval), now, now).run();
+	}
+	const selected: string[] = [];
+	const result = await migratePlaintextApprovalSecrets({
+		...db, prepare(sql: string) {
+			const query = db.prepare(sql);
+			if (!sql.includes("SELECT id, approval_json")) return query;
+			return { ...query, async all() {
+				const rows = await query.all();
+				selected.push(...rows.results.map((row) => row.id as string));
+				return rows;
+			} };
+		},
+	} as never, "platform-keyring-secret-maint");
+	assert.deepEqual(result, { migrated: 2, failed: 0 });
+	assert.deepEqual(selected.sort(), ["camel", "snake"]);
 });
 
 test("scheduled maintenance attempts every step after a database failure", async (t) => {
