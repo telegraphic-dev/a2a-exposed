@@ -1,0 +1,24 @@
+docs/security.md
+  h_9cdf39679e9fc6 9,88
+worker/src/index.ts
+  h_9cdf39679e9fc6 209-210,437,448,1786-1796,1803-1804,1807-1814,1818,5001,5009-5019,5075-5078,5082,5202,5204-5206
+worker/test/mcp.test.ts
+  h_9cdf39679e9fc6 55-56,70-83,158,1367-1428
+worker/test/outbound-push.test.ts
+  h_9cdf39679e9fc6 12,179,242,296,384
+worker/test/owner-mcp.test.ts
+  h_9cdf39679e9fc6 8,50
+worker/test/wake-route.test.ts
+  h_9cdf39679e9fc6 9,87,89-95,99,113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "10e2192c969ab24e4415c8e5297d900005ba3ccd",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
