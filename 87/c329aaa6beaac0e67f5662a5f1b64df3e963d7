@@ -1,0 +1,28 @@
+docs/protocol.md
+  s_5c6c40be684c7d::t_2e5dc7b00e2e83 364-366
+control/migrations/0020_tenant_labels.sql
+  s_5c6c40be684c7d::t_2e5dc7b00e2e83 1-29
+control/test/migrations.test.ts
+  s_5c6c40be684c7d::t_2e5dc7b00e2e83 208,230,249-291
+  s_5c6c40be684c7d::t_df4ca9048edbd9 292
+control/src/core/migrations.ts
+  s_5c6c40be684c7d::t_2e5dc7b00e2e83 22,52
+control/migrations/0019_tenant_domain.sql
+  s_5c6c40be684c7d::t_2e5dc7b00e2e83 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "87c329aaa6beaac0e67f5662a5f1b64df3e963d7",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
