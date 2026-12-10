@@ -1,0 +1,32 @@
+docs/security.md
+  h_9cdf39679e9fc6 70,94
+worker/src/facade.ts
+  h_9cdf39679e9fc6 239-247,253-432
+worker/src/http-relay-routing.ts
+  h_9cdf39679e9fc6 41,44-45,47-53,56,59-62
+worker/src/http-relay.ts
+  h_9cdf39679e9fc6 184,192
+worker/src/index.ts
+  h_9cdf39679e9fc6 1505,1507-1515,1518-1522,1540,1629,1634,1662-1664,1670,1690,1692-1712
+worker/test/facade.test.ts
+  h_9cdf39679e9fc6 657-721
+worker/test/http-relay-integration.test.ts
+  h_9cdf39679e9fc6 92
+worker/test/http-relay-routing.test.ts
+  h_9cdf39679e9fc6 4,95-124
+worker/test/http-relay-rpc-errors.test.ts
+  h_9cdf39679e9fc6 63-66
+worker/test/http-relay-security.test.ts
+  h_9cdf39679e9fc6 114,145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "415b1be82b9154508329c7bea57c9c9a4d5cabe5",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
