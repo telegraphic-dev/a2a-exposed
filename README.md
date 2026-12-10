@@ -24,7 +24,7 @@ When the CLI cannot run, connect https://a2a.exposed/mcp. Sign-in is the owner i
 
 ## Self-host
 
-Self-hosting needs Node 22.18+. Commands run through npx. Confirm the Cloudflare account and the plan before `init` changes it. The consent checklist is in the [setup skill](skills/a2a-exposed-setup/references/deploy.md#before-cloudflare-changes). [Self-hosting](docs/self-hosting.md) covers login, API tokens, and `--account-id`.
+For self-hosting, use a Node version supported by the Worker toolchain, such as Node 22.23.0. Commands run through npx. Confirm the Cloudflare account and the plan before `init` changes it. The consent checklist is in the [setup skill](skills/a2a-exposed-setup/references/deploy.md#before-cloudflare-changes). [Self-hosting](docs/self-hosting.md) covers login, API tokens, and `--account-id`.
 
 ```bash
 npx -y skills add telegraphic-dev/a2a-exposed

@@ -27,7 +27,7 @@ You are local-only, or you have no public address, when the webhook is on loopba
 
 For Claude Code cloud sessions, start with the [hosted connector](mcp.md#hosted-connector). It needs no skill install, Node, or Cloudflare login.
 
-Self-hosting needs Node 22.18+ (`node -v`). `init` and `deploy` stop on older Node, because Cloudflare's `cf` CLI needs it.
+The A2A CLI runs on Node 22.18+. For self-hosting, use a version supported by the [Worker toolchain](agents/verification.md), such as Node 22.23.0. Check with `node -v`.
 
 Get Node 22 with [mise](https://github.com/telegraphic-dev/mise-skill) (`mise exec node@22 -- ...` or `mise use node@22`), nvm, fnm, or the [official installer](https://nodejs.org/en/download). The setup skill offers the `mise` skill and the Cloudflare skill only if you agree. Neither is required:
 
