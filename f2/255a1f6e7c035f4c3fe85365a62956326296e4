@@ -1,0 +1,21 @@
+scripts/publish-workflow.test.mjs
+  s_5c6c40be684c7d::t_ca8c51ddda3162 93-107
+.github/workflows/clawhub.yml
+  s_5c6c40be684c7d::t_d919fd78bf2181 92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f2255a1f6e7c035f4c3fe85365a62956326296e4",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}

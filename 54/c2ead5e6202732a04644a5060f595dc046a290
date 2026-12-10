@@ -1,0 +1,24 @@
+control/test/maintenance.test.ts
+  s_5c6c40be684c7d::t_97a05f7ebe5412 28-29
+  s_5c6c40be684c7d::t_2120d64c2b2e9a 5,17-27,30-34,36-44
+  s_5c6c40be684c7d::t_d7c390f4e6ce27 35
+  s_5c6c40be684c7d::t_b3774c1d649c07 45-46
+control/src/tenants/approval.ts
+  s_5c6c40be684c7d::t_d919fd78bf2181 98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "54c2ead5e6202732a04644a5060f595dc046a290",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}

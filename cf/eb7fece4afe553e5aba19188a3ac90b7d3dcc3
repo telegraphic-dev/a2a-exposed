@@ -1,0 +1,21 @@
+control/test/cloudflare-provision.test.ts
+  s_5c6c40be684c7d::t_ca8c51ddda3162 1435-1459
+control/src/provision/remove.ts
+  s_5c6c40be684c7d::t_d919fd78bf2181 503
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cfeb7fece4afe553e5aba19188a3ac90b7d3dcc3",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
