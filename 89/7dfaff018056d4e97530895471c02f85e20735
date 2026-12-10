@@ -1,0 +1,60 @@
+worker/src/mcp-portable-skills-catalog.json
+  s_1f0ebc3f3410aa::t_fe6ca3e96b6fd1 90-91,128
+worker/test/migrations.test.ts
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 75,82-83,115,212
+worker/test/sealed-pairing.test.ts
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 47,69-71,237,239,304-358
+docs/cli-mcp-parity.md
+  s_1f0ebc3f3410aa::t_1510390a59b00d 51
+skills/a2a-exposed/references/messaging.md
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 212-217
+  s_1f0ebc3f3410aa::t_1a82687d40b977 122,124-126
+worker/src/migrations.ts
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 1,59
+cli/lib/commands.mjs
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 14,255-259
+docs/local-key-pairing.md
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 12,156,350-371
+cli/lib/local-mcp.mjs
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 9,27-28,35,86
+  s_1f0ebc3f3410aa::t_1a82687d40b977 19
+docs/mcp.md
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 65,68
+  s_1f0ebc3f3410aa::t_1a82687d40b977 83-85,87,159
+  s_1f0ebc3f3410aa::t_1510390a59b00d 86
+worker/src/index.ts
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 86,95-96,105,107,127,153,155-156,158,1197-1198,1206,1275-1276,1281,1289,1331-1339,1345-1346,1358,1404,1532-1533,2637,2646-2677,2853-2858,2862-2863,2870
+  s_1f0ebc3f3410aa::t_10cbde194f0a31 1207
+cli/lib/sealed-outbox.mjs
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 5,105-126
+cli/lib/main.mjs
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 458-459,661
+cli/lib/sealed-cli.mjs
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 3,63-107,329,337,356-382,384
+worker/src/version.ts
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 4
+cli/test/local-mcp.test.mjs
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 19,26,61
+worker/migrations/0027_sealed_task_reply.sql
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 1-2
+control/src/provision/inbox-migrations.ts
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 1,62
+worker/src/sealed-keys.ts
+  s_1f0ebc3f3410aa::t_fd8770aa0d1c42 54-56,58,66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "897dfaff018056d4e97530895471c02f85e20735",
+  "prompts": {},
+  "sessions": {
+    "s_1f0ebc3f3410aa": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22d72-7693-7413-8242-e17e875a71df",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}

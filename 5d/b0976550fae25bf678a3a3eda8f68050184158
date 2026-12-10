@@ -1,0 +1,27 @@
+worker/cloudflare.config.ts
+  s_e7bdcca4f4eb68::t_d4143c3a086f43 66
+worker/test/http-relay-config.test.ts
+  s_e7bdcca4f4eb68::t_d4143c3a086f43 23
+worker/test/pairing.test.ts
+  s_e7bdcca4f4eb68::t_d4143c3a086f43 1380
+worker/test/hosted.test.ts
+  s_e7bdcca4f4eb68::t_109f048b7ed48e 910-917
+worker/src/index.ts
+  s_e7bdcca4f4eb68::t_d4143c3a086f43 3046,3959
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5db0976550fae25bf678a3a3eda8f68050184158",
+  "prompts": {},
+  "sessions": {
+    "s_e7bdcca4f4eb68": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a221c6-a391-7ed1-93af-fa5c80b154e2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}

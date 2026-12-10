@@ -1,0 +1,86 @@
+docs/cli-mcp-parity.md
+  s_e7bdcca4f4eb68::t_970c116d810edd 45
+cli/lib/commands.mjs
+  s_e7bdcca4f4eb68::t_8ee61d86e8bb7a 608-609
+worker/src/mcp-portable-skills-catalog.json
+  s_e7bdcca4f4eb68::t_970c116d810edd 95-96,129
+worker/src/hosted.ts
+  s_e7bdcca4f4eb68::t_07ccb6e6f78334 2,494-498
+  s_e7bdcca4f4eb68::t_17f5c03a8034d8 499-500
+worker/src/peer-trust.ts
+  s_e7bdcca4f4eb68::t_4d2bae4fc00fb7 20-21,23,25-26,29,31,34
+  s_e7bdcca4f4eb68::t_5bf59a8801af46 1,6-9,11-19,22,24,30,32-33
+  s_e7bdcca4f4eb68::t_970c116d810edd 2-5,10,27-28,35
+skills/a2a-exposed/references/pairing.md
+  s_e7bdcca4f4eb68::t_970c116d810edd 48-53
+worker/src/version.ts
+  s_e7bdcca4f4eb68::t_970c116d810edd 4
+cli/lib/peer-trust.mjs
+  s_e7bdcca4f4eb68::t_8ee61d86e8bb7a 109,113-115
+worker/test/http-relay-config.test.ts
+  s_e7bdcca4f4eb68::t_fef31401a6b5c7 22-24
+worker/cloudflare.config.ts
+  s_e7bdcca4f4eb68::t_fef31401a6b5c7 66
+worker/src/owner-rpc.ts
+  s_e7bdcca4f4eb68::t_07ccb6e6f78334 219,372-378
+  s_e7bdcca4f4eb68::t_970c116d810edd 1,220,379-387
+control/src/provision/inbox-migrations.ts
+  s_e7bdcca4f4eb68::t_970c116d810edd 1,60
+worker/migrations/0026_pairing_trust.sql
+  s_e7bdcca4f4eb68::t_07ccb6e6f78334 2,5,8,10,12
+  s_e7bdcca4f4eb68::t_970c116d810edd 1,3-4,6-7,9,11
+worker/test/pairing.test.ts
+  s_e7bdcca4f4eb68::t_8165dd48e44dd4 1377,1407-1409
+  s_e7bdcca4f4eb68::t_970c116d810edd 1375-1376,1378-1380,1382-1406,1410-1420,1422-1452
+  s_e7bdcca4f4eb68::t_8b3bb1ad003b55 1381,1421
+cli/test/peer-trust.test.mjs
+  s_e7bdcca4f4eb68::t_26911c7f22fc11 14,28-29,70,79-80,144-145,163
+worker/src/pairing-ownership.ts
+  s_e7bdcca4f4eb68::t_9c2405807dad58 1-11,36-74
+  s_e7bdcca4f4eb68::t_4d2bae4fc00fb7 75-89
+docs/peer-trust.md
+  s_e7bdcca4f4eb68::t_8ee61d86e8bb7a 38,94
+worker/src/tenancy.ts
+  s_e7bdcca4f4eb68::t_970c116d810edd 91,397,478,484,592,623
+  s_e7bdcca4f4eb68::t_07ccb6e6f78334 169-172
+control/src/tenants/push.ts
+  s_e7bdcca4f4eb68::t_970c116d810edd 33-35,38
+docs/protocol.md
+  s_e7bdcca4f4eb68::t_970c116d810edd 403-409,413-420
+  s_e7bdcca4f4eb68::t_d08a5d59d46f8a 410-412
+worker/src/index.ts
+  s_e7bdcca4f4eb68::t_444328ed6340ab 5,119,121-122,125,129,132,134,137,148,150-151,154,1090,1095-1096,1178-1181,1254,1256,1262,1264,2004,2883,2917,3024,3039,3077
+  s_e7bdcca4f4eb68::t_8b3bb1ad003b55 4,64,73,303,312,337,1249,1299,2619,2716,2772,2841,2915,3025,3526,3533-3534,3902,3920,3974
+  s_e7bdcca4f4eb68::t_970c116d810edd 302,306-310,313,1094,2596,2598,2719,2743,2910-2912,3031-3038,3040-3044,3133,3480,3487,3535-3536,3540,3545,3965-3973,3975,4548,5062,5065
+  s_e7bdcca4f4eb68::t_3cf1ac7bb1cd49 305,311,314,329-336,338-352,382,442,530,549,551,598,1098,1103
+  s_e7bdcca4f4eb68::t_08eeaf3137e4e4 3481-3482,3486,3499-3500,3537-3538,4549-4553,4709
+worker/test/migrations.test.ts
+  s_e7bdcca4f4eb68::t_970c116d810edd 75,82-83,115,205-217
+  s_e7bdcca4f4eb68::t_5ae9df74caf349 218
+worker/src/export.ts
+  s_e7bdcca4f4eb68::t_d08a5d59d46f8a 104-105
+worker/src/migrations.ts
+  s_e7bdcca4f4eb68::t_970c116d810edd 1,57
+worker/test/hosted.test.ts
+  s_e7bdcca4f4eb68::t_970c116d810edd 516,735-736,738,741
+  s_e7bdcca4f4eb68::t_57d1c2c06b0b52 816-824,826-841,844-866,868-888
+  s_e7bdcca4f4eb68::t_cc0bb2643b81d1 737
+  s_e7bdcca4f4eb68::t_d08a5d59d46f8a 825,842-843
+  s_e7bdcca4f4eb68::t_8b3bb1ad003b55 867
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "def0bc457681e716b41858604c18e2cb8fc2a013",
+  "prompts": {},
+  "sessions": {
+    "s_e7bdcca4f4eb68": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a221c6-a391-7ed1-93af-fa5c80b154e2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}

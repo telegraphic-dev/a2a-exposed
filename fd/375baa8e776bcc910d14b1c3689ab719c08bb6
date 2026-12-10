@@ -1,0 +1,43 @@
+docs/peer-trust.md
+  s_e7bdcca4f4eb68::t_862475d23026b0 8-11
+worker/src/export.ts
+  s_e7bdcca4f4eb68::t_e9383b2f695ab4 105
+worker/test/pairing.test.ts
+  s_e7bdcca4f4eb68::t_3bebd0bbad0a6d 1376-1377,1381,1383-1385,1414-1415,1423,1430
+worker/src/pairing-ownership.ts
+  s_e7bdcca4f4eb68::t_e9383b2f695ab4 1,5,11-12,39-41,43,46,48,59,69-77,80-82
+worker/test/hosted.test.ts
+  s_e7bdcca4f4eb68::t_dd94b40bd94410 883-888,890,895-897
+  s_e7bdcca4f4eb68::t_3bebd0bbad0a6d 14,848-849,853,856,858,860-863,898-901,903-909
+  s_e7bdcca4f4eb68::t_4d46486c289e91 866-868
+worker/src/owner-rpc.ts
+  s_e7bdcca4f4eb68::t_d63979f638f691 384-385
+  s_e7bdcca4f4eb68::t_e9383b2f695ab4 374,376-377
+control/src/tenants/push.ts
+  s_e7bdcca4f4eb68::t_d63979f638f691 34-35,38
+worker/migrations/0026_pairing_trust.sql
+  s_e7bdcca4f4eb68::t_e9383b2f695ab4 3-4
+docs/protocol.md
+  s_e7bdcca4f4eb68::t_dd94b40bd94410 415-423
+worker/src/index.ts
+  s_e7bdcca4f4eb68::t_c75ffcab5b3481 64,70-80,84,356,541-544,2604-2607,2614-2616,2792,2861
+  s_e7bdcca4f4eb68::t_f232400c39eb10 4751-4755
+  s_e7bdcca4f4eb68::t_4d46486c289e91 3332-3336
+  s_e7bdcca4f4eb68::t_d63979f638f691 4-5,3045-3048,3054-3076,3441,3447-3448,3450,3519-3520,3539,4010-4011,4592-4593,4745,4750,4756
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fd375baa8e776bcc910d14b1c3689ab719c08bb6",
+  "prompts": {},
+  "sessions": {
+    "s_e7bdcca4f4eb68": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a221c6-a391-7ed1-93af-fa5c80b154e2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}

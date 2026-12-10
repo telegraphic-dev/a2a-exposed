@@ -1,0 +1,26 @@
+docs/receiving-messages.md
+  s_1f0ebc3f3410aa::t_b3251ff6e192a5 186
+skills/a2a-exposed-setup/references/troubleshooting.md
+  s_1f0ebc3f3410aa::t_b3251ff6e192a5 84
+skills/a2a-exposed-setup/references/wake.md
+  s_1f0ebc3f3410aa::t_b3251ff6e192a5 235-238,242-246
+  s_1f0ebc3f3410aa::t_b86a7ba9741c10 247
+worker/src/mcp-portable-skills-catalog.json
+  s_1f0ebc3f3410aa::t_62fecf3a4791c3 54-55,59-60,124-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "229c6d5d43d31c58ddf90200effbe21f66eb59bb",
+  "prompts": {},
+  "sessions": {
+    "s_1f0ebc3f3410aa": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22d72-7693-7413-8242-e17e875a71df",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
