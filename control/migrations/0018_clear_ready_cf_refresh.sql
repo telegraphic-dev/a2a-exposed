@@ -13,5 +13,5 @@ WHERE (refresh_enc IS NOT NULL OR removal_access IS NOT NULL)
   AND NOT EXISTS (
     SELECT 1 FROM cloudflare_inbox i
     WHERE i."userId" = cloudflare_grant."userId"
-      AND i.status = 'pending'
+      AND i.status IN ('pending', 'working', 'removing')
   );

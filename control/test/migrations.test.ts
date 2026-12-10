@@ -152,7 +152,7 @@ test("0015 adds removal_access on a grant that already exists", () => {
 	assert.equal(db.prepare(`SELECT removal_access FROM cloudflare_grant WHERE "userId" = 'user-a'`).get()?.removal_access, "sealed");
 });
 
-test("0018 clears stored Cloudflare refresh tokens for already-ready inboxes while keeping pending ones", () => {
+test("0018 clears stored Cloudflare refresh tokens for already-ready inboxes while keeping unfinished ones", () => {
 	const db = new DatabaseSync(":memory:");
 	apply(db, files.filter((name) => name < "0018_clear_ready_cf_refresh.sql"));
 	insertUser(db, "ready-user", "ready@example.com");
@@ -174,7 +174,30 @@ test("0018 clears stored Cloudflare refresh tokens for already-ready inboxes whi
 		 VALUES ('inb-pending', 'pending-user', 'acct', 'my-pending', 'my-pending', 'workers', 'pending', ?, ?)`,
 	).run(earlier, earlier);
 
+	// Accounts with a ready inbox plus another one mid-setup or mid-removal keep both credentials.
+	for (const status of ["pending", "working", "removing"]) {
+		const user = `mixed-${status}`;
+		insertUser(db, user, `${user}@example.com`);
+		db.prepare(
+			`INSERT INTO cloudflare_grant ("userId", "accountId", choice, host, requested_scope, refresh_enc, removal_access, created_at, updated_at)
+			 VALUES (?, 'cf-3', 'inbox', 'workers', 'workers-scripts.admin', ?, ?, ?, ?)`,
+		).run(user, `v1.enc.${status}`, `v1.acc.${status}`, earlier, earlier);
+		db.prepare(
+			`INSERT INTO cloudflare_inbox (id, "userId", cf_account_id, worker_name, d1_name, host, status, public_url, created_at, updated_at)
+			 VALUES (?, ?, 'acct', ?, ?, 'workers', 'ready', 'https://done.workers.dev', ?, ?)`,
+		).run(`inb-done-${status}`, user, `done-${status}`, `done-${status}`, earlier, earlier);
+		db.prepare(
+			`INSERT INTO cloudflare_inbox (id, "userId", cf_account_id, worker_name, d1_name, host, status, created_at, updated_at)
+			 VALUES (?, ?, 'acct', ?, ?, 'workers', ?, ?, ?)`,
+		).run(`inb-open-${status}`, user, `open-${status}`, `open-${status}`, status, earlier, earlier);
+	}
+
 	apply(db, ["0018_clear_ready_cf_refresh.sql"]);
+
+	for (const status of ["pending", "working", "removing"]) {
+		const mixed = db.prepare(`SELECT refresh_enc, removal_access FROM cloudflare_grant WHERE "userId" = ?`).get(`mixed-${status}`) as { refresh_enc: string | null; removal_access: string | null };
+		assert.deepEqual({ ...mixed }, { refresh_enc: `v1.enc.${status}`, removal_access: `v1.acc.${status}` }, `grant kept while another inbox is ${status}`);
+	}
 
 	const readyGrant = db.prepare(`SELECT refresh_enc, removal_access FROM cloudflare_grant WHERE "userId" = 'ready-user'`).get() as { refresh_enc: string | null; removal_access: string | null };
 	assert.deepEqual({ ...readyGrant }, { refresh_enc: null, removal_access: null });
