@@ -375,7 +375,7 @@ echo "unexpected npx $*" >&2
 exit 1
 `, { mode: 0o755 });
 	fs.writeFileSync(path.join(bin, "npm"), `#!/bin/bash
-if [ "$1" = install ]; then
+if [ "$1" = ci ]; then
   mkdir -p node_modules/cf node_modules/.bin
   cp ${JSON.stringify(cf)} node_modules/.bin/cf
   chmod +x node_modules/.bin/cf

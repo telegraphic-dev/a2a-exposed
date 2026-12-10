@@ -129,6 +129,24 @@ function run(cmd, args, { cwd, env, capture = false, captureStderr = false, allo
 	return r;
 }
 
+const INSTALL_ENV_DENY = new Set([
+	"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "OWNER_TOKEN", "EVENT_SECRET",
+	"APPROVAL_OIDC_CLIENT_SECRET", "DEPLOY_SECRETS", ...DEPLOY_SECRETS,
+]);
+
+/** Environment for Worker dependency installs: drops credentials and runtime config while preserving PATH, HOME, npm config, and proxy settings. */
+export function scrubInstallEnv(env = process.env) {
+	const out = {};
+	for (const [k, v] of Object.entries(env || {})) {
+		if (v === undefined) continue;
+		if (INSTALL_ENV_DENY.has(k)) continue;
+		if (/^(?:WAKE|UPSTREAM)_/i.test(k)) continue;
+		if (/TOKEN|SECRET|KEY|PASSWORD/i.test(k)) continue;
+		out[k] = v;
+	}
+	return out;
+}
+
 /** Keep dependency installer output in a private local log. */
 export function installDependencies(dir, { configDir = C.CONFIG_DIR, env = process.env } = {}) {
 	fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
@@ -137,11 +155,11 @@ export function installDependencies(dir, { configDir = C.CONFIG_DIR, env = proce
 	fs.fchmodSync(fd, 0o600);
 	let result;
 	try {
-		result = spawnSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: dir, env, stdio: ["ignore", fd, fd] });
+		result = spawnSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: dir, env: scrubInstallEnv(env), stdio: ["ignore", fd, fd] });
 	} finally {
 		fs.closeSync(fd);
 	}
-	if (result.error || result.status !== 0) die(`npm install failed; inspect the private log: ${log}`);
+	if (result.error || result.status !== 0) die(`npm ci failed; inspect the private log: ${log}`);
 }
 
 export function cfBin(dir) {
