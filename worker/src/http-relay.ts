@@ -181,6 +181,7 @@ export class HttpRelay extends DurableObject {
 			if (target === "card" && body.length) return fail("invalid_body", 400);
 			const admission = target === "rpc" ? httpRelayRpcAdmission(body) : undefined;
 			if (admission && !admission.ok) return Response.json({ jsonrpc: "2.0", id: admission.id, error: { code: admission.code, message: admission.message, data: { code: admission.reason } } }, { status: 400, headers: { "cache-control": "no-store" } });
+			const forwardBody = admission ? admission.canonical : body;
 			const id = crypto.randomUUID();
 			const nativeRpc = target === "rpc" && s.profile === "a2a";
 			const rpcId = admission?.id ?? null;
@@ -188,7 +189,7 @@ export class HttpRelay extends DurableObject {
 				const abort = () => this.settle(id, "request_cancelled", 502, true);
 				const p: Pending = { ws, generation: s.generation, seq: 0, credit: false, bytes: 0, started: false, noBody: false, nativeRpc, rpcId, streaming: false, chunks: [], sseBuffer: new Uint8Array(), resolve, detach: () => req.signal.removeEventListener("abort", abort), headerTimer: setTimeout(() => this.settle(id, "delivery_timeout", 504, true), httpRelayLimits.headerMs), timer: setTimeout(() => this.settle(id, "delivery_timeout", 504, true), httpRelayLimits.streamMs) };
 				this.pending.set(id, p); req.signal.addEventListener("abort", abort, { once: true });
-				try { this.send(ws, s.generation, { type: "request", id, target, method, headers, body: encode(body), timeoutMs: httpRelayLimits.streamMs, deadline: Date.now() + httpRelayLimits.streamMs }); } catch { this.settle(id, "delivery_uncertain"); }
+				try { this.send(ws, s.generation, { type: "request", id, target, method, headers, body: encode(forwardBody), timeoutMs: httpRelayLimits.streamMs, deadline: Date.now() + httpRelayLimits.streamMs }); } catch { this.settle(id, "delivery_uncertain"); }
 			});
 		}
 		return fail("not_found", 404);

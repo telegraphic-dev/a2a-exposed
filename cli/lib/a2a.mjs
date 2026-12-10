@@ -121,11 +121,24 @@ export function describeHttp(status, data) {
 	return `HTTP ${status}${text ? `: ${text.slice(0, 160)}${text.length > 160 ? "..." : ""}` : ""}`;
 }
 
-/** Lowercase A2A task state ("completed", "input-required", ...) from a 0.3 or 1.0 task. */
-export const plainState = (t) => {
-	const s = t && t.status && t.status.state;
-	return typeof s === "string" && s.startsWith("TASK_STATE_") ? s.slice(11).toLowerCase().replace(/_/g, "-") : s;
+const TASK_STATES = new Set(["submitted", "working", "input-required", "auth-required", "completed", "canceled", "failed", "rejected", "unknown"]);
+
+/** A peer-supplied state as a lowercase A2A task state ("completed", "input-required", ...), from the 0.3 or 1.0
+ *  spelling. Any other string is "unknown", so a crafted value never prints. Undefined when there is no state. */
+export const knownState = (s) => {
+	if (s === undefined || s === null) return undefined;
+	if (typeof s !== "string") return "unknown";
+	const v = s.startsWith("TASK_STATE_") ? s.slice(11).toLowerCase().replace(/_/g, "-") : s;
+	if (v === "cancelled") return "canceled";
+	return TASK_STATES.has(v) ? v : "unknown";
 };
+
+/** Lowercase A2A task state from a 0.3 or 1.0 task (see knownState). */
+export const plainState = (t) => knownState(t && t.status && t.status.state);
+
+const ISO_STAMP = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+/** An ISO-8601 timestamp as given, or null when the value is anything else. */
+export const isoStamp = (v) => (typeof v === "string" && ISO_STAMP.test(v) ? v : null);
 
 /** First 12 hex chars of sha256(value), or null when unset (same as the Worker's `wake preview` fingerprints). */
 export const fingerprint = (v) => (v ? crypto.createHash("sha256").update(String(v), "utf8").digest("hex").slice(0, 12) : null);

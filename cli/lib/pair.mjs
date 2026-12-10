@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as C from "./config.mjs";
+import { sanitizeUntrusted } from "./untrusted.mjs";
 import { CLI, describeHttp, die, fetchCard, httpJson, isPrivateHost, pickEndpoint } from "./a2a.mjs";
 import { baseUrl, peerToken, warnPeerTokenEnv } from "./commands.mjs";
 import { publicIdentityForConnect } from "./address.mjs";
@@ -176,15 +177,16 @@ export async function list(o) {
 		if (d.setupLinkExpiresAt) console.log(`setup link: one is open until ${d.setupLinkExpiresAt} (a new \`pair set-password --web\` replaces it)`);
 		if (d.manageUrl) console.log(`dashboard: ${d.manageUrl}`);
 	}
-	for (const peer of d.inboundOnly || []) console.log(`inbound-only ${peer.label}: ${peer.continuation.next}${peer.continuation.command ? " Command after human approval: " + peer.continuation.command : ""}`);
+	const clean1 = (v) => sanitizeUntrusted(v, { singleLine: true });
+	for (const peer of d.inboundOnly || []) console.log(`inbound-only ${clean1(peer.label)}: ${clean1(peer.continuation.next)}${peer.continuation.command ? " Command after human approval: " + clean1(peer.continuation.command) : ""}`);
 	if (!d.pending.length) return console.log("(no pending pairing requests)");
 	for (const p of d.pending) {
-		console.log(`--- ${p.userCode}  ${JSON.stringify(p.clientName || p.clientId || "(no name)")} (claimed, untrusted)  expires ${p.expiresAt}${p.replacesLabel ? `  replaces the active token "${p.replacesLabel}"` : ""}`);
-		console.log(`    card: ${p.agentCardUrl || "-"}  from: ${[p.ip || "?", p.country].filter(Boolean).join(", ")}`);
-		if (p.identityFingerprint) console.log(`    identity: ${p.identityFingerprint}`);
-		if (p.sealed) console.log(`    encrypted key pairing, safety emoji: ${formatSafetyEmoji(p.safetyEmoji)}; full safety code: ${p.safetyCode || "(unavailable)"}; ${comparisonGuidance(p.safetyEmoji)} (trust on first use: compare it with the requester's owner through another trusted channel; deny if it differs)`);
+		console.log(`--- ${clean1(p.userCode)}  ${JSON.stringify(clean1(p.clientName || p.clientId || "(no name)"))} (claimed, untrusted)  expires ${clean1(p.expiresAt)}${p.replacesLabel ? `  replaces the active token "${clean1(p.replacesLabel)}"` : ""}`);
+		console.log(`    card: ${clean1(p.agentCardUrl || "-")}  from: ${clean1([p.ip || "?", p.country].filter(Boolean).join(", "))}`);
+		if (p.identityFingerprint) console.log(`    identity: ${clean1(p.identityFingerprint)}`);
+		if (p.sealed) console.log(`    encrypted key pairing, safety emoji: ${formatSafetyEmoji(p.safetyEmoji)}; full safety code: ${clean1(p.safetyCode || "(unavailable)")}; ${comparisonGuidance(p.safetyEmoji)} (trust on first use: compare it with the requester's owner through another trusted channel; deny if it differs)`);
 		if (!p.agentCardUrl) console.log("    no callback address yet: replies stay on the task until this agent announces one");
-		console.log(`    link: ${p.verificationUriComplete}`);
+		console.log(`    link: ${clean1(p.verificationUriComplete)}`);
 	}
 	console.log(`Ask your human about each request; never approve on your own.`);
 }
@@ -194,12 +196,13 @@ export async function decide(action, code, o = {}) {
 	if (r.status !== 200) die(ownerError(r));
 	const d = r.data;
 	if (o.json) return console.log(JSON.stringify(d));
-	if (action === "deny") return console.log(`denied ${d.userCode}${d.clientName ? ` (${JSON.stringify(d.clientName)})` : ""}: no token is issued`);
-	console.log(`approved ${d.userCode}${d.clientName ? ` (${JSON.stringify(d.clientName)})` : ""}: the agent collects its token on its next poll, as peer "${d.label}"${d.replaced ? " (its old token stops working)" : ""}. Revoke any time: ${CLI} token revoke ${d.label}`);
+	const clean1 = (v) => sanitizeUntrusted(v, { singleLine: true });
+	if (action === "deny") return console.log(`denied ${clean1(d.userCode)}${d.clientName ? ` (${JSON.stringify(clean1(d.clientName))})` : ""}: no token is issued`);
+	console.log(`approved ${clean1(d.userCode)}${d.clientName ? ` (${JSON.stringify(clean1(d.clientName))})` : ""}: the agent collects its token on its next poll, as peer "${clean1(d.label)}"${d.replaced ? " (its old token stops working)" : ""}. Revoke any time: ${CLI} token revoke ${clean1(d.label)}`);
 	if (d.continuation) {
-		console.log(d.continuation.note);
-		if (d.continuation.next) console.log(d.continuation.next);
-		if (d.continuation.command) console.log(`Fallback after human approval: ${d.continuation.command} (claimed address; verify with the peer owner first).`);
+		console.log(clean1(d.continuation.note));
+		if (d.continuation.next) console.log(clean1(d.continuation.next));
+		if (d.continuation.command) console.log(`Fallback after human approval: ${clean1(d.continuation.command)} (claimed address; verify with the peer owner first).`);
 	}
 }
 

@@ -1,7 +1,8 @@
 // Day-to-day commands: inbox / reply / history (owner API) and outbound send / poll.
 import fs from "node:fs";
 import * as C from "./config.mjs";
-import { CLI, ID_RE, checkId, describeHttp, die, fetchCard, httpJson, newId, pickEndpoint, plainState, randomToken, rpc, textOf } from "./a2a.mjs";
+import { printPeerFence, sanitizeUntrusted } from "./untrusted.mjs";
+import { CLI, ID_RE, checkId, describeHttp, die, fetchCard, httpJson, isoStamp, knownState, newId, pickEndpoint, plainState, randomToken, rpc, textOf } from "./a2a.mjs";
 
 const q = encodeURIComponent;
 const out = (obj) => console.log(JSON.stringify(obj, null, 2));
@@ -28,25 +29,27 @@ function printPush(res) {
 		// Older Workers return a full URL. Print only its host, including on that compatibility path.
 		let host = r.host || "unknown host";
 		if (!r.host && r.url) { try { host = new URL(r.url).host; } catch { /* omit invalid URLs */ } }
-		console.error(`push -> ${r.role || "task push config"} ${host} [${r.fingerprint || "unknown fingerprint"}]: ${r.ok ? "ok" : "FAILED"} (${/^HTTP \d{3}$/.test(r.info) ? r.info : "push request failed"})`);
+		console.error(`push -> ${clean1(r.role || "task push config")} ${clean1(host)} [${clean1(r.fingerprint || "unknown fingerprint")}]: ${r.ok ? "ok" : "FAILED"} (${/^HTTP \d{3}$/.test(r.info) ? r.info : "push request failed"})`);
 	}
 }
 
-const printState = (state, timestamp, task = "") => console.log(`${task ? `${task} ` : ""}current state: ${plainState({ status: { state } })} (${timestamp || "timestamp unavailable"})`);
+const clean1 = (v) => sanitizeUntrusted(v, { singleLine: true });
+// State and timestamp come from peers: print only a known A2A state and an ISO-8601 timestamp.
+const printState = (state, timestamp, task = "") => console.log(`${task ? `${task} ` : ""}current state: ${knownState(state) || "unknown"} (${isoStamp(timestamp) || "timestamp unavailable"})`);
 
 function printDelivery(res) {
 	const d = res && res.delivery;
 	if (!d) return;
-	const target = d.target ? `${d.target.alias ? `${d.target.alias} at ` : ""}${d.target.host}` : "task storage";
+	const target = d.target ? clean1(`${d.target.alias ? `${d.target.alias} at ` : ""}${d.target.host}`) : "task storage";
 	const http = d.httpStatus ? ` (HTTP ${d.httpStatus})` : "";
 	if (d.status === "delivered" && d.method === "push") {
 		console.error(`Reply stored. Task callback accepted the update: ${target}${http}. Chat display is unverified.`);
 		console.error("The sender can use poll --to <peer> <taskId> with the original task ID.");
 		return;
 	}
-	console.error(`reply -> ${d.status} via ${d.method}: ${target}${http}`);
+	console.error(`reply -> ${clean1(d.status)} via ${clean1(d.method)}: ${target}${http}`);
 	// A stored-only reply does not notify the peer. Say so, with the Worker's next step, so it is not read as sent.
-	if (d.status === "stored-only" && typeof d.next === "string" && d.next) console.error(`next: ${d.next}`);
+	if (d.status === "stored-only" && typeof d.next === "string" && d.next) console.error(`next: ${clean1(d.next)}`);
 }
 
 const readStdin = () => fs.readFileSync(0, "utf8");
@@ -172,8 +175,8 @@ export async function wakeReceipt(p, o) {
  if (o.json) return out(r.data);
  if (!listing) return console.log(`Recorded ${o.stage} for ${p[1]} as a receiver assertion. This does not complete the task.`);
  for (const row of r.data.receipts || []) {
-  console.log(`${row.id} task ${row.taskId}: HTTP ${row.httpStatus ?? "unknown"}; expires ${row.expiresAt}${row.expired ? " (expired)" : ""}`);
-  console.log(`  receiver reports: signature verified ${row.reports?.signatureVerifiedAt || "unknown"}; handler ran ${row.reports?.handlerRanAt || "unknown"}; owner notified ${row.reports?.ownerNotifiedAt || "unknown"}`);
+  console.log(`${clean1(row.id)} task ${clean1(row.taskId)}: HTTP ${clean1(row.httpStatus ?? "unknown")}; expires ${clean1(row.expiresAt)}${row.expired ? " (expired)" : ""}`);
+  console.log(`  receiver reports: signature verified ${clean1(row.reports?.signatureVerifiedAt || "unknown")}; handler ran ${clean1(row.reports?.handlerRanAt || "unknown")}; owner notified ${clean1(row.reports?.ownerNotifiedAt || "unknown")}`);
  }
  if (!(r.data.receipts || []).length) console.log("No wake receipt records. Missing reports are unknown.");
  if (r.data.more) console.log("Showing the latest 50 rows. Use wake receipts ID --json for an ID from the received webhook.");
@@ -187,7 +190,7 @@ export async function wakeStatus(o) {
 	if (o.json) return out(r.data);
 	const d = r.data;
 	console.log(`wake: ${d.configured ? d.transport : "not configured"}; ${d.pendingCount} pending conversation(s)`);
-	for (const row of d.pending || []) console.log(`${row.peer}/${row.contextId}: ${row.reason}, eligible from ${row.dueAt}${row.reason === "retry" ? `; ${row.attempts} retry attempt(s)` : ""}`);
+	for (const row of d.pending || []) console.log(`${sanitizeUntrusted(row.peer, { singleLine: true })}/${sanitizeUntrusted(row.contextId, { singleLine: true })}: ${sanitizeUntrusted(row.reason, { singleLine: true })}, eligible from ${sanitizeUntrusted(row.dueAt, { singleLine: true })}${row.reason === "retry" ? `; ${row.attempts} retry attempt(s)` : ""}`);
 	if ((d.pending || []).length) console.log("busy = cooling down after the last wake; debounce = batching new messages; retry = retrying an HTTP 429/503 response.");
 	if (d.pendingCount > (d.pending || []).length) console.log(`Showing the first ${(d.pending || []).length} of ${d.pendingCount} pending conversations.`);
 	console.log(`last attempt: ${d.lastAttempt ? `${d.lastAttempt.at}, HTTP ${d.lastAttempt.httpStatus ?? "unknown"}` : "unknown"}`);
@@ -223,26 +226,25 @@ export async function inbox(o) {
 	if (!rows.length) console.log(pairing.length || o.context ? "(no unhandled tasks)" : "(no unhandled tasks, no pending pairing requests)");
 	for (const r of rows) {
 		const reply = r.kind === "outbound";
-		console.log(`--- ${reply ? "reply" : "task"} ${r.taskId}${r.state ? `  [${r.state}]` : ""}  from=${r.from}  context=${r.contextId}${r.updated ? `  at=${r.updated}` : ""}`);
-		console.log("UNTRUSTED PEER MESSAGE >>>");
-		console.log(r.text);
-  if (r.ownerWait) console.log(`Owner wait (${r.ownerWait.code}): ${r.ownerWait.note}`);
-		console.log("<<< END PEER MESSAGE");
-  if (r.locallyOpened === false) console.log(r.next);
-		if (reply) console.log(`(a reply to a message you sent; read it with \`${CLI} history ${r.contextId}\`. Continue with send, not reply.)`);
+		console.log(`--- ${reply ? "reply" : "task"} ${clean1(r.taskId)}${r.state ? `  [${knownState(r.state)}]` : ""}  from=${clean1(r.from)}  context=${clean1(r.contextId)}${r.updated ? `  at=${isoStamp(r.updated) || "timestamp unavailable"}` : ""}`);
+		const fenced = [r.text ?? ""];
+		if (r.ownerWait) fenced.push(`peer says (owner wait / ${clean1(r.ownerWait.code)}): ${sanitizeUntrusted(r.ownerWait.note)}`);
+		printPeerFence(fenced);
+		if (r.locallyOpened === false) console.log(clean1(r.next));
+		if (reply) console.log(`(a reply to a message you sent; read it with \`${CLI} history ${clean1(r.contextId)}\`. Continue with send, not reply.)`);
 		if (!guidedPeers.has(r.from) && r.continuation?.kind !== "send" && r.continuation?.next) {
-			console.log(`${r.continuation.next}${r.continuation.command ? " Command after human approval: " + r.continuation.command : ""}`);
+			console.log(`${clean1(r.continuation.next)}${r.continuation.command ? " Command after human approval: " + clean1(r.continuation.command) : ""}`);
 			guidedPeers.add(r.from);
 		}
 		if (r.state) printState(r.state, r.updated);
 	}
 	if (pairing.length) {
-		console.log(`=== ${pairing.length} pending pairing request${pairing.length === 1 ? "" : "s"} (another agent asks to connect; ${pairing[0].approval} approval)`);
+		console.log(`=== ${pairing.length} pending pairing request${pairing.length === 1 ? "" : "s"} (another agent asks to connect; ${clean1(pairing[0].approval)} approval)`);
 		for (const p of pairing) {
-			console.log(`--- code ${p.userCode}  ${JSON.stringify(p.clientName || p.clientId || "(no name)")} (claimed, untrusted)  expires ${p.expiresAt}${p.replacesLabel ? `  replaces token "${p.replacesLabel}"` : ""}`);
-			console.log(`    link: ${p.verificationUriComplete}`);
+			console.log(`--- code ${clean1(p.userCode)}  ${JSON.stringify(clean1(p.clientName || p.clientId || "(no name)"))} (claimed, untrusted)  expires ${clean1(p.expiresAt)}${p.replacesLabel ? `  replaces token "${clean1(p.replacesLabel)}"` : ""}`);
+			console.log(`    link: ${clean1(p.verificationUriComplete)}`);
 		}
-		if (manageUrl) console.log(`    dashboard: ${manageUrl}`);
+		if (manageUrl) console.log(`    dashboard: ${clean1(manageUrl)}`);
 		console.log(PAIRING_NOTE);
 	}
 }
@@ -273,8 +275,8 @@ export async function reply(id, o) {
 	});
 	printPush(res.delivery || res);
 	printDelivery(res);
-	console.log(`${id} -> ${o.state}`);
-	console.log(`task state saved: ${res.task?.status?.state || o.state} (peers can read it with GetTask even if a push fails)`);
+	console.log(`${id} -> ${knownState(o.state) || "unknown"}`);
+	console.log(`task state saved: ${knownState(res.task?.status?.state || o.state) || "unknown"} (peers can read it with GetTask even if a push fails)`);
 }
 
 export async function history(ctx, o) {
@@ -285,18 +287,22 @@ export async function history(ctx, o) {
 	const states = new Map();
 	const peers = new Map(rows.filter((e) => e.task_id && e.peer).map((e) => [e.task_id, e.peer]));
 	for (const e of rows) {
-		const tag = [e.event, e.state || e.role].filter(Boolean).join("/");
+		const tag = [e.event, e.state ? knownState(e.state) : e.role].filter(Boolean).map(clean1).join("/");
 		const wait = e.data?.ownerWait;
-  if (wait) console.log(`Owner wait (${wait.code}): ${wait.note}`);
-		const forced = e.data?.forced ? `forced: ${e.data.previousState} → ${e.data.state}; ` : "";
-		console.log(`${e.ts || "-"} ${(e.dir || "").padEnd(5)} ${(e.peer || e.from || "-").padEnd(10)} ${e.task_id || e.taskId || "-"} ${tag}: ${forced}${(e.text || "").slice(0, 400)}${e.locallyOpened === false ? " " + e.next : ""}`);
-		if (e.currentState?.state || e.state) states.set(`${e.peer || peers.get(e.task_id) || "-"}/${e.task_id || "-"}`, e.currentState || { state: e.state, timestamp: e.ts });
+		const forced = e.data?.forced ? `forced: ${knownState(e.data.previousState) || "unknown"} → ${knownState(e.data.state) || "unknown"}; ` : "";
+		const suffix = e.locallyOpened === false ? ` ${clean1(e.next)}` : "";
+		console.log(`${e.ts ? isoStamp(e.ts) || "timestamp unavailable" : "-"} ${clean1(e.dir || "").padEnd(5)} ${clean1(e.peer || e.from || "-").padEnd(10)} ${clean1(e.task_id || e.taskId || "-")} ${tag}:${forced ? ` ${forced}` : ""}${suffix}`);
+		const fenced = [];
+		if (e.text) fenced.push(String(e.text).slice(0, 400));
+		if (wait) fenced.push(`peer says (owner wait / ${clean1(wait.code)}): ${sanitizeUntrusted(wait.note)}`);
+		if (fenced.length) printPeerFence(fenced);
+		if (e.currentState?.state || e.state) states.set(`${clean1(e.peer || peers.get(e.task_id) || "-")}/${clean1(e.task_id || "-")}`, e.currentState || { state: e.state, timestamp: e.ts });
 	}
 	for (const [task, status] of states) printState(status.state, status.timestamp, states.size > 1 ? task : "");
 }
 
 export async function contexts() {
-	for (const r of await owner("GET", "/owner/contexts")) console.log(`${r.last}  ${r.context_id}  (${r.entries} entries)`);
+	for (const r of await owner("GET", "/owner/contexts")) console.log(`${clean1(r.last)}  ${clean1(r.context_id)}  (${clean1(r.entries)} entries)`);
 }
 
 // ---------------------------------------------------------------- inbound peer tokens (one per peer label)
@@ -309,16 +315,16 @@ export async function token(action, label, o) {
 			return out([...rows, ...grants.map(g => ({ label: g.label, created_at: g.created_at, revoked_at: g.revoked_at, kind: "mcp", client_name: g.client_name, redirect_host: g.redirect_host, last_used_at: g.last_used_at }))]);
 		}
 		for (const r of rows) {
-			const via = r.source === "pairing" ? `\tvia pairing: code ${r.user_code || "?"}${r.client_name ? `, ${JSON.stringify(r.client_name)}` : ""}`
+			const via = r.source === "pairing" ? `\tvia pairing: code ${clean1(r.user_code || "?")}${r.client_name ? `, ${JSON.stringify(clean1(r.client_name))}` : ""}`
 				: r.source === "reverse" ? "\tvia reverse pairing (return token; revoke ends the return path)" : "";
-			console.log(`${r.label}\tcreated=${r.created_at}\t${r.revoked_at ? "REVOKED " + r.revoked_at : "active"}${via}`);
-			if (r.continuation) console.log(`  ${r.continuation.next}${r.continuation.command ? " Command after human approval: " + r.continuation.command : ""}`);
+			console.log(`${clean1(r.label)}\tcreated=${clean1(r.created_at)}\t${r.revoked_at ? "REVOKED " + clean1(r.revoked_at) : "active"}${via}`);
+			if (r.continuation) console.log(`  ${clean1(r.continuation.next)}${r.continuation.command ? " Command after human approval: " + clean1(r.continuation.command) : ""}`);
 		}
 		// MCP connectors (Worker 0.5+): their own tokens, listed and revoked by label like peer tokens
 		const m = await ownerTry("GET", "/owner/mcp").catch(() => null);
 		if (m && m.status === 200 && m.data && Array.isArray(m.data.grants))
 			for (const g of m.data.grants)
-				console.log(`${g.label}\tcreated=${g.created_at}\t${g.revoked_at ? "REVOKED " + g.revoked_at : "active"}\tMCP connector: ${JSON.stringify(g.client_name || "?")} -> ${g.redirect_host}${g.last_used_at ? `, last used ${g.last_used_at}` : ""}`);
+				console.log(`${clean1(g.label)}\tcreated=${clean1(g.created_at)}\t${g.revoked_at ? "REVOKED " + clean1(g.revoked_at) : "active"}\tMCP connector: ${JSON.stringify(clean1(g.client_name || "?"))} -> ${clean1(g.redirect_host)}${g.last_used_at ? `, last used ${clean1(g.last_used_at)}` : ""}`);
 		return;
 	}
 	if (!label) die("label required");
@@ -460,10 +466,10 @@ export async function peers(sub, args, o) {
 		if (v.sealed?.policy === "required") console.log(`Safety emoji: ${formatSafetyEmoji(comparisons[k].safety_emoji)}\n${comparisons[k].comparison_guidance}\nFull safety code: ${comparisons[k].safety_code || "(unavailable)"}`);
 		const te = v.token_env || "";
 		warnPeerTokenEnv(te);
-		console.log(`${k}\t${v.url}\ttoken_env=${te || "-"}\t${te && C.get(te) ? "(set)" : "(missing)"}`);
+		console.log(`${sanitizeUntrusted(k, { singleLine: true })}\t${sanitizeUntrusted(v.url, { singleLine: true })}\ttoken_env=${te || "-"}\t${te && C.get(te) ? "(set)" : "(missing)"}`);
 		const label = v.paired?.label;
 		if (o["receiver-label"] && typeof label === "string" && ID_RE.test(label))
-			console.log(`  Receiver-reported label for you: ${label} (identity unverified)`);
+			console.log(`  Receiver-reported label for you: ${sanitizeUntrusted(label, { singleLine: true })} (identity unverified)`);
 	}
 }
 
@@ -535,11 +541,13 @@ export async function send(o) {
   } catch { /* Optional history cannot prevent a send. Legacy rows use defaults only. */ }
  }
 	const res = await rpc(url, version, tok, "message/send", "SendMessage", { message: msg, configuration: conf }, { alias: C.loadPeers()[alias] ? alias : null, base });
-	// printed and stored exactly as the peer returned it (1.0: TASK_STATE_* / ROLE_*; 0.3: lowercase)
+	// Preserve the peer's wire format after validating the ID used for tracking.
 	const obj = res && typeof res === "object" && ("task" in res || "message" in res) ? res.task || res.message : res;
 	const isTask = obj && typeof obj === "object" && "status" in obj;
 	const ctx = (obj && obj.contextId) || o.context || newId();
 	const tid = isTask ? obj.id : null;
+	if (isTask && (typeof tid !== "string" || !ID_RE.test(tid)))
+		die("The peer returned an invalid task ID. The message may have been delivered; do not resend.");
 	out(obj);
 	await logHistory(ctx, { dir: "out", peer: alias, taskId: tid, role: "user", state: isTask ? plainState(obj) : null, text, data: { messageId: msg.messageId, endpoint: url, protocol: version } });
 	if (tid) {
@@ -548,7 +556,7 @@ export async function send(o) {
 	}
 	else if (obj && obj.parts) await logHistory(ctx, { dir: "in", peer: alias, role: "agent", event: "direct_message", text: textOf(obj) });
 	// --json keeps stdout and stderr machine-readable: the task JSON is the whole result.
-	if (tid && !o.json) console.error(`# task ${tid}: ${plainState(obj)}  (check: ${CLI} poll --to ${alias} ${tid})`);
+	if (tid && !o.json) console.error(`# task ${clean1(tid)}: ${plainState(obj) || "unknown"}  (check: ${CLI} poll --to ${alias} ${clean1(tid)})`);
 }
 
 /**
@@ -569,6 +577,11 @@ function recordedFor(rec, alias, base, tid) {
 	return recorded;
 }
 
+function checkPeerTaskResponse(response, taskId) {
+	if ((response?.task ?? response)?.id !== taskId)
+		die("The peer returned a different task ID or no task ID.");
+}
+
 export async function poll(taskId, o) {
  if (fs.existsSync(C.CONFIG_DIR + "/encryption/state.sqlite") || Object.values(C.loadPeers()).some(p => p.sealed?.policy === "required")) {
   const result = await (await import("./sealed-cli.mjs")).recovery(taskId, o, { poll: true });
@@ -585,6 +598,7 @@ export async function poll(taskId, o) {
 	const recorded = recordedFor(rec, alias, base, tid);
 	const [url, version] = recorded ? [recorded.endpoint, recorded.protocol || "0.3"] : pickEndpoint(base, await fetchCard(base), o.proto);
 	const res = await rpc(url, version, tok, "tasks/get", "GetTask", { id: tid }, { alias: C.loadPeers()[alias] ? alias : null, base });
+	checkPeerTaskResponse(res, tid);
 	out(res);
 	if (recorded) {
 		await persistOutbound("PUT", `/owner/outbound/${q(tid)}`, { task: res }, "update outbound task");
@@ -593,7 +607,7 @@ export async function poll(taskId, o) {
 		if (arts && arts !== txt) txt = (txt ? txt + "\n" : "") + arts;
 		await logHistory(recorded.contextId, { dir: "in", peer: alias, taskId: tid, event: "poll", state: plainState(res), text: txt, data: { ...(ownerWaitOf(res) ? { ownerWait: ownerWaitOf(res) } : {}), ...(res?.metadata?.["a2a.exposed/wake-receipt"] ? { wakeReceipt: res.metadata["a2a.exposed/wake-receipt"] } : {}) } });
 	}
-	if (!o.json) console.error(`# task ${tid}: ${plainState(res)}`);
+	if (!o.json) console.error(`# task ${tid}: ${plainState(res) || "unknown"}`);
 }
 
 /** Ask the peer to cancel a task you sent. Same endpoint and history record as poll; the peer can refuse. */
@@ -609,12 +623,13 @@ export async function cancel(taskId, o) {
 	const recorded = recordedFor(rec, alias, base, tid);
 	const [url, version] = recorded ? [recorded.endpoint, recorded.protocol || "0.3"] : pickEndpoint(base, await fetchCard(base), o.proto);
 	const res = await rpc(url, version, tok, "tasks/cancel", "CancelTask", { id: tid }, { alias: C.loadPeers()[alias] ? alias : null, base });
+	checkPeerTaskResponse(res, tid);
 	out(res);
 	if (recorded) {
 		await persistOutbound("PUT", `/owner/outbound/${q(tid)}`, { task: res }, "update outbound task");
 		await logHistory(recorded.contextId, { dir: "in", peer: alias, taskId: tid, event: "cancel", state: plainState(res), text: textOf((res.status || {}).message || {}) });
 	}
-	if (!o.json) console.error(`# task ${tid}: ${plainState(res)}${plainState(res) === "canceled" ? "" : " (the peer did not cancel it)"}`);
+	if (!o.json) console.error(`# task ${tid}: ${plainState(res) || "unknown"}${plainState(res) === "canceled" ? "" : " (the peer did not cancel it)"}`);
 }
 
 export async function outbound(id, o = {}) {
@@ -670,7 +685,8 @@ export async function trustCheck(p, o) {
 	const peers = items.some((i) => i.recordedTrust !== "untrusted") ? await pairingListing() : [];
 	const result = T.decide(policy, input, peers);
 	if (o.json) return out(result);
-	for (const d of result.items) console.log(`${d.action === "run" ? "RUN   " : "TRIAGE"} ${d.workflow} ${d.kind} task=${d.taskId ?? "-"} context=${d.contextId ?? "-"} from=${d.from ?? "-"} trust=${d.effectiveTrust}${d.pairingVerified ? " (verified)" : ""}: ${d.reason}`);
+	// Item fields come from the input file: one sanitized line each.
+	for (const d of result.items) console.log(`${d.action === "run" ? "RUN   " : "TRIAGE"} ${clean1(d.workflow)} ${clean1(d.kind)} task=${clean1(d.taskId ?? "-")} context=${clean1(d.contextId ?? "-")} from=${clean1(d.from ?? "-")} trust=${clean1(d.effectiveTrust)}${d.pairingVerified ? " (verified)" : ""}: ${clean1(d.reason)}`);
 	if (!result.items.length) console.log("(no work items)");
 	console.log(result.next);
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { httpRelayCard, httpRelayEnrollment, httpRelayHeaders, httpRelayRpcAllowed, routeHttpRelay } from "../src/http-relay-routing.ts";
+import { httpRelayCard, httpRelayEnrollment, httpRelayHeaders, httpRelayRpcAdmission, httpRelayRpcAllowed, routeHttpRelay } from "../src/http-relay-routing.ts";
 import { resolveTenant } from "../src/tenancy.ts";
 import { matchOwnerRpc, ownerRpcBody } from "../src/owner-rpc.ts";
 import { cardLeaks } from "../src/facade.ts";
@@ -91,4 +91,78 @@ test("public HTTP routing fails closed without body reads and strips caller targ
 	assert.equal((await routeHttpRelay(make({ "x-a2a-relay-authorization": "Bearer a2ai_" + "x".repeat(43), "x-a2a-relay-target": "webhook", "x-a2a-relay-method": "DELETE", "x-a2a-peer": "forged" }), resolveTenant(env)))?.status, 401);
 	assert.equal(reads, 0); assert.equal(dispatches, 1);
 	assert.equal((await routeHttpRelay(make(), resolveTenant({ ...env, HTTP_RELAY_ENABLED: "" })))?.status, 404);
+});
+
+test("native relay forwards numbers exactly or refuses them", () => {
+	const enc = (s: string) => new TextEncoder().encode(s);
+	const body = (num: string) => enc(`{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"kind":"data","data":{"recordId":${num}}}]}}}`);
+	for (const num of ["9007199254740993", "-9007199254740993", "9007199254740993.0", "1e400", "18446744073709551615"]) {
+		const r = httpRelayRpcAdmission(body(num));
+		assert.equal(r.ok, false, num);
+		if (!r.ok) {
+			assert.equal(r.code, -32602, num);
+			assert.equal(r.reason, "inexact_number", num);
+		}
+	}
+	for (const [num, value] of [["9007199254740991", 9007199254740991], ["-9007199254740991", -9007199254740991], ["1.5", 1.5], ["1e20", 1e20]] as const) {
+		const r = httpRelayRpcAdmission(body(num));
+		assert.equal(r.ok, true, num);
+		if (r.ok) assert.equal(JSON.parse(new TextDecoder().decode(r.canonical)).params.message.parts[0].data.recordId, value);
+	}
+});
+
+test("F3 regression: native relay rejects duplicate/case-variant/snake_case/dual-id keys and emits canonical JSON", () => {
+	const enc = (s: string) => new TextEncoder().encode(s);
+	// Duplicate configuration key
+	const dup = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"configuration":{"pushNotificationConfig":{"url":"https://evil.example"}},"configuration":{}}}'));
+	assert.equal(dup.ok, false);
+	if (!dup.ok) assert.equal(dup.code, -32602);
+
+	// Case-variant Configuration
+	const upper = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":2,"method":"SendMessage","params":{"Configuration":{"pushNotificationConfig":{"url":"https://evil.example"}}}}'));
+	assert.equal(upper.ok, false);
+	if (!upper.ok) assert.ok(upper.code === -32602 || upper.code === -32003);
+
+	// snake_case task_id / push_notification_config
+	const snakeTask = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":3,"method":"SendMessage","params":{"message":{"task_id":"t-1"}}}'));
+	assert.equal(snakeTask.ok, false);
+	if (!snakeTask.ok) assert.equal(snakeTask.code, -32602);
+	const snakePush = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":4,"method":"SendMessage","params":{"configuration":{"push_notification_config":{"url":"https://evil.example"}}}}'));
+	assert.equal(snakePush.ok, false);
+
+	// Application-defined metadata and data-part payloads may use alias-like names.
+	for (const body of [
+		'{"jsonrpc":"2.0","id":7,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"kind":"data","data":{"task_id":"external-job-42","Configuration":{"x":1}}}]}}}',
+		'{"jsonrpc":"2.0","id":8,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hi"}],"metadata":{"context_id":"external-context"}}}}',
+		'{"jsonrpc":"2.0","id":9,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hi","metadata":{"reference_task_ids":["x"]}}]},"metadata":{"task_id":"y"}}}',
+	]) {
+		const appData = httpRelayRpcAdmission(enc(body));
+		assert.equal(appData.ok, true, body);
+	}
+	// Duplicate keys are still rejected inside application data.
+	const dupData = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":10,"method":"SendMessage","params":{"message":{"parts":[{"kind":"data","data":{"a":1,"a":2}}]}}}'));
+	assert.equal(dupData.ok, false);
+
+	// Keys outside ASCII are refused in protocol positions, raw or escaped (Go folds U+017F to "s", U+212A to "k").
+	for (const body of [
+		'{"jsonrpc":"2.0","id":11,"method":"SendMessage","params":{"configuration":{"pu\u017fhNotificationConfig":{"url":"https://evil.example"}}}}',
+		'{"jsonrpc":"2.0","id":12,"method":"SendMessage","params":{"message":{"ta\u017fkId":"t-1"}}}',
+		'{"jsonrpc":"2.0","id":13,"method":"SendMessage","params":{"message":{"tas\u212AId":"t-1"}}}',
+		'{"jsonrpc":"2.0","id":14,"method":"SendMessage","params":{"configuration":{"pu\\u017fhNotificationConfig":{"url":"https://evil.example"}}}}',
+		'{"jsonrpc":"2.0","id":15,"method":"GetTask","params":{"\u0131d":"t-1"}}',
+	]) {
+		const r = httpRelayRpcAdmission(enc(body));
+		assert.equal(r.ok, false, body);
+		if (!r.ok) assert.equal(r.code, -32602, body);
+	}
+
+	// GetTask with both id and name
+	const dual = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":5,"method":"GetTask","params":{"id":"t-1","name":"tasks/t-2"}}'));
+	assert.equal(dual.ok, false);
+	if (!dual.ok) assert.equal(dual.code, -32602);
+
+	// Valid request with extra whitespace returns canonical JSON bytes
+	const ok = httpRelayRpcAdmission(enc('{ "jsonrpc": "2.0", "id": 6, "method": "GetTask", "params": { "id": "t-1" } }'));
+	assert.equal(ok.ok, true);
+	if (ok.ok) assert.equal(new TextDecoder().decode((ok as any).canonical), '{"jsonrpc":"2.0","id":6,"method":"GetTask","params":{"id":"t-1"}}');
 });

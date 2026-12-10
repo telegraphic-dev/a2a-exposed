@@ -97,6 +97,7 @@ test("redactExport drops credential material and leaves the full dump unchanged"
 	await DB.prepare("INSERT INTO mcp_grants (label, client_id, scope, access_hash, refresh_hash, created_at) VALUES ('mcp-claude', 'client', 'mcp', 'access-hash-secret', 'refresh-hash-secret', ?)").bind(now).run();
 	await DB.prepare("INSERT INTO outbound_peers (alias, url, token_enc, created_at, updated_at) VALUES ('ada', 'https://ada.example', 'ciphertext-secret-value', ?, ?)").bind(now, now).run();
 	await DB.prepare("INSERT INTO oidc_txns (state, nonce, verifier, kind, csrf, payload_json, expires_ms) VALUES ('state-1', 'nonce-1', 'verifier-secret-value', 'device', 'csrf-secret-value', '{}', 1)").run();
+	await DB.prepare("INSERT INTO oidc_confirmations (token_hash, kind, subject, payload_json, expires_ms) VALUES ('confirmation-hash', 'device', 'example-subject', '{}', 1)").run();
 	const file = await exportRows(DB, new Date(now));
 	const redacted = redactExport(file);
 	assert.equal(file.tables.peers?.[0]?.token_hash, hash, "the CLI dump still has the hash");
@@ -105,6 +106,7 @@ test("redactExport drops credential material and leaves the full dump unchanged"
 	assert.equal(file.tables.device_requests?.[0]?.country, "XQ");
 	assert.equal(file.tables.settings?.some((row) => row.key === "password_setup"), true);
 	assert.equal(file.tables.oidc_txns?.[0]?.verifier, "verifier-secret-value");
+	assert.equal(file.tables.oidc_confirmations?.[0]?.token_hash, "confirmation-hash");
 	assert.equal(redacted.tables.peers?.[0]?.token_hash, "redacted:ada");
 	assert.equal(redacted.tables.peers?.[0]?.label, "ada");
 	assert.equal(redacted.tables.device_requests?.[0]?.device_hash, "redacted:WDJB4827");
@@ -123,6 +125,7 @@ test("redactExport drops credential material and leaves the full dump unchanged"
 	assert.equal(redacted.tables.outbound_peers?.[0]?.alias, "ada");
 	assert.deepEqual(redacted.tables.oauth_codes, []);
 	assert.deepEqual(redacted.tables.oidc_txns, []);
+	assert.deepEqual(redacted.tables.oidc_confirmations, []);
 	assert.deepEqual(redacted.tables.settings?.map((row) => row.key), ["theme"]);
 	const history = redacted.tables.history ?? [];
 	assert.equal(history.find((row) => row.context_id === "ctx-1")?.text, "see [redacted] and [redacted] at https://[redacted]@hooks.example/wake?t=[redacted]");

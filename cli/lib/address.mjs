@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as C from "./config.mjs";
+import { sanitizeUntrusted } from "./untrusted.mjs";
 import { CLI, die, httpJson } from "./a2a.mjs";
 import { baseUrl, peerToken } from "./commands.mjs";
 
@@ -137,8 +138,8 @@ export async function announce(o = {}) {
 	if (o.json) return console.log(JSON.stringify({ results }));
 	if (!results.length) return console.log("No synced peer to announce to. Run peers sync after connect.");
 	for (const row of results) {
-		const host = row.host ? ` (${row.host})` : "";
-		console.log(`${row.alias}${host}: ${row.status}${row.detail ? ` — ${row.detail}` : ""}`);
+		const host = row.host ? ` (${sanitizeUntrusted(row.host, { singleLine: true })})` : "";
+		console.log(`${sanitizeUntrusted(row.alias, { singleLine: true })}${host}: ${sanitizeUntrusted(row.status, { singleLine: true })}${row.detail ? ` — ${sanitizeUntrusted(row.detail, { singleLine: true })}` : ""}`);
 	}
 }
 

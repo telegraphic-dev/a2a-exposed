@@ -59,6 +59,7 @@ import {
 	removalSteps,
 	resumeFields,
 	rotateOwnerToken,
+	runControlMaintenance,
 	routes,
 	runInboxStep,
 	runRemovalStep,
@@ -172,7 +173,7 @@ test("the entry re-exports tenants, provisioning, routing, env, and migrations",
 	assert.deepEqual(WAKE_PRESETS, ["grok-bot", "claude-code", "openclaw-wake", "openclaw-agent", "hermes", "openbot", "mausbot", "generic"]);
 	assert.equal(CONTROL_MIGRATIONS_DIR, "control/migrations");
 	assert.equal(configuredFreeAgentLimit("2"), 2);
-	assert.equal(configuredFreeAgentLimit(""), null);
+	assert.equal(configuredFreeAgentLimit(""), 2);
 	assert.equal(tenantNameProblem("ab"), "invalid_name");
 	assert.equal(tenantNameProblem("admin"), "reserved_name");
 	assert.equal(tenantNameProblem("abcd"), "");
@@ -215,6 +216,7 @@ test("the entry re-exports tenants, provisioning, routing, env, and migrations",
 		removalSteps,
 		resumeFields,
 		rotateOwnerToken,
+		runControlMaintenance,
 		runInboxStep,
 		runRemovalStep,
 		saveCloudflareGrant,

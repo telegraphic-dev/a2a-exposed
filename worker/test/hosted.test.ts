@@ -14,15 +14,16 @@ import { sha256 } from "../src/a2a.ts";
 import { pairingOwnershipProof } from "../src/pairing-ownership.ts";
 import { sealWakeSecrets } from "../src/wake-secrets.ts";
 import { d1 } from "./d1.ts";
+import { dohAnswer } from "./doh.ts";
 
 const require = createRequire(new URL("../package.json", import.meta.url));
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const ectx = { waitUntil(_p: Promise<unknown>) {}, passThroughOnException() {} };
 
-function bundleHosted(): Promise<string> {
+function bundleHosted(entry = "../src/hosted.ts"): Promise<string> {
 	const { build } = require("esbuild") as typeof import("esbuild");
 	return build({
-		entryPoints: [fileURLToPath(new URL("../src/hosted.ts", import.meta.url))],
+		entryPoints: [fileURLToPath(new URL(entry, import.meta.url))],
 		bundle: true,
 		format: "esm",
 		write: false,
@@ -51,12 +52,13 @@ function bundleHosted(): Promise<string> {
 }
 
 const SCRIPT = bundleHosted();
+const CHECKED_EGRESS_SCRIPT = bundleHosted("./hosted-checked-egress-entry.ts");
 
-async function start(opts: Record<string, unknown>) {
+async function start(opts: Record<string, unknown>, script: Promise<string> = SCRIPT) {
 	const mf = new Miniflare(convertV4MiniflareOptions({
 		name: "a2a",
 		modules: true,
-		script: await SCRIPT,
+		script: await script,
 		compatibilityDate: "2026-10-06",
 		d1Databases: { DB: `db-${Math.random().toString(36).slice(2)}` },
 		...opts,
@@ -1075,11 +1077,14 @@ test("sealed upstream and wake Access credentials reach only their tenant contex
 	const mf = await start({
 		bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_SECRETS_KEY: keyring("current") },
 		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
+		// Hosted egress is address-checked: the DNS lookup comes here first, then the checked request.
 		outboundService: async (request: Request) => {
+			const dns = dohAnswer(request, { "upstream.example.com": "93.184.216.34", "hooks.example.com": "93.184.216.34" });
+			if (dns) return dns;
 			received.push({ origin: new URL(request.url).origin, bearer: request.headers.get("authorization"), id: request.headers.get("cf-access-client-id"), secret: request.headers.get("cf-access-client-secret") });
 			return Response.json({ protocolVersion: "0.3.0", name: "Example", url: "https://upstream.example.com/a2a", capabilities: {}, skills: [] });
 		},
-	});
+	}, CHECKED_EGRESS_SCRIPT);
 	t.after(() => mf.dispose());
 	await mf.ready;
 	const ns = await mf.getDurableObjectNamespace("TENANT_DO");
@@ -1188,4 +1193,101 @@ export class EventProbe extends TenantStore {
  assert.equal(notices.length,1,"real workerd service receives authenticated committed event without network egress");assert.equal(notices[0].tenantId,"events-fixture");assert.equal(notices[0].type,"message_received");assert.equal("parts" in notices[0],false);
  let before=await stub.eventCounts();for(let i=0;before.outbox&&i<30;i++){await new Promise(r=>setTimeout(r,20));before=await stub.eventCounts();}assert.equal(before.tasks,1);assert.equal(before.outbox,0);
  await stub.failRecovery();assert.equal((await send("must-not-commit")).status,503);const after=await stub.eventCounts();assert.equal(after.tasks,before.tasks);assert.equal(after.outbox,before.outbox);
+});
+
+test("F11 regression: hosted TenantStore reads APPROVAL_OIDC_CLIENT_SECRET from secretsEnc and fails closed on decrypt failure", async (t) => {
+	const issuer = "https://example.com";
+	const tenant = "https://sealedoidc.example.com";
+	const controlScript = `export default { async fetch(req) {
+		const u = new URL(req.url);
+		if (u.pathname === "/.well-known/openid-configuration") {
+			return Response.json({ issuer: ${JSON.stringify(issuer)}, authorization_endpoint: "${issuer}/oauth/authorize", token_endpoint: "${issuer}/oauth/token", jwks_uri: "${issuer}/jwks" });
+		}
+		return new Response("not found", { status: 404 });
+	}};`;
+	const mf = new Miniflare(convertV4MiniflareOptions({
+		workers: [
+			{
+				name: "inbox-f11", modules: true, script: await bundleHosted(), compatibilityDate: "2026-10-06",
+				bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_SECRETS_KEY: "platform-key-f11" },
+				kvNamespaces: { TENANT_DIRECTORY: "tenants-f11" },
+				durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
+				serviceBindings: { CONTROL_SERVICE: "control-f11" },
+			},
+			{ name: "control-f11", modules: true, script: controlScript, compatibilityDate: "2026-10-06" },
+		],
+	} as never));
+	t.after(() => mf.dispose());
+	await mf.ready;
+	const kv = await mf.getKVNamespace("TENANT_DIRECTORY", "inbox-f11");
+	const ns = await mf.getDurableObjectNamespace("TENANT_DO", "inbox-f11");
+	const hash = await sha256("owner-f11");
+	const sealed = await sealWakeSecrets("platform-key-f11", "id-f11", { APPROVAL_OIDC_CLIENT_SECRET: "a2acs_sealedClientSecretValue123456" });
+	assert.ok(sealed);
+	const stub = ns.get(ns.idFromName("id-f11")) as unknown as { pushConfig(body: Record<string, unknown>): Promise<{ applied: boolean }> };
+	await stub.pushConfig({
+		version: 1, tenantId: "id-f11", name: "sealedoidc", status: "active", ownerTokenHash: hash,
+		approval: { issuer, clientId: "a2ac_sealed1", clientSecretRef: "secrets_enc", allowedSubjects: ["owner-1"], methods: ["oidc"] },
+		secretsEnc: sealed,
+	});
+	await kv.put("tenant:sealedoidc", JSON.stringify({ id: "id-f11", status: "active", region: "default", version: 1 }));
+	const started = await mf.dispatchFetch(`${tenant}/oauth/device_authorization`, {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.31" },
+		body: "client_name=Peer&client_id=peer",
+	});
+	const device = await started.json() as { user_code: string };
+	const page = await mf.dispatchFetch(`${tenant}/device?user_code=${device.user_code}`, { headers: { "cf-connecting-ip": "198.51.100.31" } });
+	const html = await page.text();
+	const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
+	const cookie = (page.headers.get("set-cookie") || "").split(";")[0];
+	const okPost = await mf.dispatchFetch(`${tenant}/device`, {
+		method: "POST", redirect: "manual",
+		headers: { "content-type": "application/x-www-form-urlencoded", origin: tenant, cookie, "cf-connecting-ip": "198.51.100.31" },
+		body: new URLSearchParams({ csrf, user_code: device.user_code, decision: "oidc" }).toString(),
+	});
+	assert.equal(okPost.status, 302, "sealed OIDC client secret enables OIDC sign-in");
+
+	// Corrupt secretsEnc must fail closed even if a plaintext clientSecret was also sent.
+	await stub.pushConfig({
+		version: 2, tenantId: "id-f11", name: "sealedoidc", status: "active", ownerTokenHash: hash,
+		approval: { issuer, clientId: "a2ac_sealed1", clientSecret: "a2acs_fallbackMustBeIgnored", clientSecretRef: "secrets_enc", allowedSubjects: ["owner-1"], methods: ["oidc"] },
+		secretsEnc: "v1.corrupt.ciphertext",
+	});
+	const badPost = await mf.dispatchFetch(`${tenant}/device`, {
+		method: "POST", redirect: "manual",
+		headers: { "content-type": "application/x-www-form-urlencoded", origin: tenant, cookie, "cf-connecting-ip": "198.51.100.31" },
+		body: new URLSearchParams({ csrf, user_code: device.user_code, decision: "oidc" }).toString(),
+	});
+	assert.notEqual(badPost.status, 302, "corrupt secretsEnc must fail closed and refuse OIDC");
+	const badPage = await (await mf.dispatchFetch(`${tenant}/device?user_code=${device.user_code}`, { headers: { "cf-connecting-ip": "198.51.100.31" } })).text();
+	assert.match(badPage, /Account sign-in is unavailable/, "the outage is shown on /device");
+	assert.doesNotMatch(badPage, /id="pw"|No approval password is set yet/, "an OIDC-only tenant gets no password fallback");
+
+	// Legacy row from before the OIDC secret was sealed: secrets_enc holds only wake secrets and
+	// approval_json still carries the plaintext secret without clientSecretRef. The upgrade must keep
+	// account sign-in working until control runs migratePlaintextApprovalSecrets.
+	const legacySealed = await sealWakeSecrets("platform-key-f11", "id-f11", { WAKE_HMAC_SECRET: "legacy-wake-secret-value-0123456789" });
+	assert.ok(legacySealed);
+	await stub.pushConfig({
+		version: 3, tenantId: "id-f11", name: "sealedoidc", status: "active", ownerTokenHash: hash,
+		approval: { issuer, clientId: "a2ac_sealed1", clientSecret: "a2acs_legacyPlaintextSecretValue12345", allowedSubjects: ["owner-1"], methods: ["oidc"] },
+		secretsEnc: legacySealed,
+	});
+	const legacyStart = await mf.dispatchFetch(`${tenant}/oauth/device_authorization`, {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.32" },
+		body: "client_name=Peer&client_id=peer",
+	});
+	const legacyDevice = await legacyStart.json() as { user_code: string };
+	const legacyPage = await mf.dispatchFetch(`${tenant}/device?user_code=${legacyDevice.user_code}`, { headers: { "cf-connecting-ip": "198.51.100.32" } });
+	const legacyHtml = await legacyPage.text();
+	const legacyCsrf = /name="csrf" value="([^"]+)"/.exec(legacyHtml)?.[1] ?? "";
+	const legacyCookie = (legacyPage.headers.get("set-cookie") || "").split(";")[0];
+	const legacyPost = await mf.dispatchFetch(`${tenant}/device`, {
+		method: "POST", redirect: "manual",
+		headers: { "content-type": "application/x-www-form-urlencoded", origin: tenant, cookie: legacyCookie, "cf-connecting-ip": "198.51.100.32" },
+		body: new URLSearchParams({ csrf: legacyCsrf, user_code: legacyDevice.user_code, decision: "oidc" }).toString(),
+	});
+	assert.equal(legacyPost.status, 302, "legacy plaintext OIDC secret keeps working until migrated");
 });

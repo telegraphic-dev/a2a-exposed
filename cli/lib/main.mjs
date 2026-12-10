@@ -548,6 +548,7 @@ Outbound (agents you call)
                           [--proto 0.3|1.0] [--json]
                           For a configured ordinary peer, --link appends one HTTPS reference to nonempty text.
                           --json prints only the task JSON; send and poll omit the # task line
+                          If the peer returns an invalid task ID, delivery may have happened. Do not resend.
                           Set intent on every send and every reply, and wake when the auto default
                           is wrong. auto follows the receiving owner's per-pairing policy.
                           always requests a wake subject to that policy, authorization and limits.

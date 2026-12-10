@@ -1,3 +1,4 @@
+import m0029 from "../migrations/0029_oidc_binding.sql?raw";
 import m0028 from "../migrations/0028_task_reply_events.sql?raw";
 import m0027 from "../migrations/0027_sealed_task_reply.sql?raw";
 import m0026 from "../migrations/0026_pairing_trust.sql?raw";
@@ -59,4 +60,5 @@ export const MIGRATIONS: Migration[] = [
 	{ name: "0026_pairing_trust.sql", sql: m0026 },
 	{ name: "0027_sealed_task_reply.sql", sql: m0027 },
 	{ name: "0028_task_reply_events.sql", sql: m0028 },
+	{ name: "0029_oidc_binding.sql", sql: m0029 },
 ];

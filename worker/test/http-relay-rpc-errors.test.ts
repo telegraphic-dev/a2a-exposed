@@ -60,6 +60,9 @@ test("native RPC admission returns safe distinct JSON-RPC errors and sends zero 
 		assert.equal((await call("{", "a2ai_" + "c".repeat(43))).status, 401, "authentication precedes parse diagnostics");
 		assert.equal((await call("x".repeat(262145))).status, 413, "body cap precedes parsing");
 		await delay(100); assert.equal(messages.length, before, "rejections must emit no request, credit or cancellation frames");
-		for (const id of [null, 0, "original"]) assert.deepEqual(httpRelayRpcAdmission(new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", method: "GetTask", id, params: {} }))), { ok: true, id });
+		for (const id of [null, 0, "original"]) {
+			const canonical = JSON.stringify({ jsonrpc: "2.0", method: "GetTask", id, params: {} });
+			assert.deepEqual(httpRelayRpcAdmission(new TextEncoder().encode(canonical)), { ok: true, id, canonical: new TextEncoder().encode(canonical) });
+		}
 	} finally { ws?.close(); await r.mf.dispose(); }
 });

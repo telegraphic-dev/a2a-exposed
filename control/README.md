@@ -42,6 +42,8 @@ Pass `refreshAccess` to supply the access token from the caller's cache. A cache
 
 A refresh response that includes `refresh_token` replaces the stored token. A response that omits it leaves the stored token in place. `refreshTokenAfterResponse` applies that rule to a token response the caller handles itself. The refresh request omits `scope`. A response that omits `scope` leaves the stored scopes in place. Migration `0015_cloudflare_grant_access.sql` stores the sealed access token on this library's own storage, with the other files in `migrations/`. The inbox Worker D1 is unchanged.
 
+The stored refresh and access tokens are dropped when a removal finishes, and when a removal step fails outright (a permission wait keeps them). Another setup or removal of the same user that is still pending, working or removing keeps them. Scheduled maintenance also drops tokens of grants idle for a day: the grant was not saved in that time and no unfinished setup or removal changed. A later setup or removal asks the user to connect Cloudflare again.
+
 ## Tenant wake settings
 
 `saveWakeSettings(db, plane, secretsKey, input)` accepts `WakeSaveInput`: accountId,

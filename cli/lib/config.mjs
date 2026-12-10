@@ -1,5 +1,6 @@
 // Config storage: ~/.config/a2a-exposed/config.env (chmod 600) + peers.json.
 // Environment variables always override values from config.env.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -75,14 +76,36 @@ export function controlSession(env = process.env, saved = fileConfig()) {
 
 function ensureDir() {
 	fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+	const stat = fs.lstatSync(CONFIG_DIR);
+	if (!stat.isDirectory() || stat.isSymbolicLink()) {
+		throw new Error(`refusing to use non-directory config path: ${CONFIG_DIR}`);
+	}
+	if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+		throw new Error(`refusing to use config directory not owned by current user: ${CONFIG_DIR}`);
+	}
+	fs.chmodSync(CONFIG_DIR, 0o700);
 }
 
 function writePrivate(file, data) {
 	ensureDir();
-	const tmp = `${file}.${process.pid}.tmp`;
-	fs.writeFileSync(tmp, data, { mode: 0o600 });
-	fs.chmodSync(tmp, 0o600);
-	fs.renameSync(tmp, file);
+	const tmp = `${file}.${crypto.randomBytes(12).toString("hex")}.tmp`;
+	const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
+	const fd = fs.openSync(tmp, flags, 0o600);
+	try {
+		fs.writeFileSync(fd, data, "utf8");
+		fs.fchmodSync(fd, 0o600);
+	} catch (err) {
+		try { fs.closeSync(fd); } catch { /* ignore */ }
+		try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+		throw err;
+	}
+	fs.closeSync(fd);
+	try {
+		fs.renameSync(tmp, file);
+	} catch (err) {
+		try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+		throw err;
+	}
 }
 
 /** Merge updates into config.env (undefined values are left alone, null removes the key). */

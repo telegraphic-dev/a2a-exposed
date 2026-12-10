@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createTenant, listTenants } from "../src/tenants/create.ts";
+import { deleteTenant } from "../src/tenants/delete.ts";
 import { dataPlaneFromEnv, flushOutbox, type DataPlane, type TenantPush } from "../src/tenants/push.ts";
 import { openWakeSecrets } from "../src/tenants/wake-secrets.ts";
 import { openDb } from "./sql.ts";
@@ -27,16 +28,16 @@ function plane() {
 test("create writes the directory and the object, and the token is shown once", async () => {
 	const db = openDb();
 	const target = plane();
-	const reserved = await createTenant(db, target.data, { accountId: "acct", name: "admin", domain: "example.com", dataRegion: "eu" });
+	const reserved = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct", name: "admin", domain: "example.com", dataRegion: "eu" });
 	assert.equal(reserved.ok, false);
 	if (!reserved.ok) assert.equal(reserved.error, "reserved_name");
-	const invalid = await createTenant(db, target.data, { accountId: "acct", name: "   ", domain: "example.com" });
+	const invalid = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct", name: "   ", domain: "example.com" });
 	assert.equal(invalid.ok, false);
 	if (!invalid.ok) assert.equal(invalid.error, "invalid_name");
 	assert.equal(target.directory.size, 0);
 	assert.equal(target.pushes.length, 0);
 
-	const created = await createTenant(db, target.data, { accountId: "acct", name: "Northwind", domain: "example.com", dataRegion: "eu" });
+	const created = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct", name: "Northwind", domain: "example.com", dataRegion: "eu" });
 	assert.equal(created.ok, true);
 	if (!created.ok) return;
 	assert.equal(created.tenant.name, "northwind");
@@ -54,7 +55,7 @@ test("create writes the directory and the object, and the token is shown once", 
 	assert.equal(target.pushes[0].body.config.EVENT_URL, undefined);
 	assert.equal(target.pushes[0].body.config.EVENT_SECRET, undefined);
 
-	const again = await createTenant(db, target.data, { accountId: "acct", name: "northwind", domain: "example.com" });
+	const again = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct", name: "northwind", domain: "example.com" });
 	assert.equal(again.ok, false);
 	if (!again.ok) assert.equal(again.error, "taken");
 
@@ -72,7 +73,7 @@ test("create seals the pairing event secret and stores the URL in config", async
 	const url = "https://example.com/api/agent-events";
 	const secret = "event-secret";
 	const secretsKey = "platform-secret";
-	const created = await createTenant(db, target.data, { accountId: "acct", name: "northwind", eventUrl: url, eventSecret: secret, secretsKey });
+	const created = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct", name: "northwind", eventUrl: url, eventSecret: secret, secretsKey });
 	assert.equal(created.ok, true);
 	if (!created.ok) return;
 	assert.equal(target.pushes[0].body.config.EVENT_URL, url);
@@ -88,13 +89,13 @@ test("create seals the pairing event secret and stores the URL in config", async
 	assert.equal(row?.config_json.includes(url), true);
 	assert.equal(row?.secrets_enc, sealed);
 
-	const partial = await createTenant(db, target.data, { accountId: "acct", name: "partial1", eventUrl: "http://example.com/api", eventSecret: secret, secretsKey });
+	const partial = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct-partial", name: "partial1", eventUrl: "http://example.com/api", eventSecret: secret, secretsKey });
 	assert.equal(partial.ok, true);
 	assert.equal(target.pushes[1].body.config.EVENT_URL, undefined);
 	assert.equal(target.pushes[1].body.config.EVENT_SECRET, undefined);
 	assert.equal(target.pushes[1].body.secretsEnc, null);
 
-	const open = await createTenant(db, target.data, { accountId: "acct", name: "opensecret", eventUrl: url, eventSecret: secret });
+	const open = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct-open", name: "opensecret", eventUrl: url, eventSecret: secret });
 	assert.equal(open.ok, true);
 	assert.equal(target.pushes[2].body.config.EVENT_URL, undefined);
 	assert.equal(target.pushes[2].body.secretsEnc, null);
@@ -107,7 +108,7 @@ test("a failed push stays in the outbox and a later flush delivers it", async ()
 	const db = openDb();
 	const target = plane();
 	target.setFail(true);
-	const created = await createTenant(db, target.data, { accountId: "acct", name: "northwind" });
+	const created = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct", name: "northwind" });
 	assert.equal(created.ok, true);
 	if (!created.ok) return;
 	assert.equal(created.tenant.pushed, false);
@@ -156,14 +157,16 @@ function tenantInsert(db: ReturnType<typeof openDb>, accountId: string) {
 	).bind(crypto.randomUUID(), name, accountId, "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z").run();
 }
 
-test("creates are not capped when no limit is configured", async () => {
+test("creates enforce the finite default cap when no limit is configured", async () => {
 	const db = openDb();
 	const plane = { async putDirectory() {}, async pushConfig() { return { version: 1, applied: true }; } };
-	for (const name of ["alpha1", "bravo1", "charlie"]) {
-		const created = await createTenant(db, plane, { accountId: "acct", name });
+	for (const name of ["alpha1", "bravo1"]) {
+		const created = await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name });
 		assert.equal(created.ok, true, name);
 	}
-	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM tenants").first<{ n: number }>())?.n, 3);
+	const third = await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "charlie" });
+	assert.deepEqual(third, { ok: false, error: "limit" });
+	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM tenants").first<{ n: number }>())?.n, 2);
 });
 
 test("the free default is enforced inside the insert", async () => {
@@ -175,7 +178,7 @@ test("the free default is enforced inside the insert", async () => {
 	await assert.rejects(insert("charlie"), /agent_limit/);
 	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM tenants WHERE owner_account_id = 'acct'").first<{ n: number }>())?.n, 2);
 	const plane = { async putDirectory() {}, async pushConfig() { return { version: 1, applied: true }; } };
-	const created = await createTenant(db, plane, { accountId: "acct", name: "delta1", freeAgentLimit: 2 });
+	const created = await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "delta1" });
 	assert.deepEqual(created, { ok: false, error: "limit" });
 });
 
@@ -193,12 +196,12 @@ test("a raised per-account limit overrides the free default", async () => {
 	await insert("charlie");
 	const plane = { async putDirectory() {}, async pushConfig() { return { version: 1, applied: true }; } };
 	for (let i = 3; i < 10; i++) {
-		const created = await createTenant(db, plane, { accountId: "acct", name: `agent${i}x`, freeAgentLimit: 2 });
+		const created = await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: `agent${i}x` });
 		assert.equal(created.ok, true, `agent${i}x`);
 	}
 	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM tenants").first<{ n: number }>())?.n, 10);
 	await assert.rejects(insert("extra1"), /agent_limit/);
-	const created = await createTenant(db, plane, { accountId: "acct", name: "extra2", freeAgentLimit: 2 });
+	const created = await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "extra2" });
 	assert.deepEqual(created, { ok: false, error: "limit" });
 	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM tenants").first<{ n: number }>())?.n, 10);
 });
@@ -206,11 +209,11 @@ test("a raised per-account limit overrides the free default", async () => {
 test("two overlapping creates cannot both pass the free-plan limit", async () => {
 	const db = openDb();
 	const plane = { async putDirectory() {}, async pushConfig() { return { version: 1, applied: true }; } };
-	const first = await createTenant(db, plane, { accountId: "acct", name: "alpha1", freeAgentLimit: 2 });
+	const first = await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "alpha1" });
 	assert.equal(first.ok, true);
 	const raced = await Promise.all([
-		createTenant(db, plane, { accountId: "acct", name: "bravo1", freeAgentLimit: 2 }),
-		createTenant(db, plane, { accountId: "acct", name: "charlie", freeAgentLimit: 2 }),
+		createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "bravo1" }),
+		createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "charlie" }),
 	]);
 	const results = raced.map((result) => result.ok ? "ok" : result.error).sort();
 	assert.deepEqual(results, ["limit", "ok"]);
@@ -259,4 +262,210 @@ test("a deleted directory id is not overwritten and a new id can replace the tom
 	assert.equal(JSON.parse(store.get("tenant:northwind")!).status, "active");
 	await bound.putDirectory("northwind", { id: "old", status: "active", region: "default", version: 20 });
 	assert.equal(JSON.parse(store.get("tenant:northwind")!).id, "new");
+});
+
+test("F8 regression: create preserves the existing cap, fresh DB enforces finite default, and rate limits apply", async () => {
+	const db = openDb();
+	const target = plane();
+	// 1. Existing cap in control_settings must not be overwritten by a create.
+	await db.prepare("INSERT INTO control_settings (id, free_agent_limit) VALUES (1, 1)").run();
+	const first = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct-cap", name: "capone" });
+	assert.equal(first.ok, true);
+	const setting = await db.prepare("SELECT free_agent_limit FROM control_settings WHERE id = 1").first<{ free_agent_limit: number | null }>();
+	assert.equal(setting?.free_agent_limit, 1, "create must keep the existing control_settings cap");
+	const second = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct-cap", name: "captwo" });
+	assert.deepEqual(second, { ok: false, error: "limit" });
+
+	// 2. Fresh DB with no control_settings enforces the safe finite default cap (2).
+	const fresh = openDb();
+	assert.equal((await createTenant(fresh, target.data, { clientIp: "198.51.100.7", accountId: "acct-fresh", name: "fresh1" })).ok, true);
+	assert.equal((await createTenant(fresh, target.data, { clientIp: "198.51.100.7", accountId: "acct-fresh", name: "fresh2" })).ok, true);
+	const third = await createTenant(fresh, target.data, { clientIp: "198.51.100.7", accountId: "acct-fresh", name: "fresh3" });
+	assert.deepEqual(third, { ok: false, error: "limit" });
+
+	// 3. Per-account-per-day and per-IP creation rate limits reject bursts.
+	const rateDb = openDb();
+	const now = "2026-01-01T00:00:00.000Z";
+	await rateDb.prepare(
+		`INSERT INTO "user" (id, name, email, emailVerified, image, createdAt, updatedAt, agent_limit)
+		 VALUES ('acct-rate', 'R', 'r@example.com', 1, NULL, ?, ?, 50)`,
+	).bind(now, now).run();
+	for (let i = 0; i < 2; i++) {
+		const res = await createTenant(rateDb, target.data, {
+			accountId: "acct-rate", name: `ratea${i}`, clientIp: "2001:db8:abcd:1::10", maxCreatesPerAccountPerDay: 2,
+		} as never);
+		assert.equal(res.ok, true);
+	}
+	const acctBlocked = await createTenant(rateDb, target.data, {
+		accountId: "acct-rate", name: "ratea2", clientIp: "2001:db8:abcd:1::10", maxCreatesPerAccountPerDay: 2,
+	} as never);
+	assert.deepEqual(acctBlocked, { ok: false, error: "rate_limited" });
+
+	// Per-IP cap across different accounts sharing an IPv6 /64
+	for (let i = 0; i < 2; i++) {
+		const res = await createTenant(rateDb, target.data, {
+			accountId: `acct-ip-${i}`, name: `rateip${i}`, clientIp: `2001:db8:ffff:2::${i + 1}`, maxCreatesPerIpPerHour: 2,
+		} as never);
+		assert.equal(res.ok, true);
+	}
+	const ipBlocked = await createTenant(rateDb, target.data, {
+		accountId: "acct-ip-2", name: "rateip2", clientIp: "2001:db8:ffff:2::99", maxCreatesPerIpPerHour: 2,
+	} as never);
+	assert.deepEqual(ipBlocked, { ok: false, error: "rate_limited" });
+});
+
+test("F9 regression: deleted names are held for the original owner and oauth_client rows are removed", async () => {
+	const db = openDb();
+	const target = plane();
+	const deletePlane: DataPlane = {
+		...target.data,
+		async deleteStorage() {},
+	};
+	const t0 = Date.parse("2026-06-01T00:00:00.000Z");
+	const created = await createTenant(db, deletePlane, {
+		clientIp: "198.51.100.7", accountId: "acct-a", name: "phoenix1", domain: "example.com", issuer: "https://id.example.com", secretsKey: "test-platform-key", nowMs: t0,
+	});
+	assert.equal(created.ok, true);
+	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM oauth_client WHERE owner_account_id = 'acct-a'").first<{ n: number }>())?.n, 1);
+
+	const deleted = await deleteTenant(db, deletePlane, { accountId: "acct-a", name: "phoenix1", nowMs: t0 + 1000 } as never);
+	assert.deepEqual(deleted, { ok: true });
+	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM oauth_client WHERE owner_account_id = 'acct-a'").first<{ n: number }>())?.n, 0, "oauth_client must be deleted in the same transaction");
+
+	// Account B cannot claim A's deleted name during the 30-day hold window.
+	const stolen = await createTenant(db, deletePlane, {
+		clientIp: "198.51.100.7", accountId: "acct-b", name: "phoenix1", domain: "example.com", nowMs: t0 + 10 * 86_400_000,
+	});
+	assert.deepEqual(stolen, { ok: false, error: "taken" });
+
+	// Original owner A can reclaim the name during the hold window.
+	const reclaimed = await createTenant(db, deletePlane, {
+		clientIp: "198.51.100.7", accountId: "acct-a", name: "phoenix1", domain: "example.com", nowMs: t0 + 10 * 86_400_000,
+	});
+	assert.equal(reclaimed.ok, true);
+
+	// After deleting again with a 1-day hold, Account B can claim once the hold expires.
+	assert.deepEqual(await deleteTenant(db, deletePlane, { accountId: "acct-a", name: "phoenix1", holdDays: 1, nowMs: t0 + 11 * 86_400_000 } as never), { ok: true });
+	const stillHeld = await createTenant(db, deletePlane, {
+		clientIp: "198.51.100.7", accountId: "acct-b", name: "phoenix1", domain: "example.com", nowMs: t0 + 11 * 86_400_000 + 3600_000,
+	});
+	assert.deepEqual(stillHeld, { ok: false, error: "taken" });
+	const afterHold = await createTenant(db, deletePlane, {
+		clientIp: "198.51.100.7", accountId: "acct-b", name: "phoenix1", domain: "example.com", nowMs: t0 + 12 * 86_400_000 + 1000,
+	});
+	assert.equal(afterHold.ok, true);
+});
+
+test("F11 regression: approval OIDC client secret is sealed in secrets_enc, omitted from approval_json, and migrated safely", async () => {
+	const db = openDb();
+	const target = plane();
+	const secretsKey = "platform-keyring-secret-f11";
+	const created = await createTenant(db, target.data, {
+		clientIp: "198.51.100.7", accountId: "acct-oidc", name: "oidcbox1", domain: "example.com", issuer: "https://id.example.com", secretsKey,
+	});
+	assert.equal(created.ok, true);
+	if (!created.ok) return;
+
+	const row = await db.prepare("SELECT approval_json, secrets_enc FROM tenants WHERE id = ?")
+		.bind(created.tenant.id).first<{ approval_json: string; secrets_enc: string | null }>();
+	assert.ok(row);
+	assert.equal(row.approval_json.includes("a2acs_"), false, "approval_json must not contain plaintext clientSecret");
+	assert.equal(JSON.stringify(target.pushes[0].body.approval).includes("a2acs_"), false, "TenantPush.approval must not contain plaintext clientSecret");
+	const approval = JSON.parse(row.approval_json) as Record<string, unknown>;
+	assert.equal(approval.clientSecret, undefined);
+	assert.equal(approval.clientSecretRef, "secrets_enc");
+	assert.match(String(approval.clientId || ""), /^a2ac_/);
+	assert.equal(typeof row.secrets_enc, "string");
+	const opened = await openWakeSecrets(secretsKey, created.tenant.id, row.secrets_enc);
+	assert.match(String((opened as Record<string, string> | null)?.APPROVAL_OIDC_CLIENT_SECRET || ""), /^a2acs_/);
+
+	// Without secretsKey, creating with issuer fails closed (no plaintext clientSecret stored).
+	const unsealed = await createTenant(db, target.data, {
+		clientIp: "198.51.100.7", accountId: "acct-unsealed", name: "oidcbox2", domain: "example.com", issuer: "https://id.example.com",
+	});
+	assert.equal(unsealed.ok, true);
+	if (!unsealed.ok) return;
+	const row2 = await db.prepare("SELECT approval_json, secrets_enc FROM tenants WHERE id = ?")
+		.bind(unsealed.tenant.id).first<{ approval_json: string; secrets_enc: string | null }>();
+	assert.equal(row2?.approval_json.includes("a2acs_"), false);
+	assert.equal(row2?.secrets_enc, null);
+
+	// Migration moves an existing plaintext approval_json secret into secrets_enc and blanks approval_json.
+	const legacySecret = "a2acs_legacyPlaintextClientSecret1234567890";
+	const legacyApproval = JSON.stringify({
+		issuer: "https://id.example.com",
+		clientId: "a2ac_legacyClient",
+		clientSecret: legacySecret,
+		allowedSubjects: ["acct-legacy"],
+		methods: ["oidc"],
+	});
+	const now = "2026-01-01T00:00:00.000Z";
+	await db.prepare(
+		`INSERT INTO tenants (id, name, owner_account_id, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, created_at, updated_at)
+		 VALUES ('tid-legacy', 'legacy1', 'acct-legacy', 'active', 'default', '{}', '{}', ?, 'hash', NULL, 1, ?, ?)`,
+	).bind(legacyApproval, now, now).run();
+	// Also insert a corrupted-ciphertext row that must fail closed on migration.
+	await db.prepare(
+		`INSERT INTO tenants (id, name, owner_account_id, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, created_at, updated_at)
+		 VALUES ('tid-bad', 'legacybad', 'acct-legacy2', 'active', 'default', '{}', '{}', ?, 'hash', 'v1.corrupt.blob', 1, ?, ?)`,
+	).bind(legacyApproval, now, now).run();
+
+	const mod = await import("../src/tenants/approval.ts");
+	assert.equal(typeof (mod as Record<string, unknown>).migratePlaintextApprovalSecrets, "function");
+	const summary = await (mod as { migratePlaintextApprovalSecrets: (d: typeof db, k: string) => Promise<{ migrated: number; failed: number }> })
+		.migratePlaintextApprovalSecrets(db, secretsKey);
+	assert.deepEqual(summary, { migrated: 1, failed: 1 });
+
+	const migratedRow = await db.prepare("SELECT approval_json, secrets_enc, config_version FROM tenants WHERE id = 'tid-legacy'")
+		.first<{ approval_json: string; secrets_enc: string | null; config_version: number }>();
+	assert.equal(migratedRow?.approval_json.includes("a2acs_"), false);
+	assert.equal(JSON.parse(migratedRow!.approval_json).clientSecretRef, "secrets_enc");
+	assert.equal(migratedRow?.config_version, 2);
+	const openedLegacy = await openWakeSecrets(secretsKey, "tid-legacy", migratedRow?.secrets_enc);
+	assert.equal((openedLegacy as Record<string, string> | null)?.APPROVAL_OIDC_CLIENT_SECRET, legacySecret);
+
+	// Decryption failure on wrong key fails closed (returns null, never recovers secret).
+	assert.equal(await openWakeSecrets("wrong-key", "tid-legacy", migratedRow?.secrets_enc), null);
+});
+
+test("reserved tenant names, punycode labels, and served overlay subdomains are rejected", async () => {
+	const reserved = await import("../src/tenants/reserved.ts");
+	const required = [
+		"mcp", "oauth", "id", "auth", "login", "account", "accounts", "dashboard",
+		"app", "api", "a2a", "security", "status", "docs", "www", "mail", "mta-sts",
+		"autodiscover", "admin", "support", "billing", "hosted", "pricing",
+	];
+	for (const label of required) {
+		assert.equal(reserved.RESERVED_NAMES.has(label), true, `RESERVED_NAMES must include ${label}`);
+		assert.equal(reserved.tenantNameProblem(label), "reserved_name", `${label} must return reserved_name`);
+	}
+	assert.equal(reserved.tenantNameProblem("xn--bcher-kva"), "reserved_name");
+	assert.equal(reserved.tenantNameProblem("XN--test"), "reserved_name");
+
+	const db = openDb();
+	const target = plane();
+	for (const name of ["oauth", "dashboard", "billing", "mta-sts", "autodiscover", "xn--homograph"]) {
+		const res = await createTenant(db, target.data, { clientIp: "198.51.100.7", accountId: "acct", name, domain: "example.com" });
+		assert.equal(res.ok, false, `createTenant must reject ${name}`);
+		if (!res.ok) assert.equal(res.error, "reserved_name", `createTenant must return reserved_name for ${name}`);
+	}
+
+	// Served overlay subdomains (including issuer/eventUrl subdomains on the tenant domain) are reserved too.
+	const served = await createTenant(db, target.data, {
+		clientIp: "198.51.100.7", accountId: "acct",
+		name: "custom-overlay",
+		domain: "example.com",
+		issuer: "https://custom-overlay.example.com",
+	});
+	assert.equal(served.ok, false);
+	if (!served.ok) assert.equal(served.error, "reserved_name");
+
+	const extra = (reserved as Record<string, unknown>).reservedLabelsFromHostnames as
+		((hosts: Iterable<string>, tenantDomain?: string) => Set<string>) | undefined;
+	assert.equal(typeof extra, "function");
+	const derived = extra!(["https://edge-eu.example.com/hook", "ops.example.com", "other.notexample.com"], "example.com");
+	assert.equal(derived.has("edge-eu"), true);
+	assert.equal(derived.has("ops"), true);
+	assert.equal(derived.has("other"), false);
+	assert.equal(reserved.tenantNameProblem("edge-eu", derived), "reserved_name");
 });

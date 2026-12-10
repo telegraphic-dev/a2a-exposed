@@ -1,14 +1,11 @@
 name: Publish
 
-# Push a v<semver> tag (e.g. v0.1.0) on main to publish the CLI to npm and create a GitHub release.
+# Push a v<semver> tag (e.g. v0.1.0) on main to publish the packages to npm and create a GitHub release.
 on:
   push:
     tags: ['v*']
 
-permissions:
-  contents: write # GitHub release
-  id-token: write # npm provenance / trusted publishing (OIDC)
-  actions: read # the CI gate reads the CI runs for the tagged commit
+permissions: {}
 
 concurrency:
   group: publish-${{ github.ref }}
@@ -17,26 +14,35 @@ env:
   DO_NOT_TRACK: "1"
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read # checkout repository and check main ancestry
+      actions: read # the CI gate reads the CI runs for the tagged commit
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
 
-      # npm trusted publishing (OIDC, no token) needs npm 11.5.1+; Node 22 ships npm 10.
-      - name: Upgrade npm
-        run: npm install -g npm@^11.5.1
-
-      - name: Check committed release version
+      - name: Check committed release version and main ancestry
         id: version
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::tag $GITHUB_REF_NAME is not v<semver>"; exit 1
+          fi
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            echo "::error::refs/remotes/origin/main is not present; cannot verify tag ancestry"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::tagged commit $GITHUB_SHA is not an ancestor of origin/main"; exit 1
           fi
           COMMITTED_VERSION="$(node -p 'JSON.parse(require("fs").readFileSync("cli/package.json", "utf8")).version')"
           if [[ "$VERSION" != "$COMMITTED_VERSION" ]]; then
@@ -47,35 +53,36 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      # The test suites already ran in CI on this exact commit. Publishing requires that
-      # CI run to have succeeded instead of running every suite a second time. A CI run
-      # that is still going (the tag usually follows the merge) is awaited.
-      - name: Require green CI for the tagged commit
+      # The test suites already ran in CI on main for this exact commit. Only a push run
+      # on main satisfies the gate (never a pull_request run). A run still in progress is awaited.
+      - name: Require green main push CI for the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.sha }}
         run: |
           deadline=$(( $(date +%s) + 1800 ))
           while :; do
-            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&per_page=100" --jq '[.workflow_runs[] | {id, status, conclusion, event, url: .html_url}]')"
-            if [[ "$(jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length' <<<"$runs")" -gt 0 ]]; then
-              jq -r '.[] | select(.status == "completed" and .conclusion == "success") | "CI succeeded for \(env.SHA): \(.url)"' <<<"$runs"; exit 0
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=main&per_page=100" --jq '[.workflow_runs[] | select(.event == "push" and .head_branch == "main") | {id, status, conclusion, event, head_branch, url: .html_url}]')"
+            if [[ "$(jq '[.[] | select(.event == "push" and .head_branch == "main" and .status == "completed" and .conclusion == "success")] | length' <<<"$runs")" -gt 0 ]]; then
+              jq -r '.[] | select(.event == "push" and .head_branch == "main" and .status == "completed" and .conclusion == "success") | "CI succeeded on main for \(env.SHA): \(.url)"' <<<"$runs"; exit 0
             fi
             pending="$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")"
             if [[ "$pending" -eq 0 && "$(jq length <<<"$runs")" -gt 0 ]]; then
-              jq -r '.[] | "CI \(.conclusion) for \(env.SHA): \(.url)"' <<<"$runs"
-              echo "::error::CI did not succeed for $SHA; fix or re-run CI on main, then re-run this workflow"; exit 1
+              jq -r '.[] | "CI \(.conclusion) on \(.head_branch) (\(.event)) for \(env.SHA): \(.url)"' <<<"$runs"
+              echo "::error::main push CI did not succeed for $SHA; fix or re-run CI on main, then re-run this workflow"; exit 1
             fi
             if (( $(date +%s) > deadline )); then
-              echo "::error::no successful CI run for $SHA within 30 minutes; push the tag on a main commit that CI has run on"; exit 1
+              echo "::error::no successful main push CI run for $SHA within 30 minutes; push the tag on a main commit that CI has run on"; exit 1
             fi
-            echo "waiting for CI on $SHA ($pending running)"; sleep 20
+            echo "waiting for main push CI on $SHA ($pending running)"; sleep 20
           done
 
+      # All build dependencies ship optional platform binaries and work without install scripts
+      # (esbuild, fsevents, and workerd lifecycle scripts are skipped here).
       - name: Worker - install, typecheck, build
         working-directory: worker
         run: |
-          npm ci --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
           node scripts/stamp-version.mjs
           npx cf workers types
           npx tsc --noEmit
@@ -84,77 +91,110 @@ jobs:
       - name: Control - install, typecheck, build
         working-directory: control
         run: |
-          npm ci --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
           npx cf workers types
           npx tsc --noEmit
           npm run build
           node scripts/check-build.mjs
 
-      # Optional local crypto package: publish before the CLI. This does not enable traffic.
-      - name: Encryption - install, test, pack
+      # Optional local crypto package: packed and published before the CLI.
+      - name: Encryption - install, test
         working-directory: encryption
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
-          npm pack --dry-run
 
-      - name: Publish encryption
-        working-directory: encryption
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          if npm view "@a2a-exposed/encryption@$VERSION" version >/dev/null 2>&1; then
-            echo "@a2a-exposed/encryption@$VERSION is already on npm; skipping publish"
-            exit 0
-          fi
-          DIST_TAG=latest
-          if [[ "$VERSION" == *-* ]]; then DIST_TAG=next; fi
-          npm publish --provenance --access public --tag "$DIST_TAG"
-
-      # CLI package. Auth is the NPM_TOKEN secret. prepack bundles ../worker (scripts/sync-worker.mjs).
-      - name: Publish to npm
-        working-directory: cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          if npm view "a2a-exposed@$VERSION" version >/dev/null 2>&1; then
-            echo "a2a-exposed@$VERSION is already on npm; skipping publish"
-            exit 0
-          fi
-          DIST_TAG=latest
-          if [[ "$VERSION" == *-* ]]; then DIST_TAG=next; fi
-          npm publish --provenance --access public --tag "$DIST_TAG"
-
-      # prepare compiles dist/index.js and dist/types using control/node_modules.
-      # A file: install runs prepare. npm pack and npm publish run prepare and prepack.
-      # Trusted publishing (OIDC). This step does not use NPM_TOKEN.
-      # setup-node's user npmrc has an _authToken line for the CLI publish. An empty
-      # token there stops npm from exchanging the Actions OIDC token, so this step
-      # uses a registry-only npmrc and unsets NODE_AUTH_TOKEN.
-      - name: Publish control-core
+      - name: Pack release tarballs
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          TARBALLS="$RUNNER_TEMP/tarballs"
+          mkdir -p "$TARBALLS"
+          (cd encryption && npm pack --pack-destination "$TARBALLS")
+          # CLI prepack bundles ../worker (scripts/sync-worker.mjs).
+          (cd cli && npm pack --pack-destination "$TARBALLS")
+          # Root prepack compiles dist/index.js and dist/types using control/node_modules.
+          npm pack --pack-destination "$TARBALLS"
+          for pkg in \
+            "a2a-exposed-encryption-${VERSION}.tgz" \
+            "a2a-exposed-${VERSION}.tgz" \
+            "a2a-exposed-control-core-${VERSION}.tgz"; do
+            test -f "$TARBALLS/$pkg"
+          done
+          # SHA256SUMS only catches a truncated or mixed-up artifact between jobs. It is not tamper protection or a
+          # signature: the same workflow writes and checks it. npm provenance is what ties a package to this run.
+          (cd "$TARBALLS" && sha256sum *.tgz > SHA256SUMS)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-tarballs
+          path: ${{ runner.temp }}/tarballs
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # npm provenance / trusted publishing (OIDC)
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # npm trusted publishing (OIDC, no token) needs npm 11.5.1+; Node 22 ships npm 10.
+      # Exact version, no lifecycle scripts: this job holds the id-token permission.
+      - name: Upgrade npm
+        run: npm install -g --ignore-scripts npm@11.21.3
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-tarballs
+          path: ${{ runner.temp }}/tarballs
+
+      # All three packages use npm trusted publishing (OIDC) with no long-lived registry token.
+      - name: Verify and publish tarballs
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          TARBALLS="$RUNNER_TEMP/tarballs"
+          (cd "$TARBALLS" && sha256sum -c SHA256SUMS)
           unset NODE_AUTH_TOKEN
-          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc-control-core"
+          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc-oidc"
           printf '%s\n' 'registry=https://registry.npmjs.org/' > "$NPM_CONFIG_USERCONFIG"
           export NPM_CONFIG_USERCONFIG
-          if npm view "@a2a-exposed/control-core@$VERSION" version >/dev/null 2>&1; then
-            echo "@a2a-exposed/control-core@$VERSION is already on npm; skipping publish"
-            exit 0
-          fi
           DIST_TAG=latest
           if [[ "$VERSION" == *-* ]]; then DIST_TAG=next; fi
-          npm publish --provenance --access public --tag "$DIST_TAG"
 
+          publish_pkg() {
+            local name="$1"
+            local tgz="$TARBALLS/$2"
+            if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
+              echo "${name}@${VERSION} is already on npm; skipping publish"
+              return 0
+            fi
+            npm publish "$tgz" --provenance --access public --tag "$DIST_TAG"
+          }
+
+          publish_pkg "@a2a-exposed/encryption" "a2a-exposed-encryption-${VERSION}.tgz"
+          publish_pkg "a2a-exposed" "a2a-exposed-${VERSION}.tgz"
+          publish_pkg "@a2a-exposed/control-core" "a2a-exposed-control-core-${VERSION}.tgz"
+
+  # The GitHub release is created only after every publish job has succeeded.
+  release:
+    needs: [build, publish, publish-skills]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # GitHub release
+    steps:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          # No checkout in this job, so gh needs the repository explicitly.
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release $GITHUB_REF_NAME already exists"; exit 0
           fi
           cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
@@ -177,7 +217,7 @@ jobs:
           sed -i "s/@VERSION@/$VERSION/g" "$RUNNER_TEMP/notes.md"
           PRERELEASE=()
           if [[ "$VERSION" == *-* ]]; then PRERELEASE=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "a2a-exposed $VERSION" \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "a2a-exposed $VERSION" \
             --generate-notes --notes-file "$RUNNER_TEMP/notes.md" "${PRERELEASE[@]}"
 
   publish-skills:

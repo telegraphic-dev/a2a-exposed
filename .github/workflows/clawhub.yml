@@ -89,7 +89,7 @@ jobs:
           PYTHON
 
       - name: Install pinned ClawHub CLI
-        run: npm install --global clawhub@0.25.0 --no-audit --no-fund
+        run: npm install --global clawhub@0.25.0 --ignore-scripts --no-audit --no-fund
 
       - name: Publish skill or preview
         env:

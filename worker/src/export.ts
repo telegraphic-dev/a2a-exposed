@@ -2,6 +2,7 @@
 // The allowlist is the application tables. `d1_migrations` and the hosted `tenant_config` row (it holds
 // `secrets_enc`) are left out. The SQL text is a dump the operator already owns.
 
+import { TOKEN_PREFIXES } from "./owner-rpc.ts";
 import type { SqlDb } from "./tenancy.ts";
 
 export class ExportError extends Error {
@@ -16,7 +17,7 @@ export const EXPORT_TABLES = [
 	"peers", "tasks", "messages", "history", "outbound", "wakes",
 	"rate", "wake_budget", "device_requests", "pairing_rate", "settings",
 	"facade_owners", "oauth_clients", "oauth_codes", "mcp_grants",
-	"outbound_peers", "oauth_client_metadata", "oidc_txns", "conversation_owners", "reply_deliveries",
+	"outbound_peers", "oauth_client_metadata", "oidc_txns", "oidc_confirmations", "conversation_owners", "reply_deliveries",
 	"peer_wake_batch", "wake_routing", "wake_dedup", "message_claims", "wake_receipts", "outbound_pairings",
 ] as const;
 
@@ -94,7 +95,7 @@ export async function exportRows(db: SqlDb, now = new Date()): Promise<ExportFil
 }
 
 /** Live-credential tables. A dashboard SQL copy skips them so the script does not delete rows it does not return. */
-export const REDACTED_SQL_SKIP = ["oauth_codes", "oidc_txns", "outbound_pairings"] as const;
+export const REDACTED_SQL_SKIP = ["oauth_codes", "oidc_txns", "oidc_confirmations", "outbound_pairings"] as const;
 
 const OMIT_COLUMNS: Record<string, readonly string[]> = {
 	tasks: ["push_configs_json"],
@@ -108,10 +109,11 @@ const OMIT_COLUMNS: Record<string, readonly string[]> = {
 const SETUP_SUB = /([?&])t=[A-Za-z0-9_-]{16,}/g;
 const USERINFO_SUB = /([a-z][a-z0-9+.-]*:\/\/)[^/?\s]*@/gi;
 
-/** Replace a peer token, a hosted owner token (`a2aot_`), a setup secret, or URL userinfo. The rest of the text stays. */
+const TOKEN_SUB = new RegExp(`(?:${TOKEN_PREFIXES.join("|")})[A-Za-z0-9_-]{20,}`, "g");
+
+/** Replace peer, owner, MCP, OIDC, setup-grant, and relay tokens, a setup secret, or URL userinfo. The rest of the text stays. */
 export function scrubSecretText(value: string): string {
-	const tokens = /(?:a2aow_|s2a_|a2amcp_|a2amcpr_|a2aot_)[A-Za-z0-9_-]{20,}/g;
-	return value.replace(tokens, "[redacted]").replace(SETUP_SUB, "$1t=[redacted]").replace(USERINFO_SUB, "$1[redacted]@");
+	return value.replace(TOKEN_SUB, "[redacted]").replace(SETUP_SUB, "$1t=[redacted]").replace(USERINFO_SUB, "$1[redacted]@");
 }
 
 function placeholder(table: string, row: Record<string, unknown>, index: number): string {
@@ -124,7 +126,7 @@ function placeholder(table: string, row: Record<string, unknown>, index: number)
  * A copy of `file` safe to show on the dashboard.
  * Nullable credential columns are removed, including `device_requests.replaces_hash` (the hash of the token a re-pair would replace) and `device_requests.ip` and `device_requests.country` (the requester's address).
  * `peers.token_hash` and `device_requests.device_hash` are NOT NULL, so they become `redacted:…` (not the hash, and not a token that authenticates).
- * `oauth_codes`, `oidc_txns` and `outbound_pairings` (a sealed pending device code) are emptied. The approval-password row and the password-setup row (its value is the hash of the live setup token) are removed.
+ * `oauth_codes`, `oidc_txns`, `oidc_confirmations` and `outbound_pairings` (a sealed pending device code) are emptied. The approval-password row and the password-setup row (its value is the hash of the live setup token) are removed.
  * Token-shaped text, including a hosted owner token (`a2aot_`), is scrubbed. The input is not changed: the CLI dump stays complete.
  */
 export function redactExport(file: ExportFile): ExportFile {

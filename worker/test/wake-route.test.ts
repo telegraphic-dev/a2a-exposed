@@ -6,6 +6,7 @@ import { sha256 } from "../src/a2a.ts";
 import { d1 } from "./d1.ts";
 import { decideRoute, isIdleWorkingPush, readRouteFields, routingMode, statusText } from "../src/wake-route.ts";
 import { TOOLS } from "../src/mcp.ts";
+import { wakeNet } from "../src/wake-target.ts";
 
 const BASE = "https://agent.example.com";
 
@@ -83,11 +84,19 @@ function harness(env: ReturnType<typeof envFor>) {
 	const sent: { contextId?: string; taskId?: string; taskIds?: string[]; kind?: string; preview?: string }[] = [];
 	const logs: string[] = [];
 	const origFetch = globalThis.fetch;
+	const origDeliver = wakeNet.deliver;
 	const origLog = console.log;
-	globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+	globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
+		const u = new URL(typeof input === "string" ? input : (input as Request).url || String(input));
+		if (u.host === "cloudflare-dns.com") {
+			const name = u.searchParams.get("name") || "";
+			const type = u.searchParams.get("type") || "A";
+			return Response.json({ Status: 0, Answer: type === "A" ? [{ name, type: 1, data: "93.184.216.34" }] : [] });
+		}
 		if (init?.body) sent.push(JSON.parse(String(init.body)));
 		return new Response("ok", { status: 200 });
 	}) as typeof fetch;
+	wakeNet.deliver = (url, init) => globalThis.fetch(url, init);
 	console.log = (...args: unknown[]) => { logs.push(String(args[0])); };
 	const call = async (method: string, path: string, json?: unknown, auth = "Bearer owner-secret") => {
 		const pending: Promise<unknown>[] = [];
@@ -101,7 +110,7 @@ function harness(env: ReturnType<typeof envFor>) {
 		try { data = text ? JSON.parse(text) : null; } catch { /* plain */ }
 		return { status: res.status, data };
 	};
-	const restore = () => { globalThis.fetch = origFetch; console.log = origLog; };
+	const restore = () => { globalThis.fetch = origFetch; wakeNet.deliver = origDeliver; console.log = origLog; };
 	return { sent, logs, call, restore };
 }
 

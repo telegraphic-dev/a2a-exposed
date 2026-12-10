@@ -129,6 +129,24 @@ function run(cmd, args, { cwd, env, capture = false, captureStderr = false, allo
 	return r;
 }
 
+const INSTALL_ENV_DENY = new Set([
+	"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "OWNER_TOKEN", "EVENT_SECRET",
+	"APPROVAL_OIDC_CLIENT_SECRET", "DEPLOY_SECRETS", ...DEPLOY_SECRETS,
+]);
+
+/** Environment for Worker dependency installs: drops credentials and runtime config while preserving PATH, HOME, npm config, and proxy settings. */
+export function scrubInstallEnv(env = process.env) {
+	const out = {};
+	for (const [k, v] of Object.entries(env || {})) {
+		if (v === undefined) continue;
+		if (INSTALL_ENV_DENY.has(k)) continue;
+		if (/^(?:WAKE|UPSTREAM)_/i.test(k)) continue;
+		if (/TOKEN|SECRET|KEY|PASSWORD/i.test(k)) continue;
+		out[k] = v;
+	}
+	return out;
+}
+
 /** Keep dependency installer output in a private local log. */
 export function installDependencies(dir, { configDir = C.CONFIG_DIR, env = process.env } = {}) {
 	fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
@@ -137,11 +155,11 @@ export function installDependencies(dir, { configDir = C.CONFIG_DIR, env = proce
 	fs.fchmodSync(fd, 0o600);
 	let result;
 	try {
-		result = spawnSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: dir, env, stdio: ["ignore", fd, fd] });
+		result = spawnSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: dir, env: scrubInstallEnv(env), stdio: ["ignore", fd, fd] });
 	} finally {
 		fs.closeSync(fd);
 	}
-	if (result.error || result.status !== 0) die(`npm install failed; inspect the private log: ${log}`);
+	if (result.error || result.status !== 0) die(`npm ci failed; inspect the private log: ${log}`);
 }
 
 export function cfBin(dir) {
@@ -471,14 +489,28 @@ async function deployAndLearn(dir, secrets, o) {
 	}
 }
 
+/** Pinned `cf@<version>` spec read from worker/package.json (single source of truth). */
+export function cfPackageSpec() {
+	const pkg = JSON.parse(fs.readFileSync(path.join(templateDir(), "package.json"), "utf8"));
+	const raw = String(pkg?.devDependencies?.cf || pkg?.dependencies?.cf || "").trim().replace(/^[~^]/, "");
+	if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(raw)) die("could not read pinned cf version from worker/package.json");
+	return `cf@${raw}`;
+}
+
 /**
- * whoami and accounts list run before npm install. A previous install has node_modules/.bin/cf.
- * A fresh init does not: `npx cf auth login` does not put `cf` on PATH, so this check uses `npx --yes cf`.
- * cwd stays outside the Worker project. Inside it, cf loads cloudflare.config.ts, and that import fails
- * with "Cannot find package 'cf'" until npm install. These commands do not need the project.
+ * whoami and accounts list run before npm ci. A previous install has node_modules/.bin/cf.
+ * A fresh init does not: `npx cf auth login` does not put `cf` on PATH, so this check uses `npx --yes cf@<pinned>`.
+ * cwd is a private temporary directory outside the Worker project. Inside it, cf loads cloudflare.config.ts,
+ * and that import fails with "Cannot find package 'cf'" until npm ci. These commands do not need the project.
  */
-function cfAccountCwd() {
-	return os.tmpdir();
+function withPrivateCfCwd(fn) {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "a2a-cf-"));
+	try {
+		fs.chmodSync(cwd, 0o700);
+		return fn(cwd);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
 }
 
 function firstStreamLine(text) {
@@ -488,10 +520,9 @@ function firstStreamLine(text) {
 function cfSpawn(dir, args, { allowFail = false } = {}) {
 	const local = path.join(dir, "node_modules", ".bin", "cf");
 	const full = cfArgs(args);
-	const cwd = cfAccountCwd();
-	const r = fs.existsSync(local)
+	const r = withPrivateCfCwd((cwd) => (fs.existsSync(local)
 		? run(local, full, { cwd, capture: true, captureStderr: true, allowFail: true })
-		: run("npx", ["--yes", "cf", ...full], { cwd, capture: true, captureStderr: true, allowFail: true });
+		: run("npx", ["--yes", cfPackageSpec(), ...full], { cwd, capture: true, captureStderr: true, allowFail: true })));
 	if (r.status !== 0 && !allowFail) die(cfCommandFailure(args, r));
 	return r;
 }
@@ -550,7 +581,7 @@ function accountsFromList(dir, { required = true } = {}) {
 function requireCfLogin(dir) {
 	const prof = cfProfile();
 	const local = fs.existsSync(path.join(dir, "node_modules", ".bin", "cf"));
-	step(`checking Cloudflare login (${local ? "cf" : "npx --yes cf"} auth whoami${prof ? ` --profile ${prof}` : ""})`);
+	step(`checking Cloudflare login (${local ? "cf" : `npx --yes ${cfPackageSpec()}`} auth whoami${prof ? ` --profile ${prof}` : ""})`);
 	const who = cfLoginJson(dir);
 	if (!who.authenticated) die((process.env.CLOUDFLARE_API_TOKEN
 		? "CLOUDFLARE_API_TOKEN is set but cf does not accept it (expired, revoked, or IP-restricted: an IP filter must allow both this host's IPv4 /32 and IPv6 /128). Check the token (setup skill, Troubleshooting: API token), then re-run init"

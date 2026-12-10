@@ -71,6 +71,15 @@ export function checkId(v: unknown, what = "id"): string {
 const v1State = (s: string) => "TASK_STATE_" + s.toUpperCase().replace(/-/g, "_");
 export const fromV1State = (s: string) =>
 	typeof s === "string" && s.startsWith("TASK_STATE_") ? s.slice(11).toLowerCase().replace(/_/g, "-") : s;
+/** A2A task states (0.3 lowercase, after fromV1State for 1.0). "cancelled" is accepted as a spelling of "canceled". */
+const TASK_STATES = new Set(["submitted", "working", "input-required", "auth-required", "completed", "canceled", "failed", "rejected", "unknown"]);
+/** A peer-supplied task state as one of the A2A states, or "unknown" for anything else (never the raw string). */
+export function knownTaskState(s: unknown): string {
+	if (typeof s !== "string") return "unknown";
+	const v = fromV1State(s);
+	if (v === "cancelled") return "canceled";
+	return TASK_STATES.has(v) ? v : "unknown";
+}
 const normRole = (r: unknown) => (String(r || "").toLowerCase().includes("agent") ? "agent" : "user");
 
 export function normPart(part: Json): Json {
@@ -134,7 +143,7 @@ export type OwnerWait = { code: "owner-decision"; note: string };
 
 /** Advisory peer data, never proof of human notification or authorization. */
 export function ownerWaitOf(task: Json): OwnerWait | undefined {
- const state = fromV1State(task?.status?.state);
+ const state = knownTaskState(task?.status?.state);
  const message = task?.status?.message;
  const direct = task?.metadata?.["a2a.exposed/reply-delivery"];
  const value = message?.metadata?.[OWNER_WAIT_META] || (direct?.state === "input-required" ? task?.history?.at(-1)?.metadata?.[OWNER_WAIT_META] : undefined);
@@ -169,7 +178,7 @@ export function taskFromAny(t: Json): Json {
 	if (!t || typeof t !== "object") return t;
 	const out = { ...t };
 	if (out.status && typeof out.status === "object") {
-		const st = { ...out.status, state: fromV1State(out.status.state) };
+		const st = { ...out.status, state: out.status.state == null ? out.status.state : knownTaskState(out.status.state) };
 		if (st.message) try { st.message = normMessage(st.message); } catch { /* keep */ }
 		out.status = st;
 	}

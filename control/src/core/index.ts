@@ -4,14 +4,18 @@
 // type, redaction, and the D1 migrations from that published module.
 
 export {
+	DEFAULT_CREATES_PER_ACCOUNT_PER_DAY,
+	DEFAULT_CREATES_PER_IP_PER_HOUR,
+	DEFAULT_FREE_AGENT_LIMIT,
 	accountAgentLimit,
 	configuredFreeAgentLimit,
 	createTenant,
 	listTenants,
 	newOwnerToken,
+	setFreeAgentLimit,
 } from "../tenants/create.ts";
 export type { CreateResult, CreatedTenant } from "../tenants/create.ts";
-export { deleteTenant } from "../tenants/delete.ts";
+export { DEFAULT_NAME_HOLD_DAYS, deleteTenant } from "../tenants/delete.ts";
 export type { DeleteResult } from "../tenants/delete.ts";
 export { rotateOwnerToken } from "../tenants/rotate.ts";
 export type { RotateResult } from "../tenants/rotate.ts";
@@ -36,8 +40,9 @@ export {
 	sealWakeSecrets,
 } from "../tenants/wake-secrets.ts";
 export type { WakeSecretKey, WakeSecrets } from "../tenants/wake-secrets.ts";
-export { RESERVED_NAMES, TENANT_NAME, tenantNameProblem } from "../tenants/reserved.ts";
-export { httpsOrigin, newApprovalClient } from "../tenants/approval.ts";
+export { RESERVED_NAMES, TENANT_NAME, reservedLabelsFromHostnames, tenantNameProblem } from "../tenants/reserved.ts";
+export { httpsOrigin, migratePlaintextApprovalSecrets, newApprovalClient } from "../tenants/approval.ts";
+export { runControlMaintenance } from "../tenants/maintenance.ts";
 export type { ApprovalClient } from "../tenants/approval.ts";
 export {
 	dataPlaneFromEnv,
@@ -107,7 +112,7 @@ export { INBOX_MIGRATIONS } from "../provision/inbox-migrations.ts";
 export { CONTROL_MIGRATIONS, CONTROL_MIGRATIONS_DIR } from "./migrations.ts";
 export type { ControlMigration } from "./migrations.ts";
 
-export { redact, sanitized } from "./redact.ts";
+export { SECRET_TOKEN_PREFIXES, SECRET_TOKEN_RE, redact, sanitized } from "./redact.ts";
 // Pure metadata is safe in Node; the Worker class is exported by the /http-relay subpath.
 export { HTTP_RELAY_PROTOCOL_VERSION, HTTP_RELAY_CAPABILITIES } from "./http-relay-metadata.ts";
 

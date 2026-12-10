@@ -134,6 +134,9 @@ test("#469: a verified card delivers through the one outbound alias at that addr
 	// The state a verified address announcement leaves: card_url is written only after the card proved the key.
 	await w.bob.db.prepare("UPDATE peers SET card_url = ? WHERE label = ?").bind(ALICE_CARD, y.label).run();
 	const taskId = await w.sendToBob(y.access, "question", "ctx-469-verified");
+	await w.alice.db.prepare(
+		"INSERT INTO outbound (task_id, context_id, peer, endpoint, protocol, push_token_hash, sent_at, task_json) VALUES (?, ?, 'bob', 'https://bob.example.com/', '0.3', 'h', ?, '{}')",
+	).bind(taskId, "ctx-469-verified", new Date().toISOString()).run();
 	const inbox = await w.owner(w.bob.ctx, "GET", "/owner/inbox");
 	const guide = (inbox.body as any[]).find((x) => x.taskId === taskId).continuation;
 	assert.equal(guide.kind, "send");

@@ -245,7 +245,7 @@ function recordedCwds(file, command) {
 }
 
 function samePath(a, b) {
-	return fs.realpathSync(a) === fs.realpathSync(b);
+	try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return path.resolve(a) === path.resolve(b); }
 }
 
 test("init --cf-profile reads cf accounts list when whoami lists none", async (t) => {
@@ -367,7 +367,7 @@ fi
 ${body}`;
 	fs.writeFileSync(cf, script, { mode: 0o755 });
 	fs.writeFileSync(path.join(bin, "npx"), `#!/bin/bash
-if [ "$1" = "--yes" ] && [ "$2" = "cf" ]; then
+if [ "$1" = "--yes" ] && [ "$2" = "cf@1.0.0" ]; then
   shift 2
   exec ${JSON.stringify(cf)} "$@"
 fi
@@ -375,7 +375,7 @@ echo "unexpected npx $*" >&2
 exit 1
 `, { mode: 0o755 });
 	fs.writeFileSync(path.join(bin, "npm"), `#!/bin/bash
-if [ "$1" = install ]; then
+if [ "$1" = ci ]; then
   mkdir -p node_modules/cf node_modules/.bin
   cp ${JSON.stringify(cf)} node_modules/.bin/cf
   chmod +x node_modules/.bin/cf

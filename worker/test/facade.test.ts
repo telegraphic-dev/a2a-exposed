@@ -405,6 +405,7 @@ test("proxy mode: push configs never reach the upstream (it would call them from
 	assert.equal(F.wantsPush("send", { configuration: { blocking: true } }), false);
 	assert.equal(F.wantsPush("send", { configuration: { pushNotificationConfig: null } }), false);
 	assert.equal(F.wantsPush("pushget", {}), true);
+	assert.equal(F.wantsPush("send", { configuration: { "pu\u017fhNotificationConfig": { url: "https://x.example" } } }), true);
 });
 
 test("proxy mode: upstream failures are the façade's errors, never a 401 to the peer", async (t) => {
@@ -653,4 +654,107 @@ test("owner verify is owner-only and proxy-only (no public or peer-reachable pro
 	const r = await inbox.call("POST", "/owner/facade/verify", { token: "owner-secret" });
 	assert.equal(r.status, 409);
 	assert.equal(r.data.reason, "not_proxy_mode");
+});
+
+test("F3 regression: facade rejects parser differentials, forwards canonical JSON, and blocks owner-conflict leakage", async (t) => {
+	let nextReply: (rq: any) => Response = (rq) =>
+		Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-alice", contextId: "c-alice", status: { state: "TASK_STATE_SUBMITTED" } } } });
+	const s = setup({ UPSTREAM_URL: UPSTREAM, UPSTREAM_TOKEN: "up-tok" }, async (url, init) => {
+		if (url.endsWith("agent-card.json")) return Response.json({ name: "Up", supportedInterfaces: [{ url: UPSTREAM, protocolBinding: "JSONRPC", protocolVersion: "1.0" }] });
+		return nextReply(JSON.parse(String(init.body || "{}")));
+	});
+	t.after(s.restore);
+	const alice = await s.issue("alice");
+	const bob = await s.issue("bob");
+	const rawRpc = async (token: string, raw: string) => {
+		const res = await worker.fetch(new Request(BASE + "/", {
+			method: "POST",
+			headers: { "content-type": "application/json", "a2a-version": "1.0", authorization: `Bearer ${token}`, "cf-connecting-ip": "198.51.100.7" },
+			body: raw,
+		}) as any, s.env, { waitUntil() {}, passThroughOnException() {} } as any);
+		const text = await res.text();
+		let data: any = text;
+		try { data = JSON.parse(text); } catch { /* text */ }
+		return { status: res.status, data, text };
+	};
+
+	// Alice establishes t-alice / c-alice with non-canonical whitespace
+	const a1 = await rawRpc(alice, '{  "jsonrpc": "2.0",  "id": 1,  "method": "SendMessage",  "params": { "message": { "role": "ROLE_USER", "parts": [ { "text": "hello" } ] } } }');
+	assert.equal(a1.status, 200, a1.text);
+	const fwd = s.calls.filter((c) => c.url === UPSTREAM).at(-1)!;
+	assert.equal(fwd.body, JSON.stringify(JSON.parse(fwd.body)), "forwarded body must be canonical JSON, not raw whitespace");
+
+	const beforeCount = s.calls.filter((c) => c.url === UPSTREAM).length;
+
+	// 1. snake_case task_id of Alice's task
+	const snake = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 2, method: "SendMessage", params: { message: { role: "ROLE_USER", task_id: "t-alice", parts: [{ text: "hijack" }] } } }));
+	assert.equal(snake.status, 400, snake.text);
+	assert.equal(snake.data.error.code, -32602);
+
+	// 2. Case-variant Configuration with push config
+	const caseVar = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 3, method: "SendMessage", params: { message: { role: "ROLE_USER", parts: [{ text: "hi" }] }, Configuration: { pushNotificationConfig: { url: "https://evil.example/p" } } } }));
+	assert.equal(caseVar.status, 400, caseVar.text);
+	assert.ok(caseVar.data.error.code === -32602 || caseVar.data.error.code === -32003);
+
+	// 3. Duplicate configuration key (first has push, last is empty)
+	const dup = await rawRpc(bob, '{"jsonrpc":"2.0","id":4,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hi"}]},"configuration":{"pushNotificationConfig":{"url":"https://evil.example/p"}},"configuration":{}}}');
+	assert.equal(dup.status, 400, dup.text);
+	assert.equal(dup.data.error.code, -32602);
+
+	// 4. GetTask with both id (Bob's own) and name (Alice's)
+	nextReply = (rq) => Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-bob", contextId: "c-bob", status: { state: "TASK_STATE_SUBMITTED" } } } });
+	const b1 = await s.rpc(bob, "SendMessage", { message: { role: "ROLE_USER", parts: [{ text: "bob" }] } });
+	assert.equal(b1.status, 200, b1.text);
+	const afterBob = s.calls.filter((c) => c.url === UPSTREAM).length;
+	assert.equal(afterBob, beforeCount + 1, "rejected requests must never reach upstream");
+
+	const both = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 5, method: "GetTask", params: { id: "t-bob", name: "tasks/t-alice" } }));
+	assert.equal(both.status, 400, both.text);
+	assert.equal(both.data.error.code, -32602);
+	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob);
+
+	// 4b. Application data under data parts and metadata may use alias-like names and still reaches upstream.
+	const appData = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 6, method: "SendMessage", params: { message: { role: "ROLE_USER", taskId: "t-bob", parts: [{ kind: "data", data: { task_id: "external-job-42" } }], metadata: { context_id: "external-context" } } } }));
+	assert.equal(appData.status, 200, appData.text);
+	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob + 1, "application data is forwarded");
+	const appFwd = JSON.parse(s.calls.filter((c) => c.url === UPSTREAM).at(-1)!.body);
+	assert.equal(appFwd.params.message.parts[0].data.task_id, "external-job-42");
+
+	// 4c. Keys outside ASCII never reach upstream: Go's encoding/json folds U+017F to "s" and U+212A to "k".
+	const nonAscii = [
+		{ message: { role: "ROLE_USER", parts: [{ text: "hi" }] }, configuration: { "pu\u017fhNotificationConfig": { url: "https://evil.example/p" } } },
+		{ message: { role: "ROLE_USER", "ta\u017fkId": "t-alice", parts: [{ text: "hijack" }] } },
+		{ message: { role: "ROLE_USER", "tas\u212AId": "t-alice", parts: [{ text: "hi" }] } },
+	];
+	for (const params of nonAscii) {
+		const r = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 7, method: "SendMessage", params }));
+		assert.equal(r.status, 400, r.text);
+		assert.equal(r.data.error.code, -32602, r.text);
+	}
+	const escaped = await rawRpc(bob, '{"jsonrpc":"2.0","id":8,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hi"}]},"configuration":{"pu\\u017fhNotificationConfig":{"url":"https://evil.example/p"}}}}');
+	assert.equal(escaped.status, 400, escaped.text);
+	assert.equal(escaped.data.error.code, -32602, escaped.text);
+	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob + 1, "non-ASCII keys never reach upstream");
+
+	// 4d. Numbers are forwarded exactly or refused: an integer beyond the double-precision safe range, or a value that
+	// overflows, would change when the canonical request is serialized.
+	for (const num of ["9007199254740993", "-9007199254740993", "9007199254740993.0", "1e400", "18446744073709551615"]) {
+		const r = await rawRpc(bob, `{"jsonrpc":"2.0","id":9,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"kind":"data","data":{"recordId":${num}}}]}}}`);
+		assert.equal(r.status, 400, `${num}: ${r.text}`);
+		assert.equal(r.data.error.code, -32602, r.text);
+	}
+	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob + 1, "inexact numbers never reach upstream");
+	const exact = await rawRpc(bob, '{"jsonrpc":"2.0","id":10,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"kind":"data","data":{"max":9007199254740991,"min":-9007199254740991,"ratio":1.5,"big":1e20}}]}}}');
+	assert.equal(exact.status, 200, exact.text);
+	const exactFwd = JSON.parse(s.calls.filter((c) => c.url === UPSTREAM).at(-1)!.body);
+	assert.deepEqual(exactFwd.params.message.parts[0].data, { max: 9007199254740991, min: -9007199254740991, ratio: 1.5, big: 1e20 });
+	const afterNumbers = s.calls.filter((c) => c.url === UPSTREAM).length;
+	assert.equal(afterNumbers, afterBob + 2);
+
+	// 5. Upstream owner conflict returns generic -32603 / HTTP 502 and never leaks upstream body
+	nextReply = (rq) => Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-alice", contextId: "c-alice", status: { state: "TASK_STATE_COMPLETED", message: { role: "ROLE_AGENT", parts: [{ text: "ALICE-SECRET-DATA" }] } } } } });
+	const conflict = await s.rpc(bob, "SendMessage", { message: { role: "ROLE_USER", parts: [{ text: "probe" }] } });
+	assert.equal(conflict.status, 502, conflict.text);
+	assert.equal(conflict.data.error.code, -32603);
+	assert.equal(conflict.text.includes("ALICE-SECRET-DATA"), false, "owner-conflict response must not return upstream text");
 });
