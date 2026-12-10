@@ -1,0 +1,34 @@
+control/test/migrations.test.ts
+  s_5c6c40be684c7d::t_ec47a888c12dc6 208,210,217,220-228,232-233,236,244-247
+  s_5c6c40be684c7d::t_368a0aa30f9ebc 234
+control/src/tenants/push.ts
+  s_5c6c40be684c7d::t_6d7ebc88f924bc 216,247
+docs/protocol.md
+  s_5c6c40be684c7d::t_ec47a888c12dc6 362-367
+control/src/tenants/wake.ts
+  s_5c6c40be684c7d::t_ec47a888c12dc6 120,122
+  s_5c6c40be684c7d::t_6d7ebc88f924bc 2
+control/migrations/0019_tenant_domain.sql
+  s_5c6c40be684c7d::t_6d7ebc88f924bc 1-8
+control/src/tenants/delete.ts
+  s_5c6c40be684c7d::t_6d7ebc88f924bc 113
+control/src/tenants/create.ts
+  s_5c6c40be684c7d::t_6d7ebc88f924bc 153,207,247
+  s_5c6c40be684c7d::t_ec47a888c12dc6 6,152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae6d6b655942fd9857978fa5f8e2a860055be111",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
