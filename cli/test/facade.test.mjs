@@ -376,7 +376,7 @@ test("fresh init checks the login with npx cf before npm install, with no global
 	const marker = path.join(s.dir, "npm-ran");
 	fs.writeFileSync(path.join(bin, "npx"), `#!/bin/bash
 printf '%s\\n' "$*" >> ${JSON.stringify(log)}
-if [ "$1" = "--yes" ] && [ "$2" = "cf" ] && [ "$3" = "auth" ] && [ "$4" = "whoami" ]; then
+if [ "$1" = "--yes" ] && [ "$2" = "cf@1.0.0" ] && [ "$3" = "auth" ] && [ "$4" = "whoami" ]; then
   echo '{"authenticated":false}'
   exit 0
 fi
@@ -387,10 +387,10 @@ exit 1
 	fs.writeFileSync(path.join(bin, "cf"), `#!/bin/bash\necho SHOULD-NOT-RUN-GLOBAL-CF >&2\nexit 1\n`, { mode: 0o755 });
 	const r = await s.cli(["init", "--worker-name", "uptest", "--dir", path.join(s.dir, "worker")], { PATH: `${bin}:${process.env.PATH}` });
 	assert.equal(r.status, 1);
-	assert.match(r.stderr, /checking Cloudflare login \(npx --yes cf auth whoami\)/);
+	assert.match(r.stderr, /checking Cloudflare login \(npx --yes cf@1\.0\.0 auth whoami\)/);
 	assert.match(r.stderr, /not logged in to Cloudflare: run `npx cf auth login --no-browser`/);
 	assert.equal(fs.existsSync(marker), false, "npm install does not run when the login fails");
-	assert.match(fs.readFileSync(log, "utf8"), /^--yes cf auth whoami$/m);
+	assert.match(fs.readFileSync(log, "utf8"), /^--yes cf@1\.0\.0 auth whoami$/m);
 	assert.doesNotMatch(r.stderr, /SHOULD-NOT-RUN-GLOBAL-CF|ENOENT/);
 });
 
@@ -469,4 +469,31 @@ test("connect --card-url: a non-public card points at proxy mode", (t) => {
 	t.after(() => { console.error = orig; });
 	assert.equal(cardUrlToSend("http://100.101.102.103:8080/.well-known/agent-card.json", "https://inbox.example.com"), "");
 	assert.match(lines.join("\n"), /A2A endpoints accept only public https cards\)\. Peers can't call an agent there: to be reachable, expose it through a public façade/);
+});
+
+test("F15 regression: npx cf pins version from worker/package.json and runs inside a private mkdtemp dir", async (t) => {
+	const s = stubEnv(t);
+	fs.rmSync(path.join(s.dir, "worker", "node_modules"), { recursive: true, force: true });
+	const workerPkg = JSON.parse(fs.readFileSync(new URL("../../worker/package.json", import.meta.url), "utf8"));
+	const expectedSpec = `cf@${String(workerPkg.devDependencies.cf).replace(/^[~^]/, "")}`;
+	const bin = path.join(s.dir, "bin");
+	fs.mkdirSync(bin);
+	const record = path.join(s.dir, "npx-f15.json");
+	fs.writeFileSync(
+		path.join(bin, "npx"),
+		`#!${process.execPath}
+const fs = require("fs");
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), mode: fs.statSync(process.cwd()).mode & 0o777 }));
+process.stdout.write('{"authenticated":false}');
+`,
+		{ mode: 0o755 },
+	);
+	await s.cli(["init", "--worker-name", "f15test", "--dir", path.join(s.dir, "worker")], { PATH: `${bin}:${process.env.PATH}` });
+	const got = JSON.parse(fs.readFileSync(record, "utf8"));
+	assert.equal(got.argv[0], "--yes");
+	assert.equal(got.argv[1], expectedSpec, `expected pinned ${expectedSpec}, got ${got.argv[1]}`);
+	assert.notEqual(fs.realpathSync(os.tmpdir()), got.cwd, "cwd must not be shared os.tmpdir()");
+	assert.ok(path.basename(got.cwd).startsWith("a2a-cf-"), `expected private mkdtemp dir, got ${got.cwd}`);
+	assert.equal(got.mode, 0o700, `expected 0700 private cwd, got 0${got.mode.toString(8)}`);
+	assert.equal(fs.existsSync(got.cwd), false, "temporary mkdtemp dir must be removed after cf exits");
 });
