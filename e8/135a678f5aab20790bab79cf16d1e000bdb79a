@@ -1,0 +1,30 @@
+control/migrations/0016_tenant_limits_and_rate.sql
+  h_9cdf39679e9fc6 1-28
+control/src/core/index.ts
+  h_9cdf39679e9fc6 7-9,15
+control/src/core/ip.ts
+  h_9cdf39679e9fc6 1-61
+control/src/core/migrations.ts
+  h_9cdf39679e9fc6 18,44
+control/src/env.ts
+  h_9cdf39679e9fc6 31
+control/src/tenants/create.ts
+  h_9cdf39679e9fc6 3,20-29,31,33-42,45-47,49,51,56-72,99-106,120-138,142,154-158,173-174
+control/test/core-contract.test.ts
+  h_9cdf39679e9fc6 175
+control/test/tenants.test.ts
+  h_9cdf39679e9fc6 91,97,159,162,166-168,265-314
+control/test/workers/wake-outbox.test.ts
+  h_9cdf39679e9fc6 6,17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e8135a678f5aab20790bab79cf16d1e000bdb79a",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
