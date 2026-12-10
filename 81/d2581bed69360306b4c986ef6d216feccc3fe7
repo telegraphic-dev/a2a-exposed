@@ -1,0 +1,34 @@
+cli/test/reply-history.test.mjs
+  h_9cdf39679e9fc6 128-183,187,189
+cli/lib/pair.mjs
+  h_9cdf39679e9fc6 9,180-181,184-187,189,199-201,203-205
+cli/lib/untrusted.mjs
+  h_9cdf39679e9fc6 1-39
+cli/lib/address.mjs
+  h_9cdf39679e9fc6 7,141-142
+worker/src/mcp-portable-skills-catalog.json
+  h_9cdf39679e9fc6 80-81,90-91,126,128
+docs/security.md
+  h_9cdf39679e9fc6 43
+skills/a2a-exposed/references/messaging.md
+  h_9cdf39679e9fc6 3
+docs/cli.md
+  h_9cdf39679e9fc6 258,263
+cli/lib/commands.mjs
+  h_9cdf39679e9fc6 4,191,225,228-233,235,241,243-244,246,288,290,292-299,317,319,321-322,328,470,473
+skills/a2a-exposed/SKILL.md
+  h_9cdf39679e9fc6 79,81-82
+worker/src/skills-index.ts
+  h_9cdf39679e9fc6 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "81d2581bed69360306b4c986ef6d216feccc3fe7",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
