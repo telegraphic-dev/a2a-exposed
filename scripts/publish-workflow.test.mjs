@@ -58,3 +58,55 @@ test("publish workflow enforces least privilege, main-only CI gate, scriptless b
 	}
 	assert.equal((release.match(/gh release (?:view|create)/g) ?? []).length, 2);
 });
+
+test("publish workflow installs an exact npm without lifecycle scripts", () => {
+	const publish = jobBlock("publish");
+	// Commands only (a step's `run:` line or a run-block line), not release-note text.
+	const installs = [...workflow.matchAll(/^\s*(?:run:\s*)?npm (?:install|i) (?:-g|--global)\b[^\n]*/gm)].map((m) => m[0].trim());
+	assert.ok(installs.length > 0, "expected the npm upgrade step");
+	for (const line of installs) {
+		assert.match(line, /--ignore-scripts/, `${line} must pass --ignore-scripts`);
+		for (const spec of line.match(/\bnpm@\S+/g) ?? []) assert.match(spec, /^npm@\d+\.\d+\.\d+$/, `${spec} must be an exact version`);
+	}
+	// Trusted publishing needs npm 11.5.1+. Either an exact npm install or a Node line that ships it.
+	const exact = publish.match(/npm install -g --ignore-scripts npm@(\d+)\.(\d+)\.(\d+)\b/);
+	const node = publish.match(/node-version:\s*['"]?(\d+)/);
+	if (exact) {
+		const [major, minor, patch] = exact.slice(1).map(Number);
+		assert.ok(major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1))), "npm must be 11.5.1 or later");
+	} else {
+		assert.ok(node && Number(node[1]) >= 24, "publish must install an exact npm or use Node 24+");
+	}
+});
+
+test("the GitHub release waits for every publish job and nothing is allowed to fail silently", () => {
+	assert.doesNotMatch(workflow, /continue-on-error/);
+	const jobs = [...workflow.split(/^jobs:/m)[1].matchAll(/^  ([a-z0-9-]+):\n/gm)].map((m) => m[1]);
+	const publishJobs = jobs.filter((name) => name.startsWith("publish"));
+	assert.ok(publishJobs.length >= 2, publishJobs.join(","));
+	const needs = jobBlock("release").match(/needs:\s*\[([^\]]*)\]/);
+	assert.ok(needs, "release needs a list");
+	const listed = needs[1].split(",").map((s) => s.trim());
+	for (const name of publishJobs) assert.ok(listed.includes(name), `release must need ${name}`);
+});
+
+test("SHA256SUMS is described as a transfer check, not integrity protection", () => {
+	assert.match(workflow, /SHA256SUMS/);
+	for (const line of workflow.split("\n")) {
+		if (/^\s*#/.test(line)) assert.doesNotMatch(line, /integrity/i, line);
+	}
+	assert.match(workflow, /#[^\n]*SHA256SUMS[^\n]*not[^\n]*(protection|signature)/i);
+});
+
+test("the reusable skills publish workflow pins every action by commit SHA", () => {
+	const called = [...workflow.matchAll(/uses:\s*\.\/(\.github\/workflows\/[^\s#]+)/g)].map((m) => m[1]);
+	assert.ok(called.length > 0);
+	for (const file of called) {
+		const text = fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+		for (const match of text.matchAll(/uses:\s*([^\s#]+)/g)) {
+			if (match[1].startsWith("./")) continue;
+			assert.match(match[1], /^[^@]+@[0-9a-f]{40}$/, `${file}: ${match[1]} must be pinned by full commit SHA`);
+		}
+		assert.doesNotMatch(text, /continue-on-error/, file);
+	}
+});

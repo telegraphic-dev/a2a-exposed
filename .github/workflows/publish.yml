@@ -121,6 +121,8 @@ jobs:
             "a2a-exposed-control-core-${VERSION}.tgz"; do
             test -f "$TARBALLS/$pkg"
           done
+          # SHA256SUMS only catches a truncated or mixed-up artifact between jobs. It is not tamper protection or a
+          # signature: the same workflow writes and checks it. npm provenance is what ties a package to this run.
           (cd "$TARBALLS" && sha256sum *.tgz > SHA256SUMS)
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -141,8 +143,9 @@ jobs:
           node-version: 22
 
       # npm trusted publishing (OIDC, no token) needs npm 11.5.1+; Node 22 ships npm 10.
+      # Exact version, no lifecycle scripts: this job holds the id-token permission.
       - name: Upgrade npm
-        run: npm install -g npm@^11.5.1
+        run: npm install -g --ignore-scripts npm@11.21.3
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -177,8 +180,9 @@ jobs:
           publish_pkg "a2a-exposed" "a2a-exposed-${VERSION}.tgz"
           publish_pkg "@a2a-exposed/control-core" "a2a-exposed-control-core-${VERSION}.tgz"
 
+  # The GitHub release is created only after every publish job has succeeded.
   release:
-    needs: [build, publish]
+    needs: [build, publish, publish-skills]
     runs-on: ubuntu-latest
     permissions:
       contents: write # GitHub release
