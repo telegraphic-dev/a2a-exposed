@@ -359,10 +359,13 @@ two domains is two different agents with different owners, tokens and peers:
 nothing, and neither redirects to the other. The directory key is
 `tenant:<name>` on `TENANT_DOMAIN` (every agent created before there was a
 second domain) and `tenant:<name>@<domain>` on any other. Control stores the
-domain in `tenants.domain` (`''` for `TENANT_DOMAIN`, migration
-`0019_tenant_domain.sql`), sends it with each config push, and owner routes take
-the same label where they took the name. A domain is fixed when the agent is
-created. Self-hosted inboxes ignore both settings.
+domain in `tenants.domain` (`''` for `TENANT_DOMAIN`) and uses the label as the
+unique key in `tenants.name`. The unqualified name is available as
+`tenants.tenant_name`. Migrations `0019_tenant_domain.sql` and
+`0020_tenant_labels.sql` add these columns in place. Control sends the domain
+with each config push, and owner routes take
+the label. A domain is fixed when the agent is created. Self-hosted inboxes
+ignore both settings.
 The human must claim and approve before any credential is issued. That credential
 is sent as `Authorization: Bearer <access_token>` and reads only the approved
 address and status at platform `GET /api/v1/tenants`; it

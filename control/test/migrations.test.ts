@@ -205,22 +205,35 @@ test("0018 clears stored Cloudflare refresh tokens for already-ready inboxes whi
 	assert.equal(pendingGrant.refresh_enc, "v1.enc.pending");
 });
 
-test("0019 keeps every agent on the first domain and allows the same name on another domain", () => {
+test("0019 and 0020 preserve existing agents, dependent records and triggers while enabling domain labels", () => {
 	const db = new DatabaseSync(":memory:");
+	db.exec("PRAGMA foreign_keys = ON");
 	apply(db, files.filter((name) => name < "0019_tenant_domain.sql"));
 	insertUser(db, "user-a", "a@example.com");
 	insertUser(db, "user-b", "b@example.com");
 	const insert = (id: string, name: string, owner: string, domain?: string) => db.prepare(
 		`INSERT INTO tenants (id, name, owner_account_id, status, region, config_json, limits_json, approval_json, owner_token_hash, config_version, created_at, updated_at${domain === undefined ? "" : ", domain"})
 		 VALUES (?, ?, ?, 'active', 'default', '{}', '{}', '{}', 'h', 1, ?, ?${domain === undefined ? "" : ", ?"})`,
-	).run(...[id, name, owner, later, later, ...(domain === undefined ? [] : [domain])]);
+	).run(...[id, domain ? `${name}@${domain}` : name, owner, later, later, ...(domain === undefined ? [] : [domain])]);
 	insert("t1", "alice", "user-a");
 	db.prepare("INSERT INTO released_tenant_names (name, owner_account_id, released_at, hold_until) VALUES ('held', 'user-a', ?, '2099-01-01T00:00:00.000Z')").run(earlier);
+	db.exec(`
+		CREATE TABLE tenant_history (tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE);
+		CREATE TABLE tenant_observation (tenant_id TEXT NOT NULL);
+		CREATE TRIGGER tenant_observation_cleanup BEFORE DELETE ON tenants BEGIN
+		  DELETE FROM tenant_observation WHERE tenant_id = OLD.id;
+		END;
+		INSERT INTO tenant_history VALUES ('t1');
+		INSERT INTO tenant_observation VALUES ('t1');
+	`);
 
-	apply(db, ["0019_tenant_domain.sql"]);
+	apply(db, ["0019_tenant_domain.sql", "0020_tenant_labels.sql"]);
 
-	assert.deepEqual({ ...db.prepare("SELECT id, name, domain FROM tenants").get() }, { id: "t1", name: "alice", domain: "" });
+	assert.equal(db.prepare("SELECT tenant_id FROM tenant_history").get()?.tenant_id, "t1");
+	assert.equal(db.prepare("SELECT tenant_id FROM tenant_observation").get()?.tenant_id, "t1");
+	assert.deepEqual({ ...db.prepare("SELECT id, name, tenant_name, domain FROM tenants").get() }, { id: "t1", name: "alice", tenant_name: "alice", domain: "" });
 	insert("t2", "alice", "user-b", "example.net");
+	assert.deepEqual({ ...db.prepare("SELECT name, tenant_name, domain FROM tenants WHERE id = 't2'").get() }, { name: "alice@example.net", tenant_name: "alice", domain: "example.net" });
 	assert.throws(() => insert("t3", "alice", "user-b", ""), /UNIQUE constraint failed/i);
 	assert.throws(() => insert("t4", "alice", "user-a", "example.net"), /UNIQUE constraint failed/i);
 	assert.throws(() => insert("t5", "held", "user-b", ""), /name_held/);
@@ -228,4 +241,52 @@ test("0019 keeps every agent on the first domain and allows the same name on ano
 	insert("t7", "third", "user-a", "example.net");
 	assert.throws(() => insert("t8", "fourth", "user-a", "example.net"), /agent_limit/, "the free default of two agents still counts every domain");
 	assert.equal(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'tenants_owner_idx'`).get()?.name, "tenants_owner_idx");
+	assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+	db.exec("DELETE FROM tenants WHERE id = 't1'");
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tenant_history").get()?.n, 0);
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tenant_observation").get()?.n, 0);
+});
+
+test("0020 upgrades databases that already applied the original 0019", () => {
+	const db = new DatabaseSync(":memory:");
+	db.exec(`
+		PRAGMA foreign_keys = ON;
+		CREATE TABLE tenants (
+		  id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_account_id TEXT NOT NULL,
+		  created_at TEXT NOT NULL, domain TEXT NOT NULL DEFAULT '', UNIQUE (name, domain)
+		);
+		CREATE TABLE released_tenant_names (name TEXT PRIMARY KEY, owner_account_id TEXT, hold_until TEXT);
+		CREATE TABLE tenant_history (tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE);
+		INSERT INTO tenants VALUES
+		  ('primary', 'alice', 'user-a', '2026-01-01', ''),
+		  ('secondary', 'alice', 'user-b', '2026-01-01', 'example.net');
+		INSERT INTO tenant_history VALUES ('secondary');
+		INSERT INTO released_tenant_names VALUES ('held@example.net', 'user-a', '2099-01-01');
+		CREATE TRIGGER tenants_released_name_hold BEFORE INSERT ON tenants
+		WHEN EXISTS (
+		  SELECT 1 FROM released_tenant_names
+		  WHERE name = CASE WHEN NEW.domain = '' THEN NEW.name ELSE NEW.name || '@' || NEW.domain END
+		    AND owner_account_id != NEW.owner_account_id AND hold_until > NEW.created_at
+		)
+		BEGIN
+		  SELECT RAISE(ABORT, 'name_held');
+		END;
+	`);
+
+	apply(db, ["0020_tenant_labels.sql"]);
+
+	assert.deepEqual(db.prepare("SELECT id, name, tenant_name, domain FROM tenants ORDER BY id").all().map(row => ({ ...row })), [
+		{ id: "primary", name: "alice", tenant_name: "alice", domain: "" },
+		{ id: "secondary", name: "alice@example.net", tenant_name: "alice", domain: "example.net" },
+	]);
+	assert.equal(db.prepare("SELECT tenant_id FROM tenant_history").get()?.tenant_id, "secondary");
+	assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+	assert.throws(
+		() => db.exec("INSERT INTO tenants VALUES ('held', 'held@example.net', 'user-b', '2026-01-02', 'example.net')"),
+		/name_held/,
+	);
+	assert.throws(
+		() => db.exec("INSERT INTO tenants VALUES ('invalid', 'bad@other.net', 'user-b', '2026-01-02', 'example.net')"),
+		/CHECK constraint failed/i,
+	);
 });
