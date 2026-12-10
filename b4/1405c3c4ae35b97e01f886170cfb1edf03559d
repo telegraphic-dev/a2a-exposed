@@ -1,0 +1,32 @@
+CHANGELOG.md
+  h_9cdf39679e9fc6 5
+docs/security.md
+  h_9cdf39679e9fc6 82,98-99
+worker/src/index.ts
+  h_9cdf39679e9fc6 434,890-898,901-902,908-913,925,1635,1699,1707,3798
+worker/src/wake-target.ts
+  h_9cdf39679e9fc6 156-157,338-340,345,402,405,420,423
+worker/test/alarms.test.ts
+  h_9cdf39679e9fc6 12,89,92,183,189,195-201,203,214
+worker/test/doh.ts
+  h_9cdf39679e9fc6 1-8
+worker/test/egress-policy.test.ts
+  h_9cdf39679e9fc6 1-114
+worker/test/hosted-checked-egress-entry.ts
+  h_9cdf39679e9fc6 1-11
+worker/test/hosted.test.ts
+  h_9cdf39679e9fc6 17,23,26,55,57,61,1080,1082-1083,1087
+worker/test/pairing-events.test.ts
+  h_9cdf39679e9fc6 11,180,208,210-220,222-223,235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b41405c3c4ae35b97e01f886170cfb1edf03559d",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
