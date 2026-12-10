@@ -8,7 +8,7 @@ After sign-in: `list_agents`; reuse an accessible agent or agree a name and get 
 
 ## CLI prerequisites
 
-- **Node 22.18+** (`node -v`). `init`, `deploy` and `wake set` stop on older Node, because Cloudflare's `cf` CLI needs 22.18+. On Node 20, `npx -y a2a-exposed@latest` and `npx -y skills add` only print an `EBADENGINE` warning and still run (the skills CLI asks for >=22.20), so getting past the install does not mean the Node is new enough. To get Node 22 without root and without replacing the system Node, pick one:
+- **Node 22.18+** (`node -v`). `init`, `deploy` and `wake set` stop on older Node, as part of the A2A CLI's own version check. For deployments, use a version supported by the Worker toolchain, such as Node 22.23.0. On Node 20, `npx -y a2a-exposed@latest` and `npx -y skills add` only print an `EBADENGINE` warning and still run (the skills CLI asks for >=22.20), so getting past the install does not mean the Node is new enough. To get Node 22 without root and without replacing the system Node, pick one:
   - **mise** (recommended; the optional **mise** companion skill walks through it, see **Recommended companion skills** in this file):
     ```bash
     mise exec node@22 -- npx -y a2a-exposed@latest init ...   # one command on Node 22
@@ -18,7 +18,7 @@ After sign-in: `list_agents`; reuse an accessible agent or agree a name and get 
   - **nvm:** `nvm install 22 && nvm use 22`. **fnm:** `fnm install 22 && fnm use 22`.
   - **Official installer or binaries:** [nodejs.org/en/download](https://nodejs.org/en/download) (a tarball unpacked under `~/.local/opt`, with its `bin/` put first on `PATH`, needs no root).
 
-  Then `node --version` must print v22.18.0 or newer. The CLI's version error prints the same list. Local option and missing-deployment errors appear before that version check; fix the reported error and use Node 22.18+ before deploying.
+  Then `node --version` must print v22.18.0 or newer. The CLI's version error prints the same list. Local option and missing-deployment errors appear before that version check; fix the reported error and check the Worker toolchain version before deploying.
 
 
 - **Choose hosting before Cloudflare login.** Offer [hosted](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/getting-started.md#hosted-inbox) first when the human has no Cloudflare account or no preference. Hosted needs no Cloudflare login. Continue below only when the human chooses self-hosting.
