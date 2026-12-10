@@ -2,6 +2,7 @@
 // scheduled handler calls runControlMaintenance from there. Every step is idempotent.
 import type { ControlEnv } from "../env.ts";
 import { migratePlaintextApprovalSecrets } from "./approval.ts";
+import { pruneCreateRate } from "./create.ts";
 import { dataPlaneFromEnv, flushOutbox } from "./push.ts";
 
 function log(event: string, fields: Record<string, unknown>): void {
@@ -12,6 +13,7 @@ function log(event: string, fields: Record<string, unknown>): void {
  * 1. Seal any plaintext OIDC client secret still in approval_json (rows from before sealing).
  *    Rows it cannot seal (no TENANT_SECRETS_KEY, unreadable secrets_enc) stay as they are and are counted as failed.
  * 2. Push queued config to the data plane, including the versions step 1 queued.
+ * 3. Delete tenant creation rate counters whose window has ended.
  * Logs counts only, never a secret.
  */
 export async function runControlMaintenance(env: ControlEnv): Promise<void> {
@@ -20,4 +22,5 @@ export async function runControlMaintenance(env: ControlEnv): Promise<void> {
 	if (sealed.migrated || sealed.failed) log("approval_secrets_migrated", sealed);
 	const plane = dataPlaneFromEnv(env);
 	if (plane) await flushOutbox(env.DB, plane);
+	await pruneCreateRate(env.DB);
 }

@@ -23,7 +23,7 @@ async function setup() {
 	const db = openDb();
 	const pushes: TenantPush[] = [];
 	const plane: DataPlane = { async putDirectory() {}, async pushConfig(body) { pushes.push(body); return { version: body.version, applied: true }; } };
-	const created = await createTenant(db, plane, { accountId: "owner", name: "northwind" });
+	const created = await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "owner", name: "northwind" });
 	assert.equal(created.ok, true);
 	const row = () => tenantForAccount(db, "owner", "northwind");
 	const secrets = async () => { const r = (await row())!; return openWakeSecrets(platform, r.id, r.secrets_enc); };

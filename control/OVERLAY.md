@@ -6,6 +6,8 @@ An app imports the published module `@a2a-exposed/control-core`. The source entr
 
 `npm run deploy` applies `migrations/` when `CONTROL_D1_ID` or `CONTROL_D1_NAME` is set, then runs `cf deploy`. D1 is Cloudflare's SQLite database.
 
-The Worker's scheduled handler (every five minutes, when the data plane is bound) calls `runControlMaintenance(env)`. An app with its own scheduled handler calls it too, in place of a bare `flushOutbox`. Each run seals any tenant OIDC client secret still stored in plaintext in `approval_json` into `secrets_enc` (it needs `TENANT_SECRETS_KEY`), queues the new config version, and then flushes the outbox. Rows it cannot seal are left unchanged and counted in an `approval_secrets_migrated` log line. A second run changes nothing.
+The Worker's scheduled handler (every five minutes, when the data plane is bound) calls `runControlMaintenance(env)`. An app with its own scheduled handler calls it too, in place of a bare `flushOutbox`. Each run seals any tenant OIDC client secret still stored in plaintext in `approval_json` into `secrets_enc` (it needs `TENANT_SECRETS_KEY`), queues the new config version, and then flushes the outbox. Rows it cannot seal are left unchanged and counted in an `approval_secrets_migrated` log line. A second run changes nothing. It also deletes tenant creation rate counters whose window has ended.
+
+`createTenant` requires `clientIp`, the requesting client's address (for example the `cf-connecting-ip` header). An empty value returns `{ ok: false, error: "client_ip_required" }` and writes nothing. It has no `freeAgentLimit` input: a create request cannot change the deployment-wide agent cap. Set that cap from configuration with `setFreeAgentLimit` (or `FREE_AGENT_LIMIT`), and per account with the `agent_limit` column.
 
 `BRAND_NAME`, when set, is the name on the shell page. The default name is Inbox.

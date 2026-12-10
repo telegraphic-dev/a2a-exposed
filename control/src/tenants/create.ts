@@ -53,7 +53,13 @@ export async function accountAgentLimit(db: Sql, accountId: string, freeAgentLim
 
 export type CreateResult =
 	| { ok: true; tenant: CreatedTenant }
-	| { ok: false; error: "invalid_name" | "reserved_name" | "taken" | "limit" | "rate_limited" };
+	| { ok: false; error: "invalid_name" | "reserved_name" | "taken" | "limit" | "rate_limited" | "client_ip_required" };
+
+/** Delete creation rate counters whose window has ended. Uses the expires_ms index. */
+export async function pruneCreateRate(db: Sql, nowMs: number = Date.now()): Promise<number> {
+	const result = await db.prepare("DELETE FROM tenant_create_rate WHERE expires_ms <= ?").bind(nowMs).run();
+	return Number((result as { meta?: { changes?: number } }).meta?.changes ?? 0);
+}
 
 async function reserveCreateRate(db: Sql, scope: string, bucket: string, windowMs: number, nowMs: number): Promise<{ count: number; windowStart: number }> {
 	const windowStart = Math.floor(nowMs / windowMs);
@@ -95,9 +101,12 @@ export async function createTenant(
 	plane: DataPlane,
 	input: {
 		accountId: string; name: string; domain?: string; dataRegion?: string; issuer?: string; label?: string;
-		freeAgentLimit?: number | null;
-		/** Optional client IP for per-IP creation rate limiting (IPv4 /32, IPv6 /64). */
-		clientIp?: string;
+		/**
+		 * The requesting client's IP (for example `cf-connecting-ip`), bucketed for the per-IP creation limit
+		 * (IPv4 /32, IPv6 /64). Required: an empty value is refused with `client_ip_required`.
+		 * The deployment-wide agent cap is not an input; set it with `setFreeAgentLimit` from config.
+		 */
+		clientIp: string;
 		/** Override default per-account daily creation limit (default 10). */
 		maxCreatesPerAccountPerDay?: number;
 		/** Override default per-IP hourly creation limit (default 20). */
@@ -114,6 +123,8 @@ export async function createTenant(
 		eventUrl?: string; eventSecret?: string; secretsKey?: string;
 	},
 ): Promise<CreateResult> {
+	const clientIp = typeof input.clientIp === "string" ? input.clientIp.trim() : "";
+	if (!clientIp) return { ok: false, error: "client_ip_required" };
 	const name = input.name.trim().toLowerCase();
 	const derivedHosts: string[] = [];
 	if (input.issuer) derivedHosts.push(input.issuer);
@@ -141,20 +152,18 @@ export async function createTenant(
 	}
 	const acctMax = input.maxCreatesPerAccountPerDay ?? DEFAULT_CREATES_PER_ACCOUNT_PER_DAY;
 	const ipMax = input.maxCreatesPerIpPerHour ?? DEFAULT_CREATES_PER_IP_PER_HOUR;
+	await pruneCreateRate(db, nowMs);
 	const acctRate = await reserveCreateRate(db, "account", input.accountId, DAY_MS, nowMs);
 	if (acctRate.count > acctMax) {
 		await releaseCreateRate(db, "account", input.accountId, acctRate.windowStart);
 		return { ok: false, error: "rate_limited" };
 	}
-	const ipBucket = input.clientIp ? ipRateBucket(input.clientIp) : null;
-	let ipRate: { count: number; windowStart: number } | null = null;
-	if (ipBucket) {
-		ipRate = await reserveCreateRate(db, "ip", ipBucket, HOUR_MS, nowMs);
-		if (ipRate.count > ipMax) {
-			await releaseCreateRate(db, "account", input.accountId, acctRate.windowStart);
-			await releaseCreateRate(db, "ip", ipBucket, ipRate.windowStart);
-			return { ok: false, error: "rate_limited" };
-		}
+	const ipBucket = ipRateBucket(clientIp);
+	const ipRate = await reserveCreateRate(db, "ip", ipBucket, HOUR_MS, nowMs);
+	if (ipRate.count > ipMax) {
+		await releaseCreateRate(db, "account", input.accountId, acctRate.windowStart);
+		await releaseCreateRate(db, "ip", ipBucket, ipRate.windowStart);
+		return { ok: false, error: "rate_limited" };
 	}
 
 	const id = crypto.randomUUID();
@@ -177,11 +186,6 @@ export async function createTenant(
 	const client = rawClient && secretsEnc ? rawClient : null;
 	const approval = client?.approval ?? {};
 	const version = 1;
-	// Only update control_settings when an explicit finite limit is provided; never overwrite
-	// an existing cap with null when callers omit freeAgentLimit.
-	if (typeof input.freeAgentLimit === "number" && Number.isSafeInteger(input.freeAgentLimit) && input.freeAgentLimit >= 0) {
-		await setFreeAgentLimit(db, input.freeAgentLimit);
-	}
 	try {
 		await db.batch([
 			db.prepare(
@@ -198,7 +202,7 @@ export async function createTenant(
 		]);
 	} catch (error) {
 		await releaseCreateRate(db, "account", input.accountId, acctRate.windowStart);
-		if (ipBucket && ipRate) await releaseCreateRate(db, "ip", ipBucket, ipRate.windowStart);
+		await releaseCreateRate(db, "ip", ipBucket, ipRate.windowStart);
 		const message = String(error);
 		if (message.includes("agent_limit")) return { ok: false, error: "limit" };
 		if (message.includes("name_held") || /unique|constraint/i.test(message)) return { ok: false, error: "taken" };

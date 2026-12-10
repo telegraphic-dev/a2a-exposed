@@ -54,7 +54,7 @@ function simultaneousReads() {
 for (const testedVersion of [false, true]) {
 	it(`returns conflict for a losing CAS while winner delivery is pending (expectedVersion=${testedVersion})`, async () => {
 		const input = { ...baseInput, name: testedVersion ? "northwind-tested" : "northwind-plain" };
-		expect((await createTenant(db, plane, input)).ok).toBe(true);
+		expect((await createTenant(db, plane, { ...input, clientIp: "198.51.100.7" })).ok).toBe(true);
 		const initial = (await tenantForAccount(db, input.accountId, input.name))!;
 		const synchronized = simultaneousReads();
 		const release = deferred();
@@ -91,7 +91,7 @@ for (const testedVersion of [false, true]) {
 
 it("rolls back the tenant update when enqueue fails, preserving the database error", async () => {
 	const input = { ...baseInput, name: "southwind" };
-	await createTenant(db, plane, input);
+	await createTenant(db, plane, { ...input, clientIp: "198.51.100.7" });
 	const initial = await tenantForAccount(db, input.accountId, input.name);
 	await db.prepare("CREATE TRIGGER reject_wake_enqueue BEFORE INSERT ON config_outbox BEGIN SELECT RAISE(ABORT, 'test_enqueue_failure'); END").run();
 	let pushes = 0;
@@ -107,7 +107,7 @@ it("rolls back the tenant update when enqueue fails, preserving the database err
 
 it("keeps a committed enqueue after push failure and delivers it on retry", async () => {
 	const input = { ...baseInput, name: "eastwind" };
-	await createTenant(db, plane, input);
+	await createTenant(db, plane, { ...input, clientIp: "198.51.100.7" });
 	const initial = (await tenantForAccount(db, input.accountId, input.name))!;
 	const failing: DataPlane = { ...plane, async pushConfig() { throw new Error("dummy push failure"); } };
 	await expect(saveWakeSettings(db, failing, "", input)).resolves.toEqual({ ok: true });
