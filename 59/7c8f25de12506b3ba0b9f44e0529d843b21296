@@ -1,0 +1,20 @@
+docs/security.md
+  h_9cdf39679e9fc6 17
+worker/src/index.ts
+  h_9cdf39679e9fc6 3513-3518,3522-3526,3922-3932,3938-3958,3960,3970-3972,4630-4641,4645-4661,4666-4669
+worker/test/mcp.test.ts
+  h_9cdf39679e9fc6 1429-1460
+worker/test/pairing.test.ts
+  h_9cdf39679e9fc6 1461-1488
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "597c8f25de12506b3ba0b9f44e0529d843b21296",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
