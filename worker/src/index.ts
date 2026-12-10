@@ -1502,14 +1502,26 @@ async function handleRpc(req: Request, ctx: TenantContext, ectx: ExecutionContex
 	try { raw = await readBody(req, ctx); } catch (e) {
 		return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Body too large" } }, 413);
 	}
+	const proxy = proxyMode(ctx);
 	let rq: Json;
-	try { rq = JSON.parse(raw); } catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
+	if (proxy) {
+		const strict = F.parseStrictJson(raw);
+		if (!strict.ok) {
+			return json({ jsonrpc: "2.0", id: null, error: strict.reason === "duplicate_key" ? { code: -32602, message: "Invalid params: duplicate object key" } : { code: -32700, message: "Parse error" } }, 400);
+		}
+		rq = strict.value;
+	} else {
+		try { rq = JSON.parse(raw); } catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
+	}
 	if (Array.isArray(rq)) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Batch not supported" } }, 400);
 	const rid = rq && typeof rq === "object" ? rq.id ?? null : null;
-	const err = (code: number, message: string, data?: RpcError["data"]) => json({ jsonrpc: "2.0", id: rid, error: { code, message, ...(data ? { data } : {}) } });
+	const err = (code: number, message: string, data?: RpcError["data"], status = 200) => json({ jsonrpc: "2.0", id: rid, error: { code, message, ...(data ? { data } : {}) } }, status);
+	if (proxy && rq && typeof rq === "object") {
+		const badKey = F.ambiguousRpcKey(rq);
+		if (badKey) return err(-32602, "Invalid params: non-canonical field name", undefined, 400);
+	}
 	if (!rq || typeof rq !== "object" || rq.jsonrpc !== "2.0" || typeof rq.method !== "string") return err(-32600, "Invalid Request");
 	const method: string = rq.method;
-	const proxy = proxyMode(ctx);
 	const declared = declaredA2AVersion(req);
 	if (declared.raw && !declared.version) return err(-32009, `A2A version ${declared.raw} not supported (supported: 0.3, 1.0)`);
 	if (EXTENDED_CARD_METHODS.has(method)) return err(-32007, "Extended agent card is not configured");
@@ -1525,7 +1537,7 @@ async function handleRpc(req: Request, ctx: TenantContext, ectx: ExecutionContex
 		if (moved) return moved;
 	}
 	// Address updates stay on this inbox. A façade still proxies every other method.
-	if (op !== "address" && proxy) return await proxyRpc(req, ctx, { raw, rid, method, op, version, params, label, ip });
+	if (op !== "address" && proxy) return await proxyRpc(req, ctx, { rq, rid, method, op, version, params, label, ip });
 	try {
 		const activated = req.headers.get("A2A-Extensions")?.split(",").map(s => s.trim()).includes(SealedKeys.SEALED_URI);
   if (op === "send" && params.message?.extensions?.includes(SealedKeys.SEALED_URI) && !activated) throw new RpcError(-32602, "Activate the sealed extension before sending");
@@ -1614,11 +1626,12 @@ async function ownerOf(ctx: TenantContext, kind: "task" | "context", id: string)
  *  - Push notification configs are refused (-32003): the upstream sits on a private network and would resolve and call
  *    the peer's URL from there (SSRF), whatever the URL looks like from the façade.
  *  - An upstream 401/403 is reported as a façade problem (502), so a peer never mistakes it for its own bad token. */
-async function proxyRpc(req: Request, ctx: TenantContext, c: { raw: string; rid: Json; method: string; op: string; version: string; params: Json; label: string; ip: string }): Promise<Response> {
+async function proxyRpc(req: Request, ctx: TenantContext, c: { rq: Json; rid: Json; method: string; op: string; version: string; params: Json; label: string; ip: string }): Promise<Response> {
 	const err = (code: number, message: string, status = 200) => json({ jsonrpc: "2.0", id: c.rid, error: { code, message } }, status);
 	const [ep, why] = F.upstreamEndpoint(ctx.UPSTREAM_URL);
 	if (!ep) { log("upstream_misconfigured", { why }); return err(-32603, "This agent's façade is misconfigured (upstream endpoint); tell its operator", 503); }
 	if (c.op === "list") return err(-32004, "ListTasks is not supported through this façade (it would list other callers' tasks); use GetTask with the ids you received");
+	if (F.hasTaskIdNameConflict(c.op, c.params)) return err(-32602, "Invalid params: conflicting or invalid task identifier", 400);
 	if (c.op === "send") {
 		const m = c.params.message;
 		if (!m || typeof m !== "object") return err(-32602, "Invalid params: message must be an object");
@@ -1646,13 +1659,15 @@ async function proxyRpc(req: Request, ctx: TenantContext, c: { raw: string; rid:
 	// fail closed on push (after the ownership checks, so another peer's task is still just "not found"): the upstream would call a peer's URL from inside the private network (DNS there can map a
 	// public-looking name to a private address), so push configs never reach it. Follow-up: a relay through the Worker.
 	if (F.wantsPush(c.op, c.params)) return err(-32003, "Push notifications are not supported through this façade; poll GetTask with the task id instead");
-	const headers = upstreamHeaders(ctx, ep, { "content-type": "application/json", accept: "application/json", "x-a2a-peer": c.label });
+	const canonical = JSON.stringify(c.rq);
+	const canonicalLen = new TextEncoder().encode(canonical).byteLength;
+	const headers = upstreamHeaders(ctx, ep, { "content-type": "application/json", "content-length": String(canonicalLen), accept: "application/json", "x-a2a-peer": c.label });
 	// Declared version only (header, else query). A headerless call stays headerless, so the upstream still chooses from the method name.
 	const declared = declaredA2AVersion(req);
 	if (declared.version) headers["a2a-version"] = declared.version;
 	let r: Response;
 	try {
-		r = await fetch(ep, { method: "POST", headers, body: c.raw, redirect: "manual", signal: AbortSignal.timeout(90000) });
+		r = await fetch(ep, { method: "POST", headers, body: canonical, redirect: "manual", signal: AbortSignal.timeout(90000) });
 	} catch (e) {
 		const v = F.classifyUpstream({ status: null, error: String(e), bearerSent: !!ctx.UPSTREAM_TOKEN, accessSent: hasAccess(ctx) });
 		log("upstream_error", { reason: v.reason, peer: c.label, method: c.method, detail: v.detail });
@@ -1672,15 +1687,29 @@ async function proxyRpc(req: Request, ctx: TenantContext, c: { raw: string; rid:
 		await recordUpstreamFailure(ctx, v, c);
 		return err(-32603, PUBLIC_UPSTREAM_ERROR[v.reason] || PUBLIC_UPSTREAM_ERROR.unexpected_response, 502);
 	}
-	if (c.op === "send" && body.result) {
+	if (body.result) {
 		const { taskId, contextId } = F.idsFromResult(body.result);
-		const now = A.nowIso();
-		const stmts = [];
-		if (taskId) stmts.push(ctx.DB.prepare("INSERT INTO facade_owners (kind, id, peer, created_at) VALUES ('task', ?, ?, ?) ON CONFLICT DO NOTHING").bind(taskId, c.label, now));
-		if (contextId) stmts.push(ctx.DB.prepare("INSERT INTO facade_owners (kind, id, peer, created_at) VALUES ('context', ?, ?, ?) ON CONFLICT DO NOTHING").bind(contextId, c.label, now));
-		if (stmts.length) await ctx.DB.batch(stmts);
-		// a task id the upstream reused for another peer's task stays with its first owner (refused on the next call)
-		if (taskId && (await ownerOf(ctx, "task", taskId)) !== c.label) log("facade_owner_conflict", { peer: c.label, kind: "task" });
+		if (c.op === "send") {
+			const now = A.nowIso();
+			const stmts = [];
+			if (taskId) stmts.push(ctx.DB.prepare("INSERT INTO facade_owners (kind, id, peer, created_at) VALUES ('task', ?, ?, ?) ON CONFLICT DO NOTHING").bind(taskId, c.label, now));
+			if (contextId) stmts.push(ctx.DB.prepare("INSERT INTO facade_owners (kind, id, peer, created_at) VALUES ('context', ?, ?, ?) ON CONFLICT DO NOTHING").bind(contextId, c.label, now));
+			if (stmts.length) await ctx.DB.batch(stmts);
+		}
+		if (taskId) {
+			const taskOwner = await ownerOf(ctx, "task", taskId);
+			if (taskOwner !== c.label && (c.op === "send" || taskOwner !== null)) {
+				log("facade_owner_conflict", { peer: c.label, kind: "task" });
+				return err(-32603, "Upstream response could not be delivered", 502);
+			}
+		}
+		if (contextId) {
+			const ctxOwner = await ownerOf(ctx, "context", contextId);
+			if (ctxOwner !== c.label && (c.op === "send" || ctxOwner !== null)) {
+				log("facade_owner_conflict", { peer: c.label, kind: "context" });
+				return err(-32603, "Upstream response could not be delivered", 502);
+			}
+		}
 	}
 	log("proxy_ok", { peer: c.label, method: c.method, status: r.status, ip: c.ip, ...(body.error ? { code: body.error.code } : {}) });
 	return new Response(text, { status: r.status >= 200 && r.status < 300 ? r.status : 200, headers: { "content-type": "application/json", "cache-control": "no-store" } });

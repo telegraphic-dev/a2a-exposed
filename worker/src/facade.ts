@@ -236,11 +236,198 @@ export function idsFromResult(result: Json): { taskId?: string; contextId?: stri
 /** The task a JSON-RPC call (other than SendMessage) is about, from the 1.0 or 0.3 params shapes. */
 export function taskIdOf(op: string, p: Json): unknown {
 	if (!p || typeof p !== "object") return undefined;
-	const fromName = (n: unknown) => (typeof n === "string" && n.startsWith("tasks/") ? n.split("/")[1] : undefined);
-	if (op === "get" || op === "cancel") return p.id ?? fromName(p.name);
+	const fromName = (n: unknown) => {
+		if (typeof n !== "string" || !n.startsWith("tasks/")) return undefined;
+		const rest = n.slice("tasks/".length);
+		return rest && !rest.includes("/") ? rest : undefined;
+	};
+	if (op === "get" || op === "cancel") {
+		if (p.id !== undefined && p.name !== undefined) return undefined;
+		return p.id ?? fromName(p.name);
+	}
 	if (op === "pushset") return p.taskId ?? fromName(p.parent);
 	// pushget / pushlist / pushdel: 1.0 { taskId, id }, 0.3 { id: taskId, pushNotificationConfigId }
 	return p.taskId ?? fromName(p.parent) ?? fromName(p.name) ?? p.id;
+}
+
+/** Strict RFC 8259 JSON parser that rejects duplicate object keys at any depth (including escaped aliases). */
+export function parseStrictJson(raw: string): { ok: true; value: Json } | { ok: false; reason: "parse" | "duplicate_key" } {
+	let i = 0;
+	const len = raw.length;
+	const ws = () => {
+		while (i < len) {
+			const c = raw.charCodeAt(i);
+			if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) i++;
+			else break;
+		}
+	};
+	const parseString = (): string => {
+		if (raw.charCodeAt(i) !== 0x22) throw new SyntaxError("str");
+		const start = i;
+		i++;
+		while (i < len) {
+			const c = raw.charCodeAt(i);
+			if (c === 0x22) {
+				i++;
+				return JSON.parse(raw.slice(start, i));
+			}
+			if (c === 0x5c) {
+				i++;
+				if (i >= len) throw new SyntaxError("esc");
+				if (raw.charCodeAt(i) === 0x75) i += 5;
+				else i++;
+				continue;
+			}
+			if (c < 0x20) throw new SyntaxError("ctl");
+			i++;
+		}
+		throw new SyntaxError("unterminated");
+	};
+	let duplicate = false;
+	const parseValue = (depth: number): Json => {
+		if (depth > 64) throw new SyntaxError("depth");
+		ws();
+		if (i >= len) throw new SyntaxError("eof");
+		const c = raw.charCodeAt(i);
+		if (c === 0x7b) { // {
+			i++;
+			const obj: Record<string, Json> = {};
+			const seen = new Set<string>();
+			ws();
+			if (i < len && raw.charCodeAt(i) === 0x7d) { i++; return obj; }
+			for (;;) {
+				ws();
+				const key = parseString();
+				if (seen.has(key)) { duplicate = true; throw new Error("duplicate_key"); }
+				seen.add(key);
+				ws();
+				if (raw.charCodeAt(i) !== 0x3a) throw new SyntaxError("colon");
+				i++;
+				const val = parseValue(depth + 1);
+				Object.defineProperty(obj, key, { value: val, enumerable: true, writable: true, configurable: true });
+				ws();
+				const next = raw.charCodeAt(i);
+				if (next === 0x7d) { i++; return obj; }
+				if (next !== 0x2c) throw new SyntaxError("comma");
+				i++;
+			}
+		}
+		if (c === 0x5b) { // [
+			i++;
+			const arr: Json[] = [];
+			ws();
+			if (i < len && raw.charCodeAt(i) === 0x5d) { i++; return arr; }
+			for (;;) {
+				arr.push(parseValue(depth + 1));
+				ws();
+				const next = raw.charCodeAt(i);
+				if (next === 0x5d) { i++; return arr; }
+				if (next !== 0x2c) throw new SyntaxError("comma");
+				i++;
+			}
+		}
+		if (c === 0x22) return parseString();
+		if (c === 0x74 && raw.startsWith("true", i)) { i += 4; return true; }
+		if (c === 0x66 && raw.startsWith("false", i)) { i += 5; return false; }
+		if (c === 0x6e && raw.startsWith("null", i)) { i += 4; return null; }
+		const start = i;
+		if (raw.charCodeAt(i) === 0x2d) i++;
+		if (i >= len) throw new SyntaxError("num");
+		if (raw.charCodeAt(i) === 0x30) i++;
+		else if (raw.charCodeAt(i) >= 0x31 && raw.charCodeAt(i) <= 0x39) {
+			while (i < len && raw.charCodeAt(i) >= 0x30 && raw.charCodeAt(i) <= 0x39) i++;
+		} else throw new SyntaxError("num");
+		if (i < len && raw.charCodeAt(i) === 0x2e) {
+			i++;
+			if (i >= len || raw.charCodeAt(i) < 0x30 || raw.charCodeAt(i) > 0x39) throw new SyntaxError("frac");
+			while (i < len && raw.charCodeAt(i) >= 0x30 && raw.charCodeAt(i) <= 0x39) i++;
+		}
+		if (i < len && (raw.charCodeAt(i) === 0x65 || raw.charCodeAt(i) === 0x45)) {
+			i++;
+			if (i < len && (raw.charCodeAt(i) === 0x2b || raw.charCodeAt(i) === 0x2d)) i++;
+			if (i >= len || raw.charCodeAt(i) < 0x30 || raw.charCodeAt(i) > 0x39) throw new SyntaxError("exp");
+			while (i < len && raw.charCodeAt(i) >= 0x30 && raw.charCodeAt(i) <= 0x39) i++;
+		}
+		return JSON.parse(raw.slice(start, i));
+	};
+	try {
+		const value = parseValue(0);
+		ws();
+		if (i !== len) return { ok: false, reason: "parse" };
+		return { ok: true, value };
+	} catch {
+		return { ok: false, reason: duplicate ? "duplicate_key" : "parse" };
+	}
+}
+
+const DEEP_CANONICAL_KEYS = new Map<string, string>([
+	["taskid", "taskId"],
+	["contextid", "contextId"],
+	["referencetaskids", "referenceTaskIds"],
+	["configuration", "configuration"],
+	["pushnotificationconfig", "pushNotificationConfig"],
+	["taskpushnotificationconfig", "taskPushNotificationConfig"],
+	["pushnotificationconfigid", "pushNotificationConfigId"],
+	["returnimmediately", "returnImmediately"],
+	["historylength", "historyLength"],
+]);
+
+const PROTOCOL_LEVEL_KEYS = new Map<string, string>([
+	["jsonrpc", "jsonrpc"],
+	["id", "id"],
+	["method", "method"],
+	["params", "params"],
+	["message", "message"],
+	["name", "name"],
+	["parent", "parent"],
+	["blocking", "blocking"],
+	["metadata", "metadata"],
+]);
+
+/**
+ * Returns the first offending key if the parsed JSON-RPC object contains a case-variant or
+ * snake_case alias of a known A2A/JSON-RPC protocol field (e.g. `task_id`, `Configuration`,
+ * `push_notification_config`). Returns null when clean.
+ */
+export function ambiguousRpcKey(value: Json): string | null {
+	const checkObj = (v: Json, protocolLevel: boolean, depth: number): string | null => {
+		if (depth > 64 || !v || typeof v !== "object") return null;
+		if (Array.isArray(v)) {
+			for (const item of v) {
+				const bad = checkObj(item, false, depth + 1);
+				if (bad) return bad;
+			}
+			return null;
+		}
+		for (const [k, child] of Object.entries(v)) {
+			const compact = k.toLowerCase().replace(/_/g, "");
+			const deepCanon = DEEP_CANONICAL_KEYS.get(compact);
+			if (deepCanon && k !== deepCanon) return k;
+			if (protocolLevel) {
+				const protoCanon = PROTOCOL_LEVEL_KEYS.get(compact);
+				if (protoCanon && k !== protoCanon) return k;
+			}
+			const childIsProtocol = protocolLevel && (k === "params" || k === "message" || k === "configuration");
+			const bad = checkObj(child, childIsProtocol, depth + 1);
+			if (bad) return bad;
+		}
+		return null;
+	};
+	return checkObj(value, true, 0);
+}
+
+/** True when a GetTask/CancelTask/SubscribeToTask call carries both `id` and `name`, or an ambiguous `name`. */
+export function hasTaskIdNameConflict(op: string, p: Json): boolean {
+	if (!p || typeof p !== "object") return false;
+	if (op === "get" || op === "cancel" || op === "stream") {
+		if (p.id !== undefined && p.name !== undefined) return true;
+		if (p.name !== undefined) {
+			if (typeof p.name !== "string" || !p.name.startsWith("tasks/")) return true;
+			const rest = p.name.slice("tasks/".length);
+			if (!rest || rest.includes("/")) return true;
+		}
+	}
+	return false;
 }
 
 /** The request asks the upstream for push notifications: a push config call, or SendMessage with a push config in

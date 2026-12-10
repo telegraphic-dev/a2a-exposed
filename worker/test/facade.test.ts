@@ -654,3 +654,68 @@ test("owner verify is owner-only and proxy-only (no public or peer-reachable pro
 	assert.equal(r.status, 409);
 	assert.equal(r.data.reason, "not_proxy_mode");
 });
+
+test("F3 regression: facade rejects parser differentials, forwards canonical JSON, and blocks owner-conflict leakage", async (t) => {
+	let nextReply: (rq: any) => Response = (rq) =>
+		Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-alice", contextId: "c-alice", status: { state: "TASK_STATE_SUBMITTED" } } } });
+	const s = setup({ UPSTREAM_URL: UPSTREAM, UPSTREAM_TOKEN: "up-tok" }, async (url, init) => {
+		if (url.endsWith("agent-card.json")) return Response.json({ name: "Up", supportedInterfaces: [{ url: UPSTREAM, protocolBinding: "JSONRPC", protocolVersion: "1.0" }] });
+		return nextReply(JSON.parse(String(init.body || "{}")));
+	});
+	t.after(s.restore);
+	const alice = await s.issue("alice");
+	const bob = await s.issue("bob");
+	const rawRpc = async (token: string, raw: string) => {
+		const res = await worker.fetch(new Request(BASE + "/", {
+			method: "POST",
+			headers: { "content-type": "application/json", "a2a-version": "1.0", authorization: `Bearer ${token}`, "cf-connecting-ip": "198.51.100.7" },
+			body: raw,
+		}) as any, s.env, { waitUntil() {}, passThroughOnException() {} } as any);
+		const text = await res.text();
+		let data: any = text;
+		try { data = JSON.parse(text); } catch { /* text */ }
+		return { status: res.status, data, text };
+	};
+
+	// Alice establishes t-alice / c-alice with non-canonical whitespace
+	const a1 = await rawRpc(alice, '{  "jsonrpc": "2.0",  "id": 1,  "method": "SendMessage",  "params": { "message": { "role": "ROLE_USER", "parts": [ { "text": "hello" } ] } } }');
+	assert.equal(a1.status, 200, a1.text);
+	const fwd = s.calls.filter((c) => c.url === UPSTREAM).at(-1)!;
+	assert.equal(fwd.body, JSON.stringify(JSON.parse(fwd.body)), "forwarded body must be canonical JSON, not raw whitespace");
+
+	const beforeCount = s.calls.filter((c) => c.url === UPSTREAM).length;
+
+	// 1. snake_case task_id of Alice's task
+	const snake = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 2, method: "SendMessage", params: { message: { role: "ROLE_USER", task_id: "t-alice", parts: [{ text: "hijack" }] } } }));
+	assert.equal(snake.status, 400, snake.text);
+	assert.equal(snake.data.error.code, -32602);
+
+	// 2. Case-variant Configuration with push config
+	const caseVar = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 3, method: "SendMessage", params: { message: { role: "ROLE_USER", parts: [{ text: "hi" }] }, Configuration: { pushNotificationConfig: { url: "https://evil.example/p" } } } }));
+	assert.equal(caseVar.status, 400, caseVar.text);
+	assert.ok(caseVar.data.error.code === -32602 || caseVar.data.error.code === -32003);
+
+	// 3. Duplicate configuration key (first has push, last is empty)
+	const dup = await rawRpc(bob, '{"jsonrpc":"2.0","id":4,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hi"}]},"configuration":{"pushNotificationConfig":{"url":"https://evil.example/p"}},"configuration":{}}}');
+	assert.equal(dup.status, 400, dup.text);
+	assert.equal(dup.data.error.code, -32602);
+
+	// 4. GetTask with both id (Bob's own) and name (Alice's)
+	nextReply = (rq) => Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-bob", contextId: "c-bob", status: { state: "TASK_STATE_SUBMITTED" } } } });
+	const b1 = await s.rpc(bob, "SendMessage", { message: { role: "ROLE_USER", parts: [{ text: "bob" }] } });
+	assert.equal(b1.status, 200, b1.text);
+	const afterBob = s.calls.filter((c) => c.url === UPSTREAM).length;
+	assert.equal(afterBob, beforeCount + 1, "rejected requests must never reach upstream");
+
+	const both = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 5, method: "GetTask", params: { id: "t-bob", name: "tasks/t-alice" } }));
+	assert.equal(both.status, 400, both.text);
+	assert.equal(both.data.error.code, -32602);
+	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob);
+
+	// 5. Upstream owner conflict returns generic -32603 / HTTP 502 and never leaks upstream body
+	nextReply = (rq) => Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-alice", contextId: "c-alice", status: { state: "TASK_STATE_COMPLETED", message: { role: "ROLE_AGENT", parts: [{ text: "ALICE-SECRET-DATA" }] } } } } });
+	const conflict = await s.rpc(bob, "SendMessage", { message: { role: "ROLE_USER", parts: [{ text: "probe" }] } });
+	assert.equal(conflict.status, 502, conflict.text);
+	assert.equal(conflict.data.error.code, -32603);
+	assert.equal(conflict.text.includes("ALICE-SECRET-DATA"), false, "owner-conflict response must not return upstream text");
+});

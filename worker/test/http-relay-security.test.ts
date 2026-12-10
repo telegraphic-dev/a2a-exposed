@@ -111,7 +111,7 @@ test("security: DO revocation CAS refuses stale generations without erasing rota
 	} finally { await mf.dispose(); }
 });
 
-test("security: authenticated DO admission blocks push before dispatch and preserves ordinary RPC bytes", { timeout: 30000 }, async () => {
+test("security: authenticated DO admission blocks push before dispatch and forwards canonical JSON", { timeout: 30000 }, async () => {
 	const mf = await relayRuntime(); let socket: any;
 	try {
 		const ns = await mf.getDurableObjectNamespace("HTTP_RELAY"), stub = ns.get(ns.idFromName("admission"));
@@ -142,7 +142,7 @@ test("security: authenticated DO admission blocks push before dispatch and prese
 		const raw = '{ "jsonrpc":"2.0", "id":"unaltered", "method":"tasks/get", "params":{"id":"own-task"} }\n';
 		assert.equal((await forward(raw)).status, 204);
 		const requests = frames.filter(f => f.type === "request"); assert.equal(requests.length, 1);
-		assert.equal(Buffer.from(requests[0].body, "base64").toString(), raw);
+		assert.equal(Buffer.from(requests[0].body, "base64").toString(), JSON.stringify(JSON.parse(raw)));
 		assert.deepEqual(requests[0].headers, [["authorization", "Bearer dummy-app"], ["content-type", "application/json"]]);
 	} finally { socket?.close(); await mf.dispose(); }
 });
