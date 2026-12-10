@@ -4542,9 +4542,11 @@ async function checkAuthorize(ctx: TenantContext, q: Record<string, string>, ip:
 	const redirect = params.redirect_uri || (uris.length === 1 ? uris[0] : "");
 	if (!redirect || !M.redirectMatches(uris, redirect)) return { fatal: "The redirect address doesn't match what this client registered.", params };
 	params.redirect_uri = redirect;
+	if (params.response_type !== "code") return { fatal: "Unsupported authorization request (response_type must be code).", params };
+	if (params.code_challenge_method !== "S256" || !M.validChallenge(params.code_challenge)) {
+		return { fatal: "PKCE with code_challenge_method=S256 is required.", params };
+	}
 	const fail = (error: string, description: string): AuthzCheck => ({ error, description, client, redirect, params });
-	if (params.response_type !== "code") return fail("unsupported_response_type", "response_type must be code");
-	if (params.code_challenge_method !== "S256" || !M.validChallenge(params.code_challenge)) return fail("invalid_request", "PKCE with code_challenge_method=S256 is required");
 	if (params.resource && params.resource.replace(/\/$/, "") !== oauthUrls(ctx).mcp) return fail("invalid_target", `resource must be ${oauthUrls(ctx).mcp}`);
 	const scopes = (params.scope || M.SCOPE).split(/\s+/).filter(Boolean);
 	if (scopes.some((s) => s !== M.SCOPE && s !== "offline_access")) return fail("invalid_scope", `supported scopes: ${M.SCOPE} offline_access`);

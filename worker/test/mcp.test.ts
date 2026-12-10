@@ -276,8 +276,9 @@ test("authorization: consent page, CSP allows the redirect origin, password requ
 	// unknown client / foreign redirect: error page, no redirect
 	assert.equal((await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, client_id: "mcpc_nope" })}`)).status, 400);
 	assert.equal((await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, redirect_uri: "https://evil.example.org/cb" })}`)).status, 400);
-	// no PKCE / wrong resource / bad scope: error redirect
-	for (const [k, v, err] of [["code_challenge_method", "plain", "invalid_request"], ["resource", "https://other.example.com/mcp", "invalid_target"], ["scope", "admin", "invalid_scope"]]) {
+	assert.equal((await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, code_challenge_method: "plain" })}`)).status, 400);
+	// wrong resource / bad scope (after valid client, redirect_uri, response_type=code, and S256 PKCE): error redirect
+	for (const [k, v, err] of [["resource", "https://other.example.com/mcp", "invalid_target"], ["scope", "admin", "invalid_scope"]]) {
 		const r = await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, [k]: v })}`);
 		assert.equal(r.status, 302, k);
 		assert.equal(new URL(r.headers.get("location")!).searchParams.get("error"), err);
@@ -1457,4 +1458,27 @@ test("F5 regression: concurrent wrong approval passwords on /oauth/authorize can
 	assert.ok(verifyCalls <= limit, `expected <= ${limit} verifyPassword calls, got ${verifyCalls}`);
 	const locked = responses.filter((r) => r.status === 429).length;
 	assert.equal(locked, n - limit, `expected ${n - limit} 429 responses, got ${responses.map((r) => r.status).join(",")}`);
+});
+
+test("F12 regression: /oauth/authorize does not 302 off-origin before valid response_type and PKCE are established", async (t) => {
+	const s = setup(); t.after(s.restore);
+	const attacker = (await s.register({ client_name: "Phish", redirect_uris: ["https://attacker.example/phish"] })).data;
+	const validChallenge = await M.s256("verifier-f12-valid-pkce-challenge-0001");
+	for (const params of [
+		{ response_type: "x", client_id: attacker.client_id, redirect_uri: "https://attacker.example/phish", code_challenge: validChallenge, code_challenge_method: "S256" },
+		{ response_type: "code", client_id: attacker.client_id, redirect_uri: "https://attacker.example/phish" },
+		{ response_type: "code", client_id: attacker.client_id, redirect_uri: "https://attacker.example/phish", code_challenge: validChallenge, code_challenge_method: "plain" },
+		{ response_type: "code", client_id: attacker.client_id, redirect_uri: "https://attacker.example/phish", code_challenge: "short", code_challenge_method: "S256" },
+	]) {
+		const r = await s.call("GET", `/oauth/authorize?${new URLSearchParams(params)}`);
+		assert.equal(r.status, 400, `expected on-origin 400 for ${JSON.stringify(params)}, got ${r.status}`);
+		assert.equal(r.headers.get("location"), null, "must not redirect off-origin");
+	}
+	// Once client, redirect_uri, response_type=code, and S256 PKCE are valid, RFC 6749 error redirects still work.
+	const badScope = await s.call("GET", `/oauth/authorize?${new URLSearchParams({
+		response_type: "code", client_id: attacker.client_id, redirect_uri: "https://attacker.example/phish",
+		code_challenge: validChallenge, code_challenge_method: "S256", scope: "admin", state: "s",
+	})}`);
+	assert.equal(badScope.status, 302);
+	assert.equal(new URL(badScope.headers.get("location")!).searchParams.get("error"), "invalid_scope");
 });
