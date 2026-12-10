@@ -1,0 +1,16 @@
+.github/workflows/publish.yml
+  h_9cdf39679e9fc6 124-125,146,148,183,185
+scripts/publish-workflow.test.mjs
+  h_9cdf39679e9fc6 61-112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b0c607b3ac3e8b8421bdf178c24fc13ca7b85ff1",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
