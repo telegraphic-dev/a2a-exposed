@@ -1233,7 +1233,8 @@ const rpcSend: Rpc = async (params, label, version, ctx, ectx, authHash) => {
 			return version.startsWith("1") ? { task: pt } : pt;
 		}
 	}
-	const directReply = directReplyParams(params);
+	const verifiedDirect = await verifiedDirectReply(ctx, label, params);
+	const directReply = !!verifiedDirect;
 	const conf = params.configuration || {};
 	const push = conf.taskPushNotificationConfig || conf.pushNotificationConfig;
 	const pushCfg = push ? { ...normPushCfg(push, version), _role: "message push" } : null;
@@ -1258,16 +1259,20 @@ const rpcSend: Rpc = async (params, label, version, ctx, ectx, authHash) => {
 	delete task._wakeReceipt; // A new user message cannot inherit the previous message's receipt.
 	task.status = { state: directReply ? "completed" : "submitted", timestamp: ts };
 	if (pushCfg) task._push = [...task._push.filter((c: Json) => c.id !== pushCfg.id), pushCfg];
-	if (params.metadata && typeof params.metadata === "object") task.metadata = { ...(task.metadata || {}), ...params.metadata };
-	// Keep the loop marker on the task even when it was supplied only on the message.
-	if (directReply) task.metadata = { ...(task.metadata || {}), [DIRECT_REPLY_META]: params.metadata?.[DIRECT_REPLY_META] || msg.metadata?.[DIRECT_REPLY_META] };
+	if (params.metadata && typeof params.metadata === "object") {
+		const meta = { ...params.metadata };
+		if (!directReply) delete meta[DIRECT_REPLY_META];
+		if (Object.keys(meta).length) task.metadata = { ...(task.metadata || {}), ...meta };
+	}
+	// Keep the loop marker on the task only when verified against an outbound task for this peer.
+	if (verifiedDirect) task.metadata = { ...(task.metadata || {}), [DIRECT_REPLY_META]: verifiedDirect.meta };
 	const preview = sealed ? "[encrypted message]" : A.textOf(msg);
 	const claimToken = A.newId();
 	const history = { dir: "in", peer: label, taskId: task.id, role: "user", text: preview, state: task.status.state, data: { messageId: msg.messageId, ...(A.ownerWaitOf(task) ? { ownerWait: A.ownerWaitOf(task) } : {}), ...(sealed ? { sealed } : {}) } };
 	const eventStmt = await messageEventStatement(ctx, { peer: label, messageId: msg.messageId, taskId: task.id, contextId, receivedAt: ts, claimToken, authHash: authHash || "", directReply: !!directReply });
- const directMeta = directReply ? params.metadata?.[DIRECT_REPLY_META] || msg.metadata?.[DIRECT_REPLY_META] || {} : {};
+ const directMeta = verifiedDirect ? verifiedDirect.meta : {};
  const routeState = directReply ? typeof directMeta.state === "string" && /^[a-z-]{1,32}$/.test(directMeta.state) ? directMeta.state : "completed" : inputRequired ? "input-required" : null;
- const routeTask = directReply && typeof directMeta.taskId === "string" && A.ID_RE.test(directMeta.taskId) ? directMeta.taskId : task.id;
+ const routeTask = verifiedDirect ? verifiedDirect.taskId : task.id;
  const routedNow = !directReply ? await routeInbound(ctx,label,contextId,routed.fields.wake,routed.fields.intent,preview,false,pushCarriesFile(msg),inputRequired) : null;
  // Preserve applicable status deduplication without reapplying unrelated legacy routing rules.
  const statusDuplicate = routedNow?.decision.decision === "status_unchanged" && routedNow.decision.action === "suppress";
@@ -1821,7 +1826,25 @@ async function checkedPeerCard(ctx: TenantContext, ectx: ExecutionContext, base:
 
 function directReplyParams(params: Json): boolean {
 	const meta = params?.metadata?.[DIRECT_REPLY_META] || params?.message?.metadata?.[DIRECT_REPLY_META];
-	return !!meta && typeof meta === "object";
+	return !!meta && typeof meta === "object" && !Array.isArray(meta);
+}
+
+/** Verify direct-reply routing against a real outbound task owned by this peer (or its outbound alias). */
+async function verifiedDirectReply(ctx: TenantContext, label: string, params: Json): Promise<{ taskId: string; meta: Json } | null> {
+	const meta = params?.metadata?.[DIRECT_REPLY_META] || params?.message?.metadata?.[DIRECT_REPLY_META];
+	if (!meta || typeof meta !== "object" || Array.isArray(meta)) return null;
+	const claimedId = typeof meta.taskId === "string" && A.ID_RE.test(meta.taskId) ? meta.taskId : "";
+	if (!claimedId) return null;
+	const out: Json = await ctx.DB.prepare("SELECT task_id, peer FROM outbound WHERE task_id = ?").bind(claimedId).first();
+	if (!out?.task_id) return null;
+	if (out.peer !== label) {
+		const inbound: Json = await ctx.DB.prepare("SELECT card_url FROM peers WHERE label = ? AND revoked_at IS NULL").bind(label).first();
+		const outboundPeer: Json = out.peer ? await ctx.DB.prepare("SELECT url FROM outbound_peers WHERE alias = ?").bind(out.peer).first() : null;
+		const inOrigin = inbound?.card_url ? Addr.originOf(inbound.card_url) : "";
+		const outOrigin = outboundPeer?.url ? Addr.originOf(outboundPeer.url) : "";
+		if (!inOrigin || !outOrigin || inOrigin !== outOrigin) return null;
+	}
+	return { taskId: String(out.task_id), meta };
 }
 
 async function activeForward(ctx: TenantContext, now = Date.now()): Promise<{ cardUrl: string; untilMs: number } | null> {

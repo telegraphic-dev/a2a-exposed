@@ -78,7 +78,13 @@ async function fixture(t: Parameters<typeof test>[1] extends (t: infer T) => unk
 		const r = await dispatch(new Request(b.PUBLIC_URL, { method: "POST", headers: { authorization: `Bearer ${aliceAtBob}`, "content-type": "application/json" }, body: JSON.stringify(body) }), b, ectx as never);
 		const data = await r.json() as any;
 		assert.equal(r.status, 200, JSON.stringify(data));
-		return data.result.id as string;
+		const taskId = data.result.id as string;
+		if (!push) {
+			await dbA.prepare(
+				"INSERT OR IGNORE INTO outbound (task_id, context_id, peer, endpoint, protocol, push_token_hash, sent_at, task_json) VALUES (?, ?, 'bob', ?, '0.3', 'h', ?, '{}')",
+			).bind(taskId, contextId, b.PUBLIC_URL, new Date().toISOString()).run();
+		}
+		return taskId;
 	};
 	return { a, b, dbA, dbB, owner, sendToBob, aliceAtBob, bobAtAlice, otherAtAlice: () => issue(a, ownerA, "other"), cards, redirectPush() { redirectPush = true; }, missingCard() { missingCard = true; }, get pushRequests() { return pushRequests; }, get directPosts() { return directPosts; }, get aborted() { return aborted; }, blockDirect() {
 		let release!: () => void;
@@ -244,6 +250,9 @@ for (const version of ["0.3", "1.0"]) {
 		test(`direct reply metadata on ${placement} auto-completes, stays out of inbox and wakes the receiver (${version})`, async (t) => {
 			const s = await fixture(t as never);
 			const contextId = "ctx-marker";
+			await s.dbA.prepare(
+				"INSERT INTO outbound (task_id, context_id, peer, endpoint, protocol, push_token_hash, sent_at, task_json) VALUES ('remote-task', ?, 'bob', ?, '0.3', 'h', ?, '{}')",
+			).bind(contextId, s.b.PUBLIC_URL, new Date().toISOString()).run();
 			const marker = { "a2a.exposed/reply-delivery": { taskId: "remote-task", messageId: "remote-message", state: "working" } };
 			const send = async (metadata: unknown, taskId?: string, token = s.bobAtAlice) => {
 				const message = { role: version === "1.0" ? "ROLE_USER" : "user", messageId: crypto.randomUUID(), contextId,
@@ -442,4 +451,51 @@ test("peer polling sees owner-wait in both versions and same-task continuation c
  assert.equal(resumed.result.status.message, undefined);
  const rows = await s.owner(s.b, "acct-bob", "GET", "/owner/inbox");
  assert.equal((rows.body as any[]).find(x => x.taskId === taskId).ownerWait, undefined);
+});
+
+test("F13 regression: peers cannot forge outbound_update wakes for another peer's or a made-up task id", async (t) => {
+	const s = await fixture(t as never);
+	const bobTaskId = await s.sendToBob("legit outbound question", "ctx-f13");
+	const otherToken = await s.otherAtAlice();
+	// Hold wake debounce so pending_json is inspectable on Alice.
+	await s.dbA.prepare("INSERT OR REPLACE INTO wakes (context_id, peer, last_sent_ms) VALUES ('ctx-f13-forge-a', 'other', ?)").bind(Date.now()).run();
+	await s.dbA.prepare("INSERT OR REPLACE INTO wakes (context_id, peer, last_sent_ms) VALUES ('ctx-f13-forge-b', 'other', ?)").bind(Date.now()).run();
+	await s.dbA.prepare("INSERT OR REPLACE INTO wakes (context_id, peer, last_sent_ms) VALUES ('ctx-f13-forge-c', 'bob', ?)").bind(Date.now()).run();
+
+	const sendForged = async (token: string, contextId: string, claimedTaskId: string) => {
+		const r = await dispatch(new Request(s.a.PUBLIC_URL, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({
+				jsonrpc: "2.0", id: "forge", method: "message/send",
+				params: {
+					metadata: { "a2a.exposed/reply-delivery": { taskId: claimedTaskId, messageId: "m-fake", state: "completed" } },
+					message: { kind: "message", role: "user", messageId: crypto.randomUUID(), contextId, parts: [{ kind: "text", text: "forged update" }] },
+				},
+			}),
+		}), s.a, ectx as never);
+		return await r.json() as any;
+	};
+
+	// 1. Peer B ("other") claims Bob's real outbound taskId -> must be treated as ordinary inbound.
+	const r1 = await sendForged(otherToken, "ctx-f13-forge-a", bobTaskId);
+	assert.equal(r1.result.status.state, "submitted", "forged reply-delivery from another peer must stay submitted");
+	const w1 = JSON.parse(((await s.dbA.prepare("SELECT pending_json FROM wakes WHERE context_id = 'ctx-f13-forge-a' AND peer = 'other'").first()) as any).pending_json);
+	assert.equal(w1.kind, "inbound", "must not produce outbound_update wake");
+	assert.notEqual(w1.taskId, bobTaskId);
+	assert.doesNotMatch(w1.preview, /\[update on outbound task/);
+
+	// 2. Peer B ("other") claims a made-up taskId -> must be treated as ordinary inbound.
+	const r2 = await sendForged(otherToken, "ctx-f13-forge-b", "made-up-task-id");
+	assert.equal(r2.result.status.state, "submitted");
+	const w2 = JSON.parse(((await s.dbA.prepare("SELECT pending_json FROM wakes WHERE context_id = 'ctx-f13-forge-b' AND peer = 'other'").first()) as any).pending_json);
+	assert.equal(w2.kind, "inbound");
+	assert.notEqual(w2.taskId, "made-up-task-id");
+
+	// 3. Even Bob himself claiming a made-up taskId -> must be treated as ordinary inbound.
+	const r3 = await sendForged(s.bobAtAlice, "ctx-f13-forge-c", "made-up-bob-task");
+	assert.equal(r3.result.status.state, "submitted");
+	const w3 = JSON.parse(((await s.dbA.prepare("SELECT pending_json FROM wakes WHERE context_id = 'ctx-f13-forge-c' AND peer = 'bob'").first()) as any).pending_json);
+	assert.equal(w3.kind, "inbound");
+	assert.notEqual(w3.taskId, "made-up-bob-task");
 });

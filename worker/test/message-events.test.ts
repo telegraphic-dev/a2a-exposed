@@ -80,6 +80,7 @@ test("outbox insertion failure rolls back winning message, claim and task",async
 });
 test("direct replies are explicitly classified without claiming task.updated",async()=>{
  const s=await setup();const real=wakeNet.deliver;const fetchImpl=globalThis.fetch;const bodies:string[]=[];
+ await s.DB.prepare("INSERT INTO outbound (task_id, context_id, peer, endpoint, protocol, push_token_hash, sent_at, task_json) VALUES ('outbound-task', 'ctx-out', 'peer', 'https://peer.example.com/', '0.3', 'h', '2026-01-01', '{}')").run();
  globalThis.fetch=(async()=>new Response(JSON.stringify({Status:0,Answer:[{type:1,data:"1.2.3.4"}]}))) as any;
  wakeNet.deliver=async(_url,init)=>{bodies.push(String(init.body));return new Response(null,{status:503});};
  try{const result=await s.send("reply-one",true);assert.ok(result.result);await Promise.allSettled(s.background);await flushMessageEvents(s.ctx);assert.ok(bodies.length);const b=JSON.parse(bodies[0]!);assert.equal(b.classification,"direct_reply");assert.equal(b.type,"message_received");}finally{wakeNet.deliver=real;globalThis.fetch=fetchImpl;}
