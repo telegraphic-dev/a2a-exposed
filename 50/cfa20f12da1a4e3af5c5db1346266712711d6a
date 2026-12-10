@@ -1,0 +1,33 @@
+worker/src/mcp.ts
+  s_5c6c40be684c7d::t_31041c85ae3420 5,397,415
+worker/src/a2a.ts
+  s_5c6c40be684c7d::t_31041c85ae3420 146,181
+docs/mcp.md
+  s_5c6c40be684c7d::t_31041c85ae3420 411
+docs/cli-mcp-parity.md
+  s_5c6c40be684c7d::t_31041c85ae3420 54
+worker/src/index.ts
+  s_5c6c40be684c7d::t_31041c85ae3420 3117,5247-5249
+  s_5c6c40be684c7d::t_97a05f7ebe5412 5244-5246
+worker/src/owner-inspect.ts
+  s_5c6c40be684c7d::t_31041c85ae3420 204,214
+worker/test/mcp.test.ts
+  s_5c6c40be684c7d::t_f9ac2da16ab8c6 32,66-67,159,162-201
+  s_5c6c40be684c7d::t_46bb7d7e5598fa 202
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "50cfa20f12da1a4e3af5c5db1346266712711d6a",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
