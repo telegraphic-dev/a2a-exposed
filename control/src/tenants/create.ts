@@ -3,7 +3,7 @@ import { pairingEventConfig } from "./events.ts";
 import { ipRateBucket } from "../core/ip.ts";
 import type { Sql } from "../core/sql.ts";
 import { deliverOutbox, type DataPlane, type OutboxRow } from "./push.ts";
-import { tenantNameProblem } from "./reserved.ts";
+import { reservedLabelsFromHostnames, tenantNameProblem } from "./reserved.ts";
 import { sealWakeSecrets } from "./wake-secrets.ts";
 
 export interface CreatedTenant {
@@ -104,6 +104,9 @@ export async function createTenant(
 		maxCreatesPerIpPerHour?: number;
 		/** Optional clock override for deterministic tests. */
 		nowMs?: number;
+		/** Optional additional reserved labels or served overlay hostnames/URLs. */
+		extraReserved?: Iterable<string>;
+		servedHostnames?: Iterable<string>;
 		/**
 		 * https URL and secret for pairing events, plus the key that seals the secret.
 		 * A partial pair, or a secret that cannot be sealed, is left out of the tenant.
@@ -112,7 +115,18 @@ export async function createTenant(
 	},
 ): Promise<CreateResult> {
 	const name = input.name.trim().toLowerCase();
-	const problem = tenantNameProblem(name);
+	const derivedHosts: string[] = [];
+	if (input.issuer) derivedHosts.push(input.issuer);
+	if (input.eventUrl) derivedHosts.push(input.eventUrl);
+	if (input.servedHostnames) for (const h of input.servedHostnames) derivedHosts.push(h);
+	const extra = reservedLabelsFromHostnames(derivedHosts, input.domain);
+	if (input.extraReserved) {
+		for (const item of input.extraReserved) {
+			const clean = item.trim().toLowerCase();
+			if (clean) extra.add(clean);
+		}
+	}
+	const problem = tenantNameProblem(name, extra);
 	if (problem) return { ok: false, error: problem === "reserved_name" ? "reserved_name" : "invalid_name" };
 	const existing = await db.prepare("SELECT id FROM tenants WHERE name = ?").bind(name).first<{ id: string }>();
 	if (existing) return { ok: false, error: "taken" };

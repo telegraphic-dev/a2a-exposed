@@ -40,7 +40,7 @@ export {
 	sealWakeSecrets,
 } from "../tenants/wake-secrets.ts";
 export type { WakeSecretKey, WakeSecrets } from "../tenants/wake-secrets.ts";
-export { RESERVED_NAMES, TENANT_NAME, tenantNameProblem } from "../tenants/reserved.ts";
+export { RESERVED_NAMES, TENANT_NAME, reservedLabelsFromHostnames, tenantNameProblem } from "../tenants/reserved.ts";
 export { httpsOrigin, migratePlaintextApprovalSecrets, newApprovalClient } from "../tenants/approval.ts";
 export type { ApprovalClient } from "../tenants/approval.ts";
 export {

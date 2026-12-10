@@ -427,3 +427,45 @@ test("F11 regression: approval OIDC client secret is sealed in secrets_enc, omit
 	// Decryption failure on wrong key fails closed (returns null, never recovers secret).
 	assert.equal(await openWakeSecrets("wrong-key", "tid-legacy", migratedRow?.secrets_enc), null);
 });
+
+test("reserved tenant names, punycode labels, and served overlay subdomains are rejected", async () => {
+	const reserved = await import("../src/tenants/reserved.ts");
+	const required = [
+		"mcp", "oauth", "id", "auth", "login", "account", "accounts", "dashboard",
+		"app", "api", "a2a", "security", "status", "docs", "www", "mail", "mta-sts",
+		"autodiscover", "admin", "support", "billing", "hosted", "pricing",
+	];
+	for (const label of required) {
+		assert.equal(reserved.RESERVED_NAMES.has(label), true, `RESERVED_NAMES must include ${label}`);
+		assert.equal(reserved.tenantNameProblem(label), "reserved_name", `${label} must return reserved_name`);
+	}
+	assert.equal(reserved.tenantNameProblem("xn--bcher-kva"), "reserved_name");
+	assert.equal(reserved.tenantNameProblem("XN--test"), "reserved_name");
+
+	const db = openDb();
+	const target = plane();
+	for (const name of ["oauth", "dashboard", "billing", "mta-sts", "autodiscover", "xn--homograph"]) {
+		const res = await createTenant(db, target.data, { accountId: "acct", name, domain: "example.com" });
+		assert.equal(res.ok, false, `createTenant must reject ${name}`);
+		if (!res.ok) assert.equal(res.error, "reserved_name", `createTenant must return reserved_name for ${name}`);
+	}
+
+	// Served overlay subdomains (including issuer/eventUrl subdomains on the tenant domain) are reserved too.
+	const served = await createTenant(db, target.data, {
+		accountId: "acct",
+		name: "custom-overlay",
+		domain: "example.com",
+		issuer: "https://custom-overlay.example.com",
+	});
+	assert.equal(served.ok, false);
+	if (!served.ok) assert.equal(served.error, "reserved_name");
+
+	const extra = (reserved as Record<string, unknown>).reservedLabelsFromHostnames as
+		((hosts: Iterable<string>, tenantDomain?: string) => Set<string>) | undefined;
+	assert.equal(typeof extra, "function");
+	const derived = extra!(["https://edge-eu.example.com/hook", "ops.example.com", "other.notexample.com"], "example.com");
+	assert.equal(derived.has("edge-eu"), true);
+	assert.equal(derived.has("ops"), true);
+	assert.equal(derived.has("other"), false);
+	assert.equal(reserved.tenantNameProblem("edge-eu", derived), "reserved_name");
+});
