@@ -1272,6 +1272,7 @@ test("removal keeps the stored refresh token when the token response omits it", 
 		fetchImpl: removal.fetchImpl,
 	});
 	assert.equal(finished.status, "pass");
+	assert.equal(await grantRefresh(db, userId), before);
 	const done = await runRemovalStep({
 		database: db,
 		secret,
@@ -1285,7 +1286,8 @@ test("removal keeps the stored refresh token when the token response omits it", 
 	assert.equal(done.finished, true);
 	assert.equal(removal.tokens.length, 2);
 	assert.equal(removal.tokens.every((body) => new URLSearchParams(body).get("refresh_token") === before), true);
-	assert.equal(await grantRefresh(db, userId), before);
+	// The finished removal no longer needs the grant.
+	assert.equal(await grantRefresh(db, userId), null);
 	assert.equal(REMOVAL_PERMISSION_DELAYS_MS.reduce((sum, delay) => sum + delay, 0), REMOVAL_PERMISSION_WINDOW_MS);
 });
 
@@ -1360,4 +1362,93 @@ test("F10 regression: the shared Cloudflare grant stays while another inbox setu
 	await clearCloudflareRefresh(db, userId);
 	const cleared = await db.prepare(`SELECT refresh_enc FROM cloudflare_grant WHERE "userId" = ?`).bind(userId).first<{ refresh_enc: string | null }>();
 	assert.equal(cleared?.refresh_enc, null);
+});
+
+async function storedRefresh(db: ReturnType<typeof openDb>, userId: string): Promise<string | null> {
+	return (await db.prepare(`SELECT refresh_enc FROM cloudflare_grant WHERE "userId" = ?`).bind(userId).first<{ refresh_enc: string | null }>())?.refresh_enc ?? null;
+}
+
+async function addInbox(db: ReturnType<typeof openDb>, userId: string, id: string, status: string, updatedAt = new Date().toISOString()) {
+	await db.prepare(
+		`INSERT INTO cloudflare_inbox (id, "userId", cf_account_id, worker_name, d1_name, host, status, created_at, updated_at)
+		 VALUES (?, ?, 'cf-user', ?, ?, 'workers', ?, ?, ?)`,
+	).bind(id, userId, `${id}-worker`, `${id}-d1`, status, updatedAt, updatedAt).run();
+}
+
+test("B8: a finished removal clears the stored refresh token unless another setup still needs it", async (t) => {
+	const db = openDb();
+	const userId = await seed(db, "inbox", "workers");
+	const api = cloudflareApi({});
+	t.after(api.restore);
+	await walk(db, userId, "verify");
+	await reconsent(db, userId);
+	const row = await readCloudflareInbox(db, userId);
+	const removal = removalApi({ tag: row!.script_tag ?? "" });
+	const step = () => runRemovalStep({ database: db, secret, clientId: "cf-id", clientSecret: "cf-secret", userId, inboxId: row!.id, fetchMs: 1_000, fetchImpl: removal.fetchImpl });
+	assert.equal((await step()).status, "pass");
+	assert.notEqual(await storedRefresh(db, userId), null, "the next step still needs the grant");
+	assert.equal((await step()).finished, true);
+	assert.equal(await storedRefresh(db, userId), null);
+	assert.equal((await db.prepare(`SELECT removal_access FROM cloudflare_grant WHERE "userId" = ?`).bind(userId).first<{ removal_access: string | null }>())?.removal_access, null);
+
+	const other = await seed(db, "inbox", "workers");
+	const setup = cloudflareApi({});
+	t.after(setup.restore);
+	await walk(db, other, "verify");
+	await reconsent(db, other);
+	const otherRow = await readCloudflareInbox(db, other);
+	await addInbox(db, other, "other-pending", "pending");
+	const otherRemoval = removalApi({ tag: otherRow!.script_tag ?? "" });
+	for (let i = 0; i < 2; i++) await runRemovalStep({ database: db, secret, clientId: "cf-id", clientSecret: "cf-secret", userId: other, inboxId: otherRow!.id, fetchMs: 1_000, fetchImpl: otherRemoval.fetchImpl });
+	assert.equal(await readCloudflareInbox(db, other).then((r) => r?.id), "other-pending");
+	assert.notEqual(await storedRefresh(db, other), null, "a pending setup on the same account keeps the grant");
+});
+
+test("B8: a removal step that fails outright clears the stored refresh token; a permission wait keeps it", async (t) => {
+	const db = openDb();
+	const userId = await seed(db, "inbox", "workers");
+	const api = cloudflareApi({});
+	t.after(api.restore);
+	await walk(db, userId, "verify");
+	await reconsent(db, userId);
+	const row = await readCloudflareInbox(db, userId);
+	const now = Date.UTC(2026, 5, 3);
+	const waitingApi = removalApi({
+		tag: row!.script_tag ?? "",
+		fail: { match: (method, url) => method === "DELETE" && /\/workers\/scripts\/[^/]+$/.test(url), left: 1, code: 7403, message: "Unauthorized" },
+	});
+	const waiting = await runRemovalStep({ database: db, secret, clientId: "cf-id", clientSecret: "cf-secret", userId, inboxId: row!.id, fetchMs: 1_000, now, fetchImpl: waitingApi.fetchImpl, secondsSinceConsent: 10, permissionDelaysMs: [0] });
+	assert.equal(waiting.status, "waiting");
+	assert.notEqual(await storedRefresh(db, userId), null);
+	const denied = removalApi({
+		tag: row!.script_tag ?? "",
+		fail: { match: (method, url) => method === "DELETE" && /\/workers\/scripts\/[^/]+$/.test(url), left: 1, code: 7500, message: "not allowed" },
+	});
+	const failed = await runRemovalStep({ database: db, secret, clientId: "cf-id", clientSecret: "cf-secret", userId, inboxId: row!.id, fetchMs: 1_000, now: now + 120_000, fetchImpl: denied.fetchImpl, consentedAt: now - 600_000 });
+	assert.equal(failed.status, "fail");
+	assert.equal(await storedRefresh(db, userId), null);
+	const retry = await runRemovalStep({ database: db, secret, clientId: "cf-id", clientSecret: "cf-secret", userId, inboxId: row!.id, fetchMs: 1_000, now: now + 180_000, fetchImpl: denied.fetchImpl });
+	assert.equal(retry.status, "fail");
+	assert.match(retry.row?.step_error ?? "", /Connect Cloudflare again/);
+});
+
+test("B8: scheduled maintenance expires refresh tokens of setups idle for a day", async () => {
+	const db = openDb();
+	const now = Date.parse("2026-06-10T12:00:00.000Z");
+	const old = new Date(now - 25 * 3_600_000).toISOString();
+	const recent = new Date(now - 3_600_000).toISOString();
+	const stale = await seed(db, "inbox", "workers");
+	await addInbox(db, stale, "stale-pending", "pending", old);
+	const noInbox = await seed(db, "inbox", "workers");
+	const active = await seed(db, "inbox", "workers");
+	await addInbox(db, active, "active-working", "working", recent);
+	const fresh = await seed(db, "inbox", "workers");
+	await db.prepare(`UPDATE cloudflare_grant SET updated_at = ? WHERE "userId" IN (?, ?, ?)`).bind(old, stale, noInbox, active).run();
+	await db.prepare(`UPDATE cloudflare_grant SET updated_at = ? WHERE "userId" = ?`).bind(recent, fresh).run();
+	const { runControlMaintenance } = await import("../src/tenants/maintenance.ts");
+	await runControlMaintenance({ DB: db } as never, now);
+	assert.equal(await storedRefresh(db, stale), null, "a setup idle for over a day loses the grant");
+	assert.equal(await storedRefresh(db, noInbox), null, "a consent that never started a setup loses the grant");
+	assert.notEqual(await storedRefresh(db, active), null, "a setup updated within the day keeps the grant");
+	assert.notEqual(await storedRefresh(db, fresh), null, "a consent from within the day keeps the grant");
 });

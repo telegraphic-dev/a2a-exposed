@@ -4,7 +4,7 @@
 // or the database wait for the permission to apply.
 
 import type { Sql } from "../core/sql.ts";
-import { openCloudflareRefresh, refreshCloudflareGrant, sealCloudflareRefresh, type RefreshResult } from "./grant.ts";
+import { clearCloudflareRefresh, openCloudflareRefresh, refreshCloudflareGrant, sealCloudflareRefresh, type RefreshResult } from "./grant.ts";
 import { deleteCloudflareInbox, readCloudflareInboxById, type InboxRow } from "./inbox-row.ts";
 import {
 	deleteD1,
@@ -443,6 +443,7 @@ export async function runRemovalStep(input: {
 	if (!step || step === "dashboard") {
 		await writeHeldAccess(input.database, input.userId, null);
 		await deleteCloudflareInbox(input.database, input.userId, row.id);
+		await clearCloudflareRefresh(input.database, input.userId, now);
 		emit(input.onEvent, {
 			event: "removal_step",
 			step: "dashboard",
@@ -557,6 +558,8 @@ export async function runRemovalStep(input: {
 			cloudflare: result.cloudflare,
 			...(anchor != null ? { consentAt: anchor } : {}),
 		}, now);
+		// The removal stopped. Try again asks for a new Cloudflare connection rather than keeping a refresh token.
+		await clearCloudflareRefresh(input.database, input.userId, now, row.id);
 		return { finished: false, row: await readCloudflareInboxById(input.database, input.userId, row.id), status: "fail" };
 	}
 	emit(input.onEvent, {
@@ -574,6 +577,7 @@ export async function runRemovalStep(input: {
 	const next = order.find((id) => !passed.has(id));
 	if (!next || next === "dashboard") {
 		await deleteCloudflareInbox(input.database, input.userId, row.id);
+		await clearCloudflareRefresh(input.database, input.userId, now);
 		emit(input.onEvent, {
 			event: "removal_step",
 			step: "dashboard",

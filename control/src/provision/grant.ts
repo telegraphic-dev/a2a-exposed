@@ -154,10 +154,12 @@ export async function deleteCloudflareGrant(db: Sql, userId: string): Promise<vo
 }
 
 /**
- * Drop stored Cloudflare refresh/access tokens once provisioning finishes; later flows request re-consent.
+ * Drop stored Cloudflare refresh/access tokens once provisioning or removal finishes; later flows request re-consent.
  * The grant is account-wide, so keep it while another inbox setup or removal for the same user is unfinished.
+ * `exceptInboxId` names an inbox that still has an unfinished status but no longer needs the grant
+ * (a removal that stopped on a failure); it does not hold the grant.
  */
-export async function clearCloudflareRefresh(db: Sql, userId: string, now = Date.now()): Promise<void> {
+export async function clearCloudflareRefresh(db: Sql, userId: string, now = Date.now(), exceptInboxId: string | null = null): Promise<void> {
 	if (!userId) return;
 	await db.prepare(
 		`UPDATE cloudflare_grant SET refresh_enc = NULL, removal_access = NULL, updated_at = ?
@@ -166,8 +168,33 @@ export async function clearCloudflareRefresh(db: Sql, userId: string, now = Date
 		     SELECT 1 FROM cloudflare_inbox i
 		     WHERE i."userId" = cloudflare_grant."userId"
 		       AND i.status IN ('pending', 'working', 'removing')
+		       AND (? IS NULL OR i.id <> ?)
 		   )`,
-	).bind(new Date(now).toISOString(), userId).run();
+	).bind(new Date(now).toISOString(), userId, exceptInboxId, exceptInboxId).run();
+}
+
+/** A stored Cloudflare grant with no setup or removal activity for this long is dropped. */
+export const CLOUDFLARE_REFRESH_IDLE_MS = 24 * 3_600_000;
+
+/**
+ * Drop stored Cloudflare refresh/access tokens of grants idle for `idleMs`: the grant was not saved or refreshed
+ * in that time, and no unfinished inbox setup or removal for the user changed in that time. A later setup or
+ * removal asks the user to connect Cloudflare again. Returns the number of grants cleared.
+ */
+export async function expireIdleCloudflareRefresh(db: Sql, now = Date.now(), idleMs = CLOUDFLARE_REFRESH_IDLE_MS): Promise<number> {
+	const cutoff = new Date(now - idleMs).toISOString();
+	const result = await db.prepare(
+		`UPDATE cloudflare_grant SET refresh_enc = NULL, removal_access = NULL, updated_at = ?
+		 WHERE (refresh_enc IS NOT NULL OR removal_access IS NOT NULL)
+		   AND updated_at < ?
+		   AND NOT EXISTS (
+		     SELECT 1 FROM cloudflare_inbox i
+		     WHERE i."userId" = cloudflare_grant."userId"
+		       AND i.status IN ('pending', 'working', 'removing')
+		       AND i.updated_at >= ?
+		   )`,
+	).bind(new Date(now).toISOString(), cutoff, cutoff).run();
+	return Number(result.meta?.changes ?? 0);
 }
 
 function randomId(): string {
