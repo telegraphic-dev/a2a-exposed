@@ -1255,4 +1255,31 @@ test("F11 regression: hosted TenantStore reads APPROVAL_OIDC_CLIENT_SECRET from 
 		body: new URLSearchParams({ csrf, user_code: device.user_code, decision: "oidc" }).toString(),
 	});
 	assert.notEqual(badPost.status, 302, "corrupt secretsEnc must fail closed and refuse OIDC");
+
+	// Legacy row from before the OIDC secret was sealed: secrets_enc holds only wake secrets and
+	// approval_json still carries the plaintext secret without clientSecretRef. The upgrade must keep
+	// account sign-in working until control runs migratePlaintextApprovalSecrets.
+	const legacySealed = await sealWakeSecrets("platform-key-f11", "id-f11", { WAKE_HMAC_SECRET: "legacy-wake-secret-value-0123456789" });
+	assert.ok(legacySealed);
+	await stub.pushConfig({
+		version: 3, tenantId: "id-f11", name: "sealedoidc", status: "active", ownerTokenHash: hash,
+		approval: { issuer, clientId: "a2ac_sealed1", clientSecret: "a2acs_legacyPlaintextSecretValue12345", allowedSubjects: ["owner-1"], methods: ["oidc"] },
+		secretsEnc: legacySealed,
+	});
+	const legacyStart = await mf.dispatchFetch(`${tenant}/oauth/device_authorization`, {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.32" },
+		body: "client_name=Peer&client_id=peer",
+	});
+	const legacyDevice = await legacyStart.json() as { user_code: string };
+	const legacyPage = await mf.dispatchFetch(`${tenant}/device?user_code=${legacyDevice.user_code}`, { headers: { "cf-connecting-ip": "198.51.100.32" } });
+	const legacyHtml = await legacyPage.text();
+	const legacyCsrf = /name="csrf" value="([^"]+)"/.exec(legacyHtml)?.[1] ?? "";
+	const legacyCookie = (legacyPage.headers.get("set-cookie") || "").split(";")[0];
+	const legacyPost = await mf.dispatchFetch(`${tenant}/device`, {
+		method: "POST", redirect: "manual",
+		headers: { "content-type": "application/x-www-form-urlencoded", origin: tenant, cookie: legacyCookie, "cf-connecting-ip": "198.51.100.32" },
+		body: new URLSearchParams({ csrf: legacyCsrf, user_code: legacyDevice.user_code, decision: "oidc" }).toString(),
+	});
+	assert.equal(legacyPost.status, 302, "legacy plaintext OIDC secret keeps working until migrated");
 });

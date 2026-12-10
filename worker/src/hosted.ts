@@ -206,11 +206,16 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 		const config = { ...row.config };
 		const approval = { ...row.approval };
 		// Once a ciphertext is stored, sealed secrets come only from it. Plaintext copies in
-		// config_json/approval_json are ignored, and a blob that cannot be opened fails closed.
+		// config_json are ignored, and a blob that cannot be opened fails closed.
+		// The OIDC client secret is sealed only once control marks clientSecretRef = "secrets_enc".
+		// Legacy rows (before migratePlaintextApprovalSecrets) keep their approval_json secret so an
+		// upgrade does not silently disable account sign-in.
+		const approvalSealed = approval.clientSecretRef === "secrets_enc";
 		if (row.secretsEnc) {
 			const opened = await openWakeSecrets(parsed.secretsKey || "", row.tenantId, row.secretsEnc);
 			for (const key of WAKE_SECRET_KEYS) {
 				if (key === "APPROVAL_OIDC_CLIENT_SECRET") {
+					if (!approvalSealed) continue;
 					const secret = opened?.[key];
 					if (secret) approval.clientSecret = secret;
 					else {
@@ -223,7 +228,7 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 				if (value) config[key] = value;
 				else delete config[key];
 			}
-		} else if (approval.clientSecretRef === "secrets_enc") {
+		} else if (approvalSealed) {
 			delete approval.clientSecret;
 			delete approval.client_secret;
 		}
@@ -370,7 +375,8 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 			const limits = requireObject(body.limits, "limits");
 			const secretsEnc = body.secretsEnc ?? null;
 			const rawApproval = requireObject(body.approval, "approval");
-			const approval = secretsEnc || rawApproval.clientSecretRef === "secrets_enc"
+			// Keep a legacy plaintext OIDC secret until control migrates it and sets clientSecretRef.
+			const approval = rawApproval.clientSecretRef === "secrets_enc"
 				? Object.fromEntries(Object.entries(rawApproval).filter(([k]) => k !== "clientSecret" && k !== "client_secret"))
 				: rawApproval;
 			const storedConfig = omitSealedSecrets(requireObject(body.config, "config"), secretsEnc);
