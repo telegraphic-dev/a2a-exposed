@@ -1536,7 +1536,7 @@ async function handleRpc(req: Request, ctx: TenantContext, ectx: ExecutionContex
 	if (proxy) {
 		const strict = F.parseStrictJson(raw);
 		if (!strict.ok) {
-			return json({ jsonrpc: "2.0", id: null, error: strict.reason === "duplicate_key" ? { code: -32602, message: "Invalid params: duplicate object key" } : { code: -32700, message: "Parse error" } }, 400);
+			return json({ jsonrpc: "2.0", id: null, error: strict.reason === "duplicate_key" ? { code: -32602, message: "Invalid params: duplicate object key" } : strict.reason === "inexact_number" ? { code: -32602, message: "Invalid params: number cannot be forwarded exactly" } : { code: -32700, message: "Parse error" } }, 400);
 		}
 		rq = strict.value;
 	} else {

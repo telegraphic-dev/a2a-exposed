@@ -93,6 +93,24 @@ test("public HTTP routing fails closed without body reads and strips caller targ
 	assert.equal((await routeHttpRelay(make(), resolveTenant({ ...env, HTTP_RELAY_ENABLED: "" })))?.status, 404);
 });
 
+test("native relay forwards numbers exactly or refuses them", () => {
+	const enc = (s: string) => new TextEncoder().encode(s);
+	const body = (num: string) => enc(`{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"kind":"data","data":{"recordId":${num}}}]}}}`);
+	for (const num of ["9007199254740993", "-9007199254740993", "9007199254740993.0", "1e400", "18446744073709551615"]) {
+		const r = httpRelayRpcAdmission(body(num));
+		assert.equal(r.ok, false, num);
+		if (!r.ok) {
+			assert.equal(r.code, -32602, num);
+			assert.equal(r.reason, "inexact_number", num);
+		}
+	}
+	for (const [num, value] of [["9007199254740991", 9007199254740991], ["-9007199254740991", -9007199254740991], ["1.5", 1.5], ["1e20", 1e20]] as const) {
+		const r = httpRelayRpcAdmission(body(num));
+		assert.equal(r.ok, true, num);
+		if (r.ok) assert.equal(JSON.parse(new TextDecoder().decode(r.canonical)).params.message.parts[0].data.recordId, value);
+	}
+});
+
 test("F3 regression: native relay rejects duplicate/case-variant/snake_case/dual-id keys and emits canonical JSON", () => {
 	const enc = (s: string) => new TextEncoder().encode(s);
 	// Duplicate configuration key

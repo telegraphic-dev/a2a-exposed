@@ -736,6 +736,21 @@ test("F3 regression: facade rejects parser differentials, forwards canonical JSO
 	assert.equal(escaped.data.error.code, -32602, escaped.text);
 	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob + 1, "non-ASCII keys never reach upstream");
 
+	// 4d. Numbers are forwarded exactly or refused: an integer beyond the double-precision safe range, or a value that
+	// overflows, would change when the canonical request is serialized.
+	for (const num of ["9007199254740993", "-9007199254740993", "9007199254740993.0", "1e400", "18446744073709551615"]) {
+		const r = await rawRpc(bob, `{"jsonrpc":"2.0","id":9,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"kind":"data","data":{"recordId":${num}}}]}}}`);
+		assert.equal(r.status, 400, `${num}: ${r.text}`);
+		assert.equal(r.data.error.code, -32602, r.text);
+	}
+	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob + 1, "inexact numbers never reach upstream");
+	const exact = await rawRpc(bob, '{"jsonrpc":"2.0","id":10,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"kind":"data","data":{"max":9007199254740991,"min":-9007199254740991,"ratio":1.5,"big":1e20}}]}}}');
+	assert.equal(exact.status, 200, exact.text);
+	const exactFwd = JSON.parse(s.calls.filter((c) => c.url === UPSTREAM).at(-1)!.body);
+	assert.deepEqual(exactFwd.params.message.parts[0].data, { max: 9007199254740991, min: -9007199254740991, ratio: 1.5, big: 1e20 });
+	const afterNumbers = s.calls.filter((c) => c.url === UPSTREAM).length;
+	assert.equal(afterNumbers, afterBob + 2);
+
 	// 5. Upstream owner conflict returns generic -32603 / HTTP 502 and never leaks upstream body
 	nextReply = (rq) => Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-alice", contextId: "c-alice", status: { state: "TASK_STATE_COMPLETED", message: { role: "ROLE_AGENT", parts: [{ text: "ALICE-SECRET-DATA" }] } } } } });
 	const conflict = await s.rpc(bob, "SendMessage", { message: { role: "ROLE_USER", parts: [{ text: "probe" }] } });

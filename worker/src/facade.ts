@@ -250,8 +250,13 @@ export function taskIdOf(op: string, p: Json): unknown {
 	return p.taskId ?? fromName(p.parent) ?? fromName(p.name) ?? p.id;
 }
 
-/** Strict RFC 8259 JSON parser that rejects duplicate object keys at any depth (including escaped aliases). */
-export function parseStrictJson(raw: string): { ok: true; value: Json } | { ok: false; reason: "parse" | "duplicate_key" } {
+/**
+ * Strict RFC 8259 JSON parser that rejects duplicate object keys at any depth (including escaped aliases).
+ * The result is re-serialized before forwarding, so it also rejects numbers that would not survive that round trip:
+ * values that overflow, and numbers written without an exponent whose magnitude is beyond the double-precision safe
+ * integer range (a 64-bit id, for example). Exponent notation is taken as a deliberate floating-point value.
+ */
+export function parseStrictJson(raw: string): { ok: true; value: Json } | { ok: false; reason: "parse" | "duplicate_key" | "inexact_number" } {
 	let i = 0;
 	const len = raw.length;
 	const ws = () => {
@@ -284,6 +289,7 @@ export function parseStrictJson(raw: string): { ok: true; value: Json } | { ok: 
 		throw new SyntaxError("unterminated");
 	};
 	let duplicate = false;
+	let inexact = false;
 	const parseValue = (depth: number): Json => {
 		if (depth > 64) throw new SyntaxError("depth");
 		ws();
@@ -348,7 +354,13 @@ export function parseStrictJson(raw: string): { ok: true; value: Json } | { ok: 
 			if (i >= len || raw.charCodeAt(i) < 0x30 || raw.charCodeAt(i) > 0x39) throw new SyntaxError("exp");
 			while (i < len && raw.charCodeAt(i) >= 0x30 && raw.charCodeAt(i) <= 0x39) i++;
 		}
-		return JSON.parse(raw.slice(start, i));
+		const lexeme = raw.slice(start, i);
+		const num = JSON.parse(lexeme) as number;
+		if (!Number.isFinite(num) || (Math.abs(num) > Number.MAX_SAFE_INTEGER && !/[eE]/.test(lexeme))) {
+			inexact = true;
+			throw new Error("inexact_number");
+		}
+		return num;
 	};
 	try {
 		const value = parseValue(0);
@@ -356,7 +368,7 @@ export function parseStrictJson(raw: string): { ok: true; value: Json } | { ok: 
 		if (i !== len) return { ok: false, reason: "parse" };
 		return { ok: true, value };
 	} catch {
-		return { ok: false, reason: duplicate ? "duplicate_key" : "parse" };
+		return { ok: false, reason: duplicate ? "duplicate_key" : inexact ? "inexact_number" : "parse" };
 	}
 }
 

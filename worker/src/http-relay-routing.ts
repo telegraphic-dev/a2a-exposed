@@ -46,9 +46,9 @@ export function httpRelayRpcAdmission(bytes: Uint8Array): RpcAdmission {
 	catch { return { ok: false, id: null, code: -32700, message: "Parse error", reason: "parse_error" }; }
 	const parsed = F.parseStrictJson(text);
 	if (!parsed.ok) {
-		return parsed.reason === "duplicate_key"
-			? { ok: false, id: null, code: -32602, message: "Invalid params", reason: "duplicate_key" }
-			: { ok: false, id: null, code: -32700, message: "Parse error", reason: "parse_error" };
+		return parsed.reason === "parse"
+			? { ok: false, id: null, code: -32700, message: "Parse error", reason: "parse_error" }
+			: { ok: false, id: null, code: -32602, message: "Invalid params", reason: parsed.reason };
 	}
 	const b = parsed.value;
 	if (!b || typeof b !== "object" || Array.isArray(b) || b.jsonrpc !== "2.0" || typeof b.method !== "string" || (b.id !== undefined && b.id !== null && typeof b.id !== "string" && !(typeof b.id === "number" && Number.isFinite(b.id)))) return { ok: false, id: null, code: -32600, message: "Invalid Request", reason: "invalid_request" };
