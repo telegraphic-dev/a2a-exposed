@@ -405,6 +405,7 @@ test("proxy mode: push configs never reach the upstream (it would call them from
 	assert.equal(F.wantsPush("send", { configuration: { blocking: true } }), false);
 	assert.equal(F.wantsPush("send", { configuration: { pushNotificationConfig: null } }), false);
 	assert.equal(F.wantsPush("pushget", {}), true);
+	assert.equal(F.wantsPush("send", { configuration: { "pu\u017fhNotificationConfig": { url: "https://x.example" } } }), true);
 });
 
 test("proxy mode: upstream failures are the façade's errors, never a 401 to the peer", async (t) => {
@@ -718,6 +719,22 @@ test("F3 regression: facade rejects parser differentials, forwards canonical JSO
 	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob + 1, "application data is forwarded");
 	const appFwd = JSON.parse(s.calls.filter((c) => c.url === UPSTREAM).at(-1)!.body);
 	assert.equal(appFwd.params.message.parts[0].data.task_id, "external-job-42");
+
+	// 4c. Keys outside ASCII never reach upstream: Go's encoding/json folds U+017F to "s" and U+212A to "k".
+	const nonAscii = [
+		{ message: { role: "ROLE_USER", parts: [{ text: "hi" }] }, configuration: { "pu\u017fhNotificationConfig": { url: "https://evil.example/p" } } },
+		{ message: { role: "ROLE_USER", "ta\u017fkId": "t-alice", parts: [{ text: "hijack" }] } },
+		{ message: { role: "ROLE_USER", "tas\u212AId": "t-alice", parts: [{ text: "hi" }] } },
+	];
+	for (const params of nonAscii) {
+		const r = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 7, method: "SendMessage", params }));
+		assert.equal(r.status, 400, r.text);
+		assert.equal(r.data.error.code, -32602, r.text);
+	}
+	const escaped = await rawRpc(bob, '{"jsonrpc":"2.0","id":8,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hi"}]},"configuration":{"pu\\u017fhNotificationConfig":{"url":"https://evil.example/p"}}}}');
+	assert.equal(escaped.status, 400, escaped.text);
+	assert.equal(escaped.data.error.code, -32602, escaped.text);
+	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob + 1, "non-ASCII keys never reach upstream");
 
 	// 5. Upstream owner conflict returns generic -32603 / HTTP 502 and never leaks upstream body
 	nextReply = (rq) => Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-alice", contextId: "c-alice", status: { state: "TASK_STATE_COMPLETED", message: { role: "ROLE_AGENT", parts: [{ text: "ALICE-SECRET-DATA" }] } } } } });

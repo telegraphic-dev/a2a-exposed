@@ -125,6 +125,19 @@ test("F3 regression: native relay rejects duplicate/case-variant/snake_case/dual
 	const dupData = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":10,"method":"SendMessage","params":{"message":{"parts":[{"kind":"data","data":{"a":1,"a":2}}]}}}'));
 	assert.equal(dupData.ok, false);
 
+	// Keys outside ASCII are refused in protocol positions, raw or escaped (Go folds U+017F to "s", U+212A to "k").
+	for (const body of [
+		'{"jsonrpc":"2.0","id":11,"method":"SendMessage","params":{"configuration":{"pu\u017fhNotificationConfig":{"url":"https://evil.example"}}}}',
+		'{"jsonrpc":"2.0","id":12,"method":"SendMessage","params":{"message":{"ta\u017fkId":"t-1"}}}',
+		'{"jsonrpc":"2.0","id":13,"method":"SendMessage","params":{"message":{"tas\u212AId":"t-1"}}}',
+		'{"jsonrpc":"2.0","id":14,"method":"SendMessage","params":{"configuration":{"pu\\u017fhNotificationConfig":{"url":"https://evil.example"}}}}',
+		'{"jsonrpc":"2.0","id":15,"method":"GetTask","params":{"\u0131d":"t-1"}}',
+	]) {
+		const r = httpRelayRpcAdmission(enc(body));
+		assert.equal(r.ok, false, body);
+		if (!r.ok) assert.equal(r.code, -32602, body);
+	}
+
 	// GetTask with both id and name
 	const dual = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":5,"method":"GetTask","params":{"id":"t-1","name":"tasks/t-2"}}'));
 	assert.equal(dual.ok, false);

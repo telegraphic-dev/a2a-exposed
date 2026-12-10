@@ -386,11 +386,20 @@ const PROTOCOL_LEVEL_KEYS = new Map<string, string>([
 
 const APPLICATION_DATA_KEYS = new Set(["metadata", "data"]);
 
+/** Case-folds a key the way lenient JSON decoders match field names: NFKC plus a round trip through upper case maps
+ *  U+017F to "s" and U+212A to "k", as Go's encoding/json simple case folding does. */
+function foldKey(k: string): string {
+	return k.normalize("NFKC").toUpperCase().toLowerCase();
+}
+
+// Any character outside printable ASCII. A2A and JSON-RPC protocol field names are ASCII.
+const NON_ASCII_KEY = /[^\x20-\x7e]/;
+
 /**
- * Returns the first offending key if the parsed JSON-RPC object contains a case-variant or
- * snake_case alias of a known A2A/JSON-RPC protocol field (e.g. `task_id`, `Configuration`,
- * `push_notification_config`). Values under `metadata` and `data` (data parts) are not inspected.
- * Returns null when clean.
+ * Returns the first offending key if the parsed JSON-RPC object contains a key outside printable ASCII, or a
+ * case-variant or snake_case alias of a known A2A/JSON-RPC protocol field (e.g. `task_id`, `Configuration`,
+ * `push_notification_config`). Values under `metadata` and `data` (data parts) are application-defined and are not
+ * inspected. Returns null when clean.
  */
 export function ambiguousRpcKey(value: Json): string | null {
 	const checkObj = (v: Json, protocolLevel: boolean, depth: number): string | null => {
@@ -403,7 +412,8 @@ export function ambiguousRpcKey(value: Json): string | null {
 			return null;
 		}
 		for (const [k, child] of Object.entries(v)) {
-			const compact = k.toLowerCase().replace(/_/g, "");
+			if (NON_ASCII_KEY.test(k)) return k;
+			const compact = foldKey(k).replace(/_/g, "");
 			const deepCanon = DEEP_CANONICAL_KEYS.get(compact);
 			if (deepCanon && k !== deepCanon) return k;
 			if (protocolLevel) {
@@ -443,7 +453,7 @@ export function hasTaskIdNameConflict(op: string, p: Json): boolean {
 export function wantsPush(op: string, p: Json): boolean {
 	if (op.startsWith("push")) return true;
 	if (op !== "send" || !p || typeof p !== "object" || !p.configuration || typeof p.configuration !== "object") return false;
-	return Object.entries(p.configuration).some(([k, v]) => /push/i.test(k) && v !== undefined && v !== null);
+	return Object.entries(p.configuration).some(([k, v]) => foldKey(k).includes("push") && v !== undefined && v !== null);
 }
 
 // ------------------------------------------------------------------ upstream auth + failure diagnosis (proxy mode)

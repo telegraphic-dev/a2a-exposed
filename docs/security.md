@@ -67,7 +67,7 @@ The native profile is separate from Worker-managed inbox pairing. Its ingress
 token is an additional gate, **not per-peer/task authorization**: the local A2A
 service must enforce its own existing caller/task permissions using application
 authentication. Do not replace this with one shared privileged local credential.
-Card rewriting removes private endpoint references; push callbacks are refused. Native JSON-RPC requests are parsed strictly (rejecting duplicate keys, case-variant or snake_case protocol aliases, and dual `id`/`name` task identifiers with `-32602`; application-defined `metadata` and data-part payloads may use any key names) and forwarded as canonical re-serialized JSON rather than raw request bytes.
+Card rewriting removes private endpoint references; push callbacks are refused. Native JSON-RPC requests are parsed strictly (rejecting duplicate keys, keys outside printable ASCII, case-variant or snake_case protocol aliases, and dual `id`/`name` task identifiers with `-32602`; application-defined `metadata` and data-part payloads may use any key names) and forwarded as canonical re-serialized JSON rather than raw request bytes.
 Streams are finite, cancellable and never automatically replayed. Non-SSE
 responses are buffered within limits until complete; unencoded native SSE uses
 bounded transport comments and original-ID protocol errors for known transport
@@ -91,7 +91,7 @@ The hosted connector at https://a2a.exposed/mcp signs in as the owner. The owner
 
 ## Façade
 
-The upstream sits behind two locks: Cloudflare Access (only the Worker's service token passes the tunnel hostname) and the agent's own `UPSTREAM_TOKEN`. Peers never see or send the upstream credential. They cannot reach each other's tasks or contexts. They cannot make the upstream call out: push configs are refused (`-32003`). Proxied JSON-RPC requests are parsed strictly (rejecting duplicate keys at any depth, case-variant or snake_case aliases of protocol fields outside application-defined `metadata` and data-part payloads, and conflicting `id`/`name` task identifiers with `-32602` / HTTP 400) and forwarded as canonical re-serialized JSON rather than raw bytes. If an upstream response returns a task or context owned by another peer, the façade discards the upstream body and answers with a generic `-32603` / HTTP 502.
+The upstream sits behind two locks: Cloudflare Access (only the Worker's service token passes the tunnel hostname) and the agent's own `UPSTREAM_TOKEN`. Peers never see or send the upstream credential. They cannot reach each other's tasks or contexts. They cannot make the upstream call out: push configs are refused (`-32003`). Proxied JSON-RPC requests are parsed strictly (rejecting duplicate keys at any depth, keys outside printable ASCII, case-variant or snake_case aliases of protocol fields outside application-defined `metadata` and data-part payloads, and conflicting `id`/`name` task identifiers with `-32602` / HTTP 400) and forwarded as canonical re-serialized JSON rather than raw bytes. If an upstream response returns a task or context owned by another peer, the façade discards the upstream body and answers with a generic `-32603` / HTTP 502.
 
 Upstream credentials are sent only to the `--upstream` origin. A card URL on any other origin is refused by `init`, `deploy`, and the Worker. The public card does not name a private network.
 
