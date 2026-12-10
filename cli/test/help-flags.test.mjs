@@ -48,6 +48,9 @@ test("every a2a-exposed flag named in skills/ is in --help", () => {
 	const help = spawnSync(process.execPath, [BIN, "--help"], { env, encoding: "utf8" });
 	fs.rmSync(env.A2A_CONFIG_DIR, { recursive: true, force: true });
 	assert.equal(help.status, 0, help.stderr);
+	assert.match(help.stdout, /The CLI requires Node 22\.18\+/);
+	assert.ok(help.stdout.includes("Self-hosted Worker setup\nThe bundled cf@1.0.0 toolchain requires Node ^22.23.0 || ^24.22.0 || ^26.12.0."));
+	assert.ok(help.stdout.includes("mise exec node@22.23.0 -- npx -y a2a-exposed@latest ..."));
 	const helpFlags = new Set(flagsIn(help.stdout));
 	const accepted = parserFlags();
 	// cloudflared uses --token-file; it is not a public CLI flag.
