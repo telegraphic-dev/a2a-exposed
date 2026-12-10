@@ -1,0 +1,24 @@
+control/migrations/0017_released_names.sql
+  h_9cdf39679e9fc6 1-23
+control/src/core/index.ts
+  h_9cdf39679e9fc6 18
+control/src/core/migrations.ts
+  h_9cdf39679e9fc6 19,46
+control/src/tenants/create.ts
+  h_9cdf39679e9fc6 121-127,177,184
+control/src/tenants/delete.ts
+  h_9cdf39679e9fc6 7-35,47,63,69-70,94-122
+control/test/tenants.test.ts
+  h_9cdf39679e9fc6 4,316-357
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5511d9e579fd2bc122c984a15de1e4223ca7df2a",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
