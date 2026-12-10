@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Control core (overlay contract change): `createTenant` now requires `clientIp` and refuses an empty one with `client_ip_required`; the `freeAgentLimit` input is removed, so a create can no longer change the deployment-wide agent cap. Expired creation rate counters are pruned on create and by `runControlMaintenance`.
-- Control core: the stored Cloudflare refresh token is dropped when a removal finishes or a removal step fails outright, and scheduled maintenance drops grants idle for a day. Trying again after a failed removal step asks the user to connect Cloudflare again.
-- Hosted: always address-check tenant-supplied outbound URLs (wake webhook, upstream façade and card URLs, pairing event URL), whatever `WAKE_TARGET_POLICY` says. A private, loopback or metadata target is refused. Self-hosted façade and event requests keep the platform fetch, so a `*.workers.dev` upstream works without extra settings. Hosted operators who serve façade upstreams from Cloudflare addresses should set `EGRESS_CLOUDFLARE_EDGE=1`.
-- Hosted: seal legacy plaintext OIDC approval client secrets automatically on the control plane's scheduled run. Deploy the data-plane Worker before the control plane so tenants keep account sign-in during the change. An OIDC-only tenant whose sealed secret cannot be read now shows that account sign-in is unavailable instead of offering password approval.
 - Tell the human to deny encrypted pairing requests when the compared safety codes differ (#467).
 
 ## 0.8.67
