@@ -3814,12 +3814,18 @@ async function withTokenLabel(ctx: TenantContext, r: Json): Promise<P.PageReques
 }
 
 /** Optional page fields. Omitted when they would not change today's HTML. */
-function approvalPageBits(ctx: TenantContext): { oidc?: { label: string }; passwordEnabled?: boolean } {
+function approvalPageBits(ctx: TenantContext): { oidc?: { label: string }; passwordEnabled?: boolean; approvalUnavailable?: string } {
 	const p = O.approvalPolicy(ctx.gates.approvalOidc);
-	const bits: { oidc?: { label: string }; passwordEnabled?: boolean } = {};
+	const bits: { oidc?: { label: string }; passwordEnabled?: boolean; approvalUnavailable?: string } = {};
 	if (p.oidc) bits.oidc = { label: p.label };
 	if (!p.password) bits.passwordEnabled = false;
+	if (p.unavailable) bits.approvalUnavailable = p.unavailable;
 	return bits;
+}
+
+/** Why a password approval was refused: the policy's outage message, or that the method is off. */
+function passwordOffText(ctx: TenantContext): string {
+	return O.approvalPolicy(ctx.gates.approvalOidc).unavailable || "Password approval is turned off. Use the identity provider, or deny.";
 }
 
 /**
@@ -3953,7 +3959,7 @@ async function devicePage(req: Request, ctx: TenantContext, ectx: ExecutionConte
 		return send();
 	}
 	if (!O.approvalPolicy(ctx.gates.approvalOidc).password) {
-		await show(form.user_code, { kind: "error", text: "Password approval is turned off. Use the identity provider, or deny." });
+		await show(form.user_code, { kind: "error", text: passwordOffText(ctx) });
 		return send(400);
 	}
 	if (!pw) { await show(form.user_code); return send(409); }
@@ -4667,7 +4673,7 @@ async function authorizePage(req: Request, ctx: TenantContext, url: URL, head = 
 	}
 	if (form.decision !== "approve") return show(400);
 	if (!O.approvalPolicy(ctx.gates.approvalOidc).password)
-		return show(400, { kind: "error", text: "Password approval is turned off. Use the identity provider, or deny." });
+		return show(400, { kind: "error", text: passwordOffText(ctx) });
 	if (!pw) return show(409);
 	if (!form.password) return show(400, { kind: "error", text: "Enter the approval password to approve (deny works without it)." });
 	const ipKey = `pw:ip:${ip || "?"}`;

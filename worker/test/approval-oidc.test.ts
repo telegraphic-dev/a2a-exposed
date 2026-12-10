@@ -724,3 +724,72 @@ test("F1 regression: attacker OIDC state in victim browser approves neither devi
 	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oauth_codes").get()!.n, 0);
 	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oidc_txns WHERE state = ?").get(mState)!.n, 0);
 });
+
+test("F11: a sealed OIDC secret that cannot be read fails closed on /device and the consent page", async (t) => {
+	const s = setup(); t.after(s.restore);
+	const DB = d1(new URL("../migrations/", import.meta.url));
+	const platform: any = { DB, PUBLIC_URL: BASE, OWNER_TOKEN: "owner-secret" };
+	// clientSecretRef says the secret is sealed, but none could be opened (TenantStore drops it on decrypt failure).
+	const ctx = hostedTenantContext(platform, {
+		id: "ten_unsealed", db: DB, publicUrl: BASE,
+		approval: { issuer: ISSUER, clientId: CLIENT, clientSecretRef: "secrets_enc", allowedSubjects: ["owner-1"], methods: ["oidc"] },
+	});
+	const policy = approvalPolicy(ctx.gates.approvalOidc);
+	assert.equal(policy.oidc, false);
+	assert.equal(policy.password, false, "an OIDC-only tenant must not fall back to password approval");
+	assert.ok(policy.unavailable);
+	const ectx = { waitUntil() {}, passThroughOnException() {} } as any;
+	const call = async (method: string, path: string, o: { form?: Record<string, string>; json?: any; headers?: Record<string, string>; cookie?: string } = {}) => {
+		const headers: Record<string, string> = { "cf-connecting-ip": "198.51.100.9", ...(o.headers || {}) };
+		let body: string | undefined;
+		if (o.form) { headers["content-type"] = "application/x-www-form-urlencoded"; body = new URLSearchParams(o.form).toString(); }
+		if (o.json !== undefined) { headers["content-type"] = "application/json"; body = JSON.stringify(o.json); }
+		if (o.cookie) headers.cookie = o.cookie;
+		const res = await dispatch(new Request(BASE + path, { method, headers, body }), ctx, ectx);
+		const text = await res.text();
+		let data: any = text;
+		try { data = JSON.parse(text); } catch { /* html */ }
+		return { status: res.status, headers: res.headers, text, data };
+	};
+	const started = await call("POST", "/oauth/device_authorization", { form: { client_name: "Barry", client_id: "barry" } });
+	const g = await call("GET", `/device?user_code=${started.data.user_code}`);
+	assert.equal(g.status, 200);
+	assert.match(g.text, /Account sign-in is unavailable/);
+	assert.doesNotMatch(g.text, /id="pw"|No approval password is set yet|Approve with/);
+	const csrf = /name="csrf" value="([^"]+)"/.exec(g.text)![1];
+	const cookie = s.cookiePair(g.headers, "a2a_device_csrf");
+	const pw = await call("POST", "/device", { form: { csrf, user_code: started.data.user_code, decision: "approve", password: "guess" }, cookie, headers: { origin: BASE } });
+	assert.equal(pw.status, 400);
+	assert.match(pw.text, /Account sign-in is unavailable/);
+
+	const reg = await call("POST", "/oauth/register", { json: { client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] } });
+	const verifier = Buffer.from(crypto.randomBytes(32)).toString("base64url");
+	const q: Record<string, string> = { response_type: "code", client_id: reg.data.client_id, redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+		state: "st-u", code_challenge: await M.s256(verifier), code_challenge_method: "S256", scope: "inbox", resource: `${BASE}/mcp` };
+	const consent = await call("GET", `/oauth/authorize?${new URLSearchParams(q)}`);
+	assert.equal(consent.status, 200);
+	assert.match(consent.text, /Account sign-in is unavailable/);
+	assert.doesNotMatch(consent.text, /id="pw"|No approval password is set yet|Continue with/);
+	const mCsrf = /name="csrf" value="([^"]+)"/.exec(consent.text)![1];
+	const mCookie = s.cookiePair(consent.headers, "a2a_mcp_csrf");
+	const mPw = await call("POST", "/oauth/authorize", { form: { ...q, csrf: mCsrf, decision: "approve", password: "guess" }, cookie: mCookie, headers: { origin: BASE } });
+	assert.equal(mPw.status, 400);
+	assert.match(mPw.text, /Account sign-in is unavailable/);
+});
+
+test("F11: a hosted tenant on a legacy plaintext OIDC secret logs approval_secret_unsealed once, without the value", async (t) => {
+	const s = setup(); t.after(s.restore);
+	const DB = d1(new URL("../migrations/", import.meta.url));
+	const platform: any = { DB, PUBLIC_URL: BASE };
+	const overlay = { id: "ten_legacy_log", db: DB, publicUrl: BASE,
+		approval: { issuer: ISSUER, clientId: CLIENT, clientSecret: "legacy-plaintext-secret", allowedSubjects: ["owner-1"], methods: ["oidc"] } };
+	const ctx = hostedTenantContext(platform, overlay);
+	hostedTenantContext(platform, overlay);
+	assert.equal(ctx.approvalClientSecret(), "legacy-plaintext-secret", "the legacy secret keeps working");
+	const events = s.logs.filter((l) => l.includes("approval_secret_unsealed"));
+	assert.equal(events.length, 1, s.logs.join("\n"));
+	assert.equal(JSON.parse(events[0]).tenant, "ten_legacy_log");
+	assert.equal(s.logs.some((l) => l.includes("legacy-plaintext-secret")), false);
+	hostedTenantContext(platform, { ...overlay, id: "ten_sealed_log", approval: { ...overlay.approval, clientSecretRef: "secrets_enc" } });
+	assert.equal(s.logs.filter((l) => l.includes("approval_secret_unsealed")).length, 1, "a sealed secret logs nothing");
+});

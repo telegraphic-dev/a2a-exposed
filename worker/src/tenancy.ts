@@ -183,6 +183,8 @@ export interface ApprovalOidcGate {
 	clientId: string;
 	/** True when a client secret is present. The secret itself stays off the gate. */
 	hasClientSecret: boolean;
+	/** Hosted only: control sealed the client secret (clientSecretRef = "secrets_enc") but it could not be opened. */
+	secretUnavailable?: boolean;
 	allowedSubjects: string[];
 	/** Unset → ["password"]. See `methodsSpecified` for whether that default was explicit. */
 	methods: string[];
@@ -329,6 +331,7 @@ export function approvalFromRecord(raw: Record<string, unknown> | undefined): { 
 			issuer: httpsUrl(typeof raw?.issuer === "string" ? raw.issuer : ""),
 			clientId: typeof raw?.clientId === "string" ? raw.clientId.trim() : "",
 			hasClientSecret: !!clientSecret,
+			...(raw?.clientSecretRef === "secrets_enc" && !clientSecret ? { secretUnavailable: true } : {}),
 			allowedSubjects: subjectsOf(raw?.allowedSubjects),
 			methods, methodsSpecified: specified, label: shortLabel(raw?.label),
 		},
@@ -603,6 +606,20 @@ export function resolveTenant(env: WorkerBindings, req?: Request): TenantContext
 	});
 }
 
+const unsealedLogged = new Set<string>();
+
+/**
+ * A hosted tenant still on a plaintext OIDC client secret (from before control sealed it).
+ * Logged once per tenant per isolate so operators can see who still needs migratePlaintextApprovalSecrets.
+ * The secret value is never logged.
+ */
+function noteUnsealedApprovalSecret(tenantId: string): void {
+	if (unsealedLogged.has(tenantId)) return;
+	if (unsealedLogged.size > 10_000) unsealedLogged.clear();
+	unsealedLogged.add(tenantId);
+	console.log(JSON.stringify({ ts: new Date().toISOString(), event: "approval_secret_unsealed", tenant: tenantId }));
+}
+
 /**
  * Hosted context from a pushed overlay plus platform gates. Ignores env.OWNER_TOKEN and does not inherit secret
  * config from the Worker. Callers (the tenant DO) pass the overlay; the self-host fetch path never does.
@@ -622,6 +639,7 @@ export function hostedTenantContext(env: WorkerBindings, overlay: HostedOverlay)
 	const hash = (overlay.ownerTokenHash || "").trim().toLowerCase();
 	// Hosted approval is the pushed tenant object only. Worker APPROVAL_OIDC_* does not approve a tenant.
 	const approval = approvalFromRecord(overlay.approval);
+	if (approval.clientSecret && overlay.approval?.clientSecretRef !== "secrets_enc") noteUnsealedApprovalSecret(overlay.id);
 	return new TenantContext({
 		pairingTrustEnabled: env.PAIRING_TRUST_ENABLED === "1",
 		stagingWakeRouting: env.WAKE_ROUTING_ENV === "staging", httpRelayRegion: overlay.httpRelayRegion, relayRegion: overlay.relayRegion, configVersion: overlay.configVersion, id: overlay.id, mode: "host", status: overlay.status || "active", db: overlay.db,

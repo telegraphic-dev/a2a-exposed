@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hosted: seal legacy plaintext OIDC approval client secrets automatically on the control plane's scheduled run. Deploy the data-plane Worker before the control plane so tenants keep account sign-in during the change. An OIDC-only tenant whose sealed secret cannot be read now shows that account sign-in is unavailable instead of offering password approval.
 - Tell the human to deny encrypted pairing requests when the compared safety codes differ (#467).
 
 ## 0.8.67

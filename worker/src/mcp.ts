@@ -287,6 +287,8 @@ export type ConsentModel = {
 	oidc?: { label: string };
 	/** False hides the password field. Absent means the password field is shown as before. */
 	passwordEnabled?: boolean;
+	/** Shown as an error when configured approval cannot work right now (for example an unreadable sealed secret). */
+	approvalUnavailable?: string;
 };
 
 export function consentBody(m: ConsentModel): string {
@@ -304,6 +306,7 @@ export function consentBody(m: ConsentModel): string {
 	const table = `<table><tr><th>Client (as it calls itself)</th><td>${esc(m.clientName || "(no name given)")}</td></tr>${idRow}<tr><th>Returns to</th><td>${esc(host)}</td></tr></table>`;
 	const scope = `<h2>It will be able to</h2><ul>${can.map((x) => `<li>${esc(x)}</li>`).join("")}</ul><h2>It will not be able to</h2><ul>${cannot.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
 	const passwordOn = m.passwordEnabled !== false;
+	const outage = m.approvalUnavailable && m.notice?.text !== m.approvalUnavailable ? `<p class="n error">${esc(m.approvalUnavailable)}</p>` : "";
 	const form = passwordOn && m.passwordSet
 		? `<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="${esc(m.csrf)}">${hidden}
 <label for="pw">Approval password (needed to approve; deny works without it)</label><input id="pw" name="password" type="password" autocomplete="current-password" required maxlength="1024" autofocus>
@@ -315,7 +318,7 @@ export function consentBody(m: ConsentModel): string {
 	const oidcForm = m.oidc ? `<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="${esc(m.csrf)}">${hidden}
 <div class="b"><button name="decision" value="oidc" type="submit">Continue with ${esc(m.oidc.label)}</button></div></form>` : "";
 	return `${notice}<p>An MCP client asks to use the A2A endpoint of <b>${esc(m.agentName)}</b> as a connector.</p>${table}${loop}${scope}
-<p class="w">Approve only if you are adding this connector right now. The name above is claimed by the client. Revoke access any time: <code>${esc(m.cli)} token list</code>, then <code>${esc(m.cli)} token revoke &lt;label&gt;</code>.</p>${form}${oidcForm}`;
+<p class="w">Approve only if you are adding this connector right now. The name above is claimed by the client. Revoke access any time: <code>${esc(m.cli)} token list</code>, then <code>${esc(m.cli)} token revoke &lt;label&gt;</code>.</p>${outage}${form}${oidcForm}`;
 }
 
 export type ConsentConfirmModel = {

@@ -1255,6 +1255,9 @@ test("F11 regression: hosted TenantStore reads APPROVAL_OIDC_CLIENT_SECRET from 
 		body: new URLSearchParams({ csrf, user_code: device.user_code, decision: "oidc" }).toString(),
 	});
 	assert.notEqual(badPost.status, 302, "corrupt secretsEnc must fail closed and refuse OIDC");
+	const badPage = await (await mf.dispatchFetch(`${tenant}/device?user_code=${device.user_code}`, { headers: { "cf-connecting-ip": "198.51.100.31" } })).text();
+	assert.match(badPage, /Account sign-in is unavailable/, "the outage is shown on /device");
+	assert.doesNotMatch(badPage, /id="pw"|No approval password is set yet/, "an OIDC-only tenant gets no password fallback");
 
 	// Legacy row from before the OIDC secret was sealed: secrets_enc holds only wake secrets and
 	// approval_json still carries the plaintext secret without clientSecretRef. The upgrade must keep

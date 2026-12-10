@@ -42,6 +42,7 @@ export {
 export type { WakeSecretKey, WakeSecrets } from "../tenants/wake-secrets.ts";
 export { RESERVED_NAMES, TENANT_NAME, reservedLabelsFromHostnames, tenantNameProblem } from "../tenants/reserved.ts";
 export { httpsOrigin, migratePlaintextApprovalSecrets, newApprovalClient } from "../tenants/approval.ts";
+export { runControlMaintenance } from "../tenants/maintenance.ts";
 export type { ApprovalClient } from "../tenants/approval.ts";
 export {
 	dataPlaneFromEnv,

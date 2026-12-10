@@ -27,7 +27,11 @@ export interface ApprovalPolicy {
 	password: boolean;
 	/** Button label: configured label, otherwise the issuer host. */
 	label: string;
+	/** Set when approval is configured but cannot work right now. Pages show it instead of the approval forms it disables. */
+	unavailable?: string;
 }
+
+export const APPROVAL_SECRET_UNAVAILABLE = "Account sign-in is unavailable: its stored client secret could not be read. Nothing can be approved until the operator restores it; you can still deny.";
 
 export function issuerHost(issuer: string): string {
 	try { return new URL(issuer).host; } catch { return ""; }
@@ -84,12 +88,17 @@ export function reachesControl(pageHost: string, targetHost: string, tenantDomai
  * Password stays on unless methods were specified as oidc only AND the OIDC config is complete
  * (an incomplete `APPROVAL_METHODS=oidc` must not lock the operator out).
  * `APPROVAL_METHODS=password` keeps the password and does not turn OIDC on.
+ * A hosted secret that control sealed but that cannot be opened is not "incomplete": OIDC-only stays closed
+ * (no password fallback) and the pages say why.
  */
 export function approvalPolicy(gate: ApprovalOidcGate): ApprovalPolicy {
 	const configured = !!(gate.issuer && gate.clientId && gate.hasClientSecret && gate.allowedSubjects.length);
+	const sealedButUnreadable = !!(gate.secretUnavailable && gate.issuer && gate.clientId && gate.allowedSubjects.length);
 	const oidc = configured && (gate.methods.includes("oidc") || !gate.methodsSpecified);
 	const oidcOnly = gate.methodsSpecified && gate.methods.includes("oidc") && !gate.methods.includes("password");
-	return { oidc, password: !(oidcOnly && configured), label: gate.label || issuerHost(gate.issuer) };
+	const policy: ApprovalPolicy = { oidc, password: !(oidcOnly && (configured || sealedButUnreadable)), label: gate.label || issuerHost(gate.issuer) };
+	if (sealedButUnreadable && !policy.password) policy.unavailable = APPROVAL_SECRET_UNAVAILABLE;
+	return policy;
 }
 
 export type StartResult = { ok: true; location: string; bind: string } | { ok: false; error: string; reason: string };
