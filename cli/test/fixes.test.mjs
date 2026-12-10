@@ -63,10 +63,10 @@ const jsonLines = (s) => s.trim().split("\n").filter(Boolean).map((l) => JSON.pa
 
 // ------------------------------------------------------------------ F1: Node guidance
 test("checkNode: an old Node is refused with ways to get Node 22 (mise first, then nvm, fnm, installer)", () => {
-	assert.throws(() => checkNode("20.19.2"), (e) => /Node 20\.19\.2 found; init\/deploy need Node 22\.18\+/.test(e.message) && e.message.includes(NODE_HELP));
+	assert.throws(() => checkNode("20.19.2"), (e) => /Node 20\.19\.2 found; the a2a-exposed CLI requires Node 22\.18\+/.test(e.message) && e.message.includes(NODE_HELP));
 	assert.throws(() => checkNode("v22.17.9"), /22\.18\+/);
 	checkNode("22.18.0"); checkNode("24.1.0");
-	for (const re of [/mise exec node@22 -- npx -y a2a-exposed@latest/, /mise use node@22/, /telegraphic-dev\/mise-skill/, /nvm install 22/, /fnm install 22/, /nodejs\.org/])
+	for (const re of [/mise exec node@22\.23\.0 -- npx -y a2a-exposed@latest/, /mise use node@22\.23\.0/, /telegraphic-dev\/mise-skill/, /nvm install 22/, /fnm install 22/, /nodejs\.org/])
 		assert.match(NODE_HELP, re);
 });
 
