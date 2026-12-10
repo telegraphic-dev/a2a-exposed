@@ -51,18 +51,22 @@ export function reservedLabelsFromHostnames(hostnames: Iterable<string>, tenantD
 const LABEL_DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 /**
- * Platform-wide key of an agent: the bare name on the deployment's first tenant domain (`domain` ""), and
- * `<name>@<domain>` on any other. The same name on two domains is two different agents. The data-plane
- * directory key is `tenant:<label>`, and dashboard routes take the label where they took the name.
+ * Platform-wide key of an agent: the bare name on the deployment's first tenant domain (`domain` ""), and its
+ * host `<name>.<domain>` on any other. A name has no dot, so the first dot ends it. The same name on two domains
+ * is two different agents. The data-plane directory key is `tenant:<label>`, and dashboard routes take the label
+ * where they took the name.
  */
 export function tenantLabel(name: string, domain: string): string {
-	return domain ? `${name}@${domain}` : name;
+	return domain ? `${name}.${domain}` : name;
 }
 
-/** Name and stored domain ("" for the first tenant domain) of a label, or null when it is malformed. */
+/**
+ * Name and stored domain ("" for the first tenant domain) of a label, or null when it is malformed. The
+ * unreleased `<name>@<domain>` form is read too.
+ */
 export function parseTenantLabel(label: string): { name: string; domain: string } | null {
 	const value = (label || "").trim().toLowerCase();
-	const at = value.indexOf("@");
+	const at = value.search(/[.@]/);
 	const name = at < 0 ? value : value.slice(0, at);
 	const domain = at < 0 ? "" : value.slice(at + 1);
 	if (!TENANT_NAME.test(name)) return null;

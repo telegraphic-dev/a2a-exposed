@@ -111,7 +111,7 @@ export function wakeSettingsOf(config: Record<string, string>): WakeSettings {
 
 /**
  * The signed-in account's agent, or null. Another account's agent is the same result. `name` is the agent's
- * label: the bare name on the first tenant domain, `<name>@<domain>` on another one.
+ * label: the bare name on the first tenant domain, its host `<name>.<domain>` on another one.
  */
 export async function tenantForAccount(db: Sql, accountId: string, name: string): Promise<TenantRow | null> {
 	const label = parseTenantLabel(name);

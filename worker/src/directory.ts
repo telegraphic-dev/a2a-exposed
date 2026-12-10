@@ -1,6 +1,6 @@
 // Host → tenant name directory. The hosted router reads this before it touches a Durable Object.
 // Control writes `tenant:<label>` = { id, status, region, version }. No secrets live here.
-// The label is the name on the first tenant domain (`TENANT_DOMAIN`) and `<name>@<domain>` on any other one,
+// The label is the name on the first tenant domain (`TENANT_DOMAIN`) and its host `<name>.<domain>` on any other one,
 // so the same name on two domains is two different agents.
 // An entry with an empty region is pinned on first sight (`eu`, `fedramp`, or `default`) and then only read.
 // The isolate caches each lookup, including "not in the directory", for 60 seconds, capped so a scan of
@@ -77,15 +77,18 @@ const LABEL_DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-
 
 /**
  * Directory label of `<name>.<domain>`: the bare name on the first tenant domain (every agent created before
- * there was a second domain), `<name>@<domain>` on any other.
+ * there was a second domain), the host `<name>.<domain>` itself on any other.
  */
 export function directoryLabel(name: string, domain: string, domains: readonly string[]): string {
-	return !domain || domain === domains[0] ? name : `${name}@${domain}`;
+	return !domain || domain === domains[0] ? name : `${name}.${domain}`;
 }
 
-/** Name and domain of a label. `domain` is "" for a bare name (the first tenant domain). Null when malformed. */
+/**
+ * Name and domain of a label. `domain` is "" for a bare name (the first tenant domain). A name has no dot, so
+ * the first dot ends it; the unreleased `<name>@<domain>` form is read too. Null when malformed.
+ */
 export function parseDirectoryLabel(label: string): { name: string; domain: string } | null {
-	const at = label.indexOf("@");
+	const at = label.search(/[.@]/);
 	const name = at < 0 ? label : label.slice(0, at);
 	const domain = at < 0 ? "" : label.slice(at + 1);
 	if (!TENANT_NAME.test(name)) return null;

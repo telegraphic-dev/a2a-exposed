@@ -290,3 +290,35 @@ test("0020 upgrades databases that already applied the original 0019", () => {
 		/CHECK constraint failed/i,
 	);
 });
+
+test("0021 names agents on another domain by their host", () => {
+	const db = new DatabaseSync(":memory:");
+	db.exec("PRAGMA foreign_keys = ON");
+	apply(db, files.filter((name) => name < "0021_tenant_host_labels.sql"));
+	insertUser(db, "user-a", "a@example.com");
+	insertUser(db, "user-b", "b@example.com");
+	const insert = (id: string, name: string, owner: string, domain: string) => db.prepare(
+		`INSERT INTO tenants (id, name, owner_account_id, status, region, config_json, limits_json, approval_json, owner_token_hash, config_version, created_at, updated_at, domain)
+		 VALUES (?, ?, ?, 'active', 'default', '{}', '{}', '{}', 'h', 1, ?, ?, ?)`,
+	).run(id, name, owner, later, later, domain);
+	insert("t1", "alice", "user-a", "");
+	insert("t2", "alice@example.net", "user-b", "example.net");
+	db.prepare("INSERT INTO released_tenant_names (name, owner_account_id, released_at, hold_until) VALUES ('held@example.net', 'user-a', ?, '2099-01-01T00:00:00.000Z')").run(earlier);
+	db.exec("CREATE TABLE tenant_history (tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE); INSERT INTO tenant_history VALUES ('t2');");
+
+	apply(db, ["0021_tenant_host_labels.sql"]);
+
+	assert.deepEqual(db.prepare("SELECT id, name, tenant_name, domain FROM tenants ORDER BY id").all().map(row => ({ ...row })), [
+		{ id: "t1", name: "alice", tenant_name: "alice", domain: "" },
+		{ id: "t2", name: "alice.example.net", tenant_name: "alice", domain: "example.net" },
+	]);
+	assert.equal(db.prepare("SELECT name FROM released_tenant_names").get()?.name, "held.example.net");
+	assert.equal(db.prepare("SELECT tenant_id FROM tenant_history").get()?.tenant_id, "t2");
+	assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+	assert.throws(() => insert("t3", "held.example.net", "user-b", "example.net"), /name_held/);
+	assert.throws(() => insert("t4", "bob@example.net", "user-a", "example.net"), /CHECK constraint failed/i);
+	assert.throws(() => insert("t5", "bob.other.net", "user-a", "example.net"), /CHECK constraint failed/i);
+	assert.throws(() => insert("t6", "alice.example.net", "user-a", "example.net"), /UNIQUE constraint failed/i);
+	insert("t7", "bob.example.net", "user-a", "example.net");
+	assert.equal(db.prepare("SELECT tenant_name FROM tenants WHERE id = 't7'").get()?.tenant_name, "bob");
+});

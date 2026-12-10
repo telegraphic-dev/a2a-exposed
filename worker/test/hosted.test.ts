@@ -267,8 +267,8 @@ test("two tenant domains: the same name on each domain is a different agent with
 	await push("id-new", "alice", { domain: "example.net" });
 	await push("id-gone", "bobby", { domain: "example.org" });
 	await kv.put("tenant:alice", JSON.stringify({ id: "id-old", status: "active", region: "", version: 1 }));
-	await kv.put("tenant:alice@example.net", JSON.stringify({ id: "id-new", status: "active", region: "", version: 1 }));
-	await kv.put("tenant:bobby@example.org", JSON.stringify({ id: "id-gone", status: "active", region: "", version: 1 }));
+	await kv.put("tenant:alice.example.net", JSON.stringify({ id: "id-new", status: "active", region: "", version: 1 }));
+	await kv.put("tenant:bobby.example.org", JSON.stringify({ id: "id-gone", status: "active", region: "", version: 1 }));
 	const health = async (url: string) => {
 		const res = await mf.dispatchFetch(url);
 		return res.status === 200 ? (await res.json() as { publicUrl: string }).publicUrl : res.status;
