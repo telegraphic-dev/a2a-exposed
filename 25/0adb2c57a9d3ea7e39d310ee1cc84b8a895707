@@ -1,0 +1,38 @@
+control/src/provision/inbox-migrations.ts
+  h_9cdf39679e9fc6 1,66
+docs/mcp.md
+  h_9cdf39679e9fc6 313
+docs/security.md
+  h_9cdf39679e9fc6 33
+worker/migrations/0029_oidc_binding.sql
+  h_9cdf39679e9fc6 1-12
+worker/src/approval-oidc.ts
+  h_9cdf39679e9fc6 9-10,12-19,95,99-101,277-278,283-284,295,360,363-367,371-378,381,404-405,408,447-476
+worker/src/export.ts
+  h_9cdf39679e9fc6 19,97
+worker/src/index.ts
+  h_9cdf39679e9fc6 733-734,3450,3740-3744,3843-3858,3897-3898,3902-3905,3911,3913-3914,3923,3928,3931,3941,3943-3951,4521-4538,4573,4576-4581,4585,4587,4590,4595,4600-4622
+worker/src/mcp.ts
+  h_9cdf39679e9fc6 321-349
+worker/src/migrations.ts
+  h_9cdf39679e9fc6 1,63
+worker/src/pairing.ts
+  h_9cdf39679e9fc6 220-221,261-265,270,275
+worker/src/version.ts
+  h_9cdf39679e9fc6 4
+worker/test/approval-oidc.test.ts
+  h_9cdf39679e9fc6 68-76,81,86-93,96,141,145-146,158,160-166,171,174-179,257,261,271,280,311,317,332,334,345,347,357,364,367,369-371,395,399,402-408,416,421-426,432,434-437,443,447,452,462,466-467,472,479-493,498,549,556,558-561,689-726
+worker/test/migrations.test.ts
+  h_9cdf39679e9fc6 60,75,82-83,115,212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "250adb2c57a9d3ea7e39d310ee1cc84b8a895707",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}

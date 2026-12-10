@@ -1,0 +1,26 @@
+cli/lib/feedback.mjs
+  h_9cdf39679e9fc6 12
+control/src/core/index.ts
+  h_9cdf39679e9fc6 114
+control/src/core/redact.ts
+  h_9cdf39679e9fc6 7-25,435-481
+control/src/feedback.ts
+  h_9cdf39679e9fc6 4,36
+control/test/redact.test.ts
+  h_9cdf39679e9fc6 678-718
+worker/src/export.ts
+  h_9cdf39679e9fc6 5,112-114,116
+worker/src/owner-rpc.ts
+  h_9cdf39679e9fc6 25-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "70c76f50569c7310c0f2a5ea0a2767b7eccea5f4",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}

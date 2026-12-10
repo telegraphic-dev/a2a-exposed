@@ -1,0 +1,16 @@
+cli/lib/config.mjs
+  h_9cdf39679e9fc6 3,79-86,91-108
+cli/test/config-security.test.mjs
+  h_9cdf39679e9fc6 1-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "420f09b9a2e6a1b1a057e8819f494385aaafd986",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+worker/src/wake-target.ts
+  h_9cdf39679e9fc6 259-266,274,276-277,284,286,289,293,448-458,464,467-468,474,484,486-487,496
+worker/test/wake-target.test.ts
+  h_9cdf39679e9fc6 333-369
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "592507f8cf40bba4d45b489a38d12507b00e6c9a",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+control/src/feedback.ts
+  h_9cdf39679e9fc6 3,9,49-50,103-109,189-190,195,280,288,295,402,408-410,447
+control/test/feedback.test.ts
+  h_9cdf39679e9fc6 392-426
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f43bcf03fb9f2cd3c6e834563b80559e3b0e2757",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
