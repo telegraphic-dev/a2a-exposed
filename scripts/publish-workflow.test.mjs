@@ -90,6 +90,21 @@ test("the GitHub release waits for every publish job and nothing is allowed to f
 	for (const name of publishJobs) assert.ok(listed.includes(name), `release must need ${name}`);
 });
 
+test("global npm installs in every workflow disable lifecycle scripts", () => {
+	const directory = new URL("../.github/workflows/", import.meta.url);
+	let checked = 0;
+	for (const file of fs.readdirSync(directory).filter((name) => /\.ya?ml$/.test(name))) {
+		const text = fs.readFileSync(new URL(file, directory), "utf8");
+		for (const match of text.matchAll(/^\s*(?:run:\s*)?npm (?:install|i)\b[^\n#]*/gm)) {
+			const command = match[0].trim();
+			if (!/(?:^|\s)(?:-g|--global)(?:\s|$)/.test(command)) continue;
+			checked += 1;
+			assert.match(command, /(?:^|\s)--ignore-scripts(?:\s|$)/, `${file}: ${command}`);
+		}
+	}
+	assert.ok(checked > 0, "expected to check global installs");
+});
+
 test("SHA256SUMS is described as a transfer check, not integrity protection", () => {
 	assert.match(workflow, /SHA256SUMS/);
 	for (const line of workflow.split("\n")) {
