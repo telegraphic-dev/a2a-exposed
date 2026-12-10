@@ -8,6 +8,7 @@ import { wakeNet } from "../src/wake-target.ts";
 import { openWakeSecrets, sealWakeSecrets, WAKE_SECRET_KEYS } from "../src/wake-secrets.ts";
 import { EVENT_REPLAY_WINDOW_S, verifyEventSignature } from "../../control/src/tenants/events.ts";
 import { d1 } from "./d1.ts";
+import { dohAnswer } from "./doh.ts";
 
 const BASE = "https://agent.example.com";
 const EVENT_URL = "https://example.com/api/agent-events";
@@ -176,7 +177,7 @@ test("the response returns before the event post, and the payload carries the op
 	assert.equal(quiet.some((url) => url === EVENT_URL), false);
 });
 
-test("a hosted tenant posts with the control plane's EVENT_URL and EVENT_SECRET", async () => {
+test("a hosted tenant posts with the control plane's EVENT_URL and EVENT_SECRET", async (t) => {
 	const DB = d1(new URL("../migrations/", import.meta.url));
 	await DB.prepare("SELECT 1").first();
 	const sealed = await sealWakeSecrets("platform-secret", "ten_north", { EVENT_SECRET: SECRET });
@@ -204,12 +205,22 @@ test("a hosted tenant posts with the control plane's EVENT_URL and EVENT_SECRET"
 	assert.equal(ctx.mode, "host");
 	assert.equal(ctx.EVENT_URL, EVENT_URL);
 	assert.equal(ctx.EVENT_SECRET, SECRET);
+	// Hosted EVENT_URL egress is address-checked: DNS answers a public address, then the pinned transport posts.
 	const posts: { body: string; headers: Headers }[] = [];
-	const previous = globalThis.fetch;
-	globalThis.fetch = (async (url: string, init: RequestInit) => {
-		if (String(url) === EVENT_URL) posts.push({ body: String(init.body), headers: new Headers(init.headers) });
+	const directCalls: string[] = [];
+	t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+		const request = input instanceof Request ? input : new Request(input);
+		const dns = dohAnswer(request, { "example.com": "93.184.216.34" });
+		if (dns) return dns;
+		directCalls.push(request.url);
 		return new Response("ok");
-	}) as typeof fetch;
+	});
+	const prevDeliver = wakeNet.deliver;
+	wakeNet.deliver = async (url, init) => {
+		if (url === EVENT_URL) posts.push({ body: String(init.body), headers: new Headers(init.headers) });
+		return new Response("ok");
+	};
+	t.after(() => { wakeNet.deliver = prevDeliver; });
 	const pending: Promise<unknown>[] = [];
 	const req = new Request("https://northwind.example.com/oauth/device_authorization", {
 		method: "POST",
@@ -219,9 +230,9 @@ test("a hosted tenant posts with the control plane's EVENT_URL and EVENT_SECRET"
 	(req as { cf?: unknown }).cf = { country: "US" };
 	const res = await dispatch(req, ctx, { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException() {} } as ExecutionContext);
 	await Promise.all(pending);
-	globalThis.fetch = previous;
 	assert.equal(res.status, 200);
 	assert.equal(bindingCalls, 0, "other paths must stay on the configured webhook");
+	assert.deepEqual(directCalls, [], "a hosted EVENT_URL is never fetched without the address check");
 	assert.equal(posts.length, 1);
 	const event = JSON.parse(posts[0].body);
 	assert.equal(event.agent, "northwind.example.com");

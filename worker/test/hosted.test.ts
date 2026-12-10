@@ -14,15 +14,16 @@ import { sha256 } from "../src/a2a.ts";
 import { pairingOwnershipProof } from "../src/pairing-ownership.ts";
 import { sealWakeSecrets } from "../src/wake-secrets.ts";
 import { d1 } from "./d1.ts";
+import { dohAnswer } from "./doh.ts";
 
 const require = createRequire(new URL("../package.json", import.meta.url));
 const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const ectx = { waitUntil(_p: Promise<unknown>) {}, passThroughOnException() {} };
 
-function bundleHosted(): Promise<string> {
+function bundleHosted(entry = "../src/hosted.ts"): Promise<string> {
 	const { build } = require("esbuild") as typeof import("esbuild");
 	return build({
-		entryPoints: [fileURLToPath(new URL("../src/hosted.ts", import.meta.url))],
+		entryPoints: [fileURLToPath(new URL(entry, import.meta.url))],
 		bundle: true,
 		format: "esm",
 		write: false,
@@ -51,12 +52,13 @@ function bundleHosted(): Promise<string> {
 }
 
 const SCRIPT = bundleHosted();
+const CHECKED_EGRESS_SCRIPT = bundleHosted("./hosted-checked-egress-entry.ts");
 
-async function start(opts: Record<string, unknown>) {
+async function start(opts: Record<string, unknown>, script: Promise<string> = SCRIPT) {
 	const mf = new Miniflare(convertV4MiniflareOptions({
 		name: "a2a",
 		modules: true,
-		script: await SCRIPT,
+		script: await script,
 		compatibilityDate: "2026-10-06",
 		d1Databases: { DB: `db-${Math.random().toString(36).slice(2)}` },
 		...opts,
@@ -1075,11 +1077,14 @@ test("sealed upstream and wake Access credentials reach only their tenant contex
 	const mf = await start({
 		bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_SECRETS_KEY: keyring("current") },
 		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
+		// Hosted egress is address-checked: the DNS lookup comes here first, then the checked request.
 		outboundService: async (request: Request) => {
+			const dns = dohAnswer(request, { "upstream.example.com": "93.184.216.34", "hooks.example.com": "93.184.216.34" });
+			if (dns) return dns;
 			received.push({ origin: new URL(request.url).origin, bearer: request.headers.get("authorization"), id: request.headers.get("cf-access-client-id"), secret: request.headers.get("cf-access-client-secret") });
 			return Response.json({ protocolVersion: "0.3.0", name: "Example", url: "https://upstream.example.com/a2a", capabilities: {}, skills: [] });
 		},
-	});
+	}, CHECKED_EGRESS_SCRIPT);
 	t.after(() => mf.dispose());
 	await mf.ready;
 	const ns = await mf.getDurableObjectNamespace("TENANT_DO");

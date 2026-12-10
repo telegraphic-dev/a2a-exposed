@@ -431,7 +431,7 @@ async function attemptWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 	}
 	try {
 		let r: Response;
-		if (ctx.gates.wakeTargetPolicy === "public-https") {
+		if (wakeTargetChecked(ctx)) {
 			const checked = await fetchCheckedWake(req.url, { method: "POST", headers: req.headers, body: req.body }, {
 				localHost: (() => { try { return new URL(ctx.PUBLIC_URL).host; } catch { return ""; } })(),
 				local: (url, init) => wakeUncheckedFetch(ctx, ectx, url, init),
@@ -887,16 +887,29 @@ const cardCache = new Map<string, { at: number; card: Json }>();
 const CARD_RETRY_MS = 30000;
 const cardFailures = new Map<string, { at: number; status: number | null; error: string }>();
 
-/** Outbound fetch for upstream façade or non-binding event targets: pins DNS to a checked public IP when public-https policy is active. */
-async function checkedPolicyFetch(ctx: TenantContext, url: string, init: RequestInit, timeoutMs?: number): Promise<Response> {
-	if (ctx.gates.wakeTargetPolicy !== "public-https") return fetch(url, init);
+/**
+ * Outbound fetch for tenant-supplied targets (façade UPSTREAM_URL / UPSTREAM_CARD_URL, non-binding EVENT_URL).
+ * Hosted tenants always get the public-https check: DNS pinned to a checked public address, private and metadata
+ * answers refused, no redirects. WAKE_TARGET_POLICY does not turn this off. A self-hosted operator configures these
+ * URLs for their own deployment, so the platform fetch is used there.
+ * `maxBodyBytes` caps the checked response (default 1 MiB); the façade proxy raises it to its own 8 MiB limit.
+ */
+async function checkedPolicyFetch(ctx: TenantContext, url: string, init: RequestInit, opts: { timeoutMs?: number; maxBodyBytes?: number } = {}): Promise<Response> {
+	if (ctx.mode !== "host") return fetch(url, init);
 	const checked = await fetchCheckedPeer(url, { ...init, redirect: "manual" }, {
 		...(ctx.gates.cloudflareEdgeEgress ? { edge: edgeFetch } : {}),
-		...(timeoutMs !== undefined ? { timeoutMs } : {}),
+		...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+		...(opts.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : {}),
 	});
 	if ("refused" in checked) throw new Error(`target refused: ${checked.refused}`);
 	return checked.response;
 }
+
+/** Hosted tenants always check wake targets; a self-hosted operator opts in with WAKE_TARGET_POLICY=public-https. */
+const wakeTargetChecked = (ctx: TenantContext) => ctx.mode === "host" || ctx.gates.wakeTargetPolicy === "public-https";
+
+/** Largest façade proxy response accepted from the upstream. */
+const UPSTREAM_RESPONSE_BYTES = 8 * 1048576;
 
 async function fetchUpstreamCard(ctx: TenantContext, fresh = false): Promise<{ card: Json | null; status: number | null; error?: string; url: string }> {
 	const [ep] = F.upstreamEndpoint(ctx.UPSTREAM_URL);
@@ -909,7 +922,7 @@ async function fetchUpstreamCard(ctx: TenantContext, fresh = false): Promise<{ c
 	if (!fresh && failed && Date.now() - failed.at < CARD_RETRY_MS) return { card: hit?.card ?? null, status: failed.status, error: failed.error, url };
 	const fail = (status: number | null, error: string) => { cardFailures.set(url, { at: Date.now(), status, error }); return { card: hit?.card ?? null, status, error, url }; };
 	try {
-		const r = await checkedPolicyFetch(ctx, url, { headers: upstreamHeaders(ctx, url, { accept: "application/json" }), redirect: "manual", signal: AbortSignal.timeout(10000) }, 10000);
+		const r = await checkedPolicyFetch(ctx, url, { headers: upstreamHeaders(ctx, url, { accept: "application/json" }), redirect: "manual", signal: AbortSignal.timeout(10000) }, { timeoutMs: 10000 });
 		const text = (await r.text()).slice(0, 262144);
 		let card: Json = null;
 		try { card = JSON.parse(text); } catch { /* not JSON (an Access login page, a tunnel error) */ }
@@ -1619,7 +1632,7 @@ async function verifyUpstream(ctx: TenantContext): Promise<Json> {
 	const rid = `a2a-exposed-verify-${A.newId()}`;
 	let verdict: F.UpstreamVerdict;
 	try {
-		const r = await checkedPolicyFetch(ctx, ep, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: rid, method: VERIFY_METHOD, params: {} }), redirect: "manual", signal: AbortSignal.timeout(20000) }, 20000);
+		const r = await checkedPolicyFetch(ctx, ep, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: rid, method: VERIFY_METHOD, params: {} }), redirect: "manual", signal: AbortSignal.timeout(20000) }, { timeoutMs: 20000 });
 		verdict = F.classifyUpstream({ status: r.status, headers: r.headers, body: (await r.text()).slice(0, 8192), bearerSent: sent.bearer, accessSent: sent.accessServiceToken });
 	} catch (e) {
 		verdict = F.classifyUpstream({ status: null, error: String(e), bearerSent: sent.bearer, accessSent: sent.accessServiceToken });
@@ -1683,7 +1696,7 @@ async function proxyRpc(req: Request, ctx: TenantContext, c: { rq: Json; rid: Js
 	if (declared.version) headers["a2a-version"] = declared.version;
 	let r: Response;
 	try {
-		r = await checkedPolicyFetch(ctx, ep, { method: "POST", headers, body: canonical, redirect: "manual", signal: AbortSignal.timeout(90000) }, 90000);
+		r = await checkedPolicyFetch(ctx, ep, { method: "POST", headers, body: canonical, redirect: "manual", signal: AbortSignal.timeout(90000) }, { timeoutMs: 90000, maxBodyBytes: UPSTREAM_RESPONSE_BYTES });
 	} catch (e) {
 		const v = F.classifyUpstream({ status: null, error: String(e), bearerSent: !!ctx.UPSTREAM_TOKEN, accessSent: hasAccess(ctx) });
 		log("upstream_error", { reason: v.reason, peer: c.label, method: c.method, detail: v.detail });
@@ -1691,7 +1704,7 @@ async function proxyRpc(req: Request, ctx: TenantContext, c: { rq: Json; rid: Js
 		return err(-32603, PUBLIC_UPSTREAM_ERROR[v.reason] || PUBLIC_UPSTREAM_ERROR.network, 502);
 	}
 	const text = await r.text();
-	if (text.length > 8 * 1048576) { log("upstream_too_large", { peer: c.label, method: c.method, bytes: text.length }); return err(-32603, "Upstream response too large", 502); }
+	if (text.length > UPSTREAM_RESPONSE_BYTES) { log("upstream_too_large", { peer: c.label, method: c.method, bytes: text.length }); return err(-32603, "Upstream response too large", 502); }
 	let body: Json = null;
 	try { body = JSON.parse(text); } catch { /* not JSON */ }
 	const isRpc = body && typeof body === "object" && !Array.isArray(body) && body.jsonrpc === "2.0";
@@ -3782,7 +3795,7 @@ function publishPairingEvent(ctx: TenantContext, ectx: ExecutionContext, event: 
 				const row: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM device_requests WHERE status = 'pending' AND expires_ms > ?").bind(Date.now()).first();
 				const fetchImpl: typeof fetch | undefined = control
 					? control.fetch.bind(control)
-					: ctx.gates.wakeTargetPolicy === "public-https"
+					: ctx.mode === "host"
 						? ((input, init) => checkedPolicyFetch(ctx, typeof input === "string" ? input : input instanceof URL ? input.href : input.url, init || {}))
 						: undefined;
 				await postPairingEvent(target, { ...event, agent, pending: Number(row?.n ?? 0) },

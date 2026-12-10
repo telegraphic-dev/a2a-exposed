@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import worker, { cronFlush, nextCronAt } from "../src/index.ts";
 import { d1 } from "./d1.ts";
+import { dohAnswer } from "./doh.ts";
 import { sha256 } from "../src/a2a.ts";
 import { resolveTenant } from "../src/tenancy.ts";
 
@@ -85,10 +86,10 @@ test("self-host scheduled still deletes expired housekeeping rows", async () => 
 
 const require = createRequire(new URL("../package.json", import.meta.url));
 
-function bundleHosted(): Promise<string> {
+function bundleHosted(entry = "../src/hosted.ts"): Promise<string> {
 	const { build } = require("esbuild") as typeof import("esbuild");
 	return build({
-		entryPoints: [fileURLToPath(new URL("../src/hosted.ts", import.meta.url))],
+		entryPoints: [fileURLToPath(new URL(entry, import.meta.url))],
 		bundle: true,
 		format: "esm",
 		write: false,
@@ -177,33 +178,29 @@ test("a hosted tenant arms an alarm for a debounced wake and the alarm flushes i
 });
 
 test("a 429 that arrives after the response re-arms for Retry-After", async (t) => {
-	const { createServer } = await import("node:http");
 	const hits: number[] = [];
 	// Hold the 429 until the inbox has responded, so the retry row is written after fetch returns.
+	// Hosted wake targets are address-checked, so the hook is a public name answered by outboundService.
 	let release: () => void = () => {};
 	const hold = new Promise<void>((resolve) => { release = resolve; });
-	const server = createServer((_req, res) => {
-		hits.push(Date.now());
-		void hold.then(() => {
-			if (res.writableEnded) return;
-			res.writeHead(429, { "retry-after": "30" });
-			res.end("slow");
-		});
-	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-	const port = (server.address() as { port: number }).port;
-	t.after(() => new Promise((resolve) => server.close(() => resolve(undefined))));
 	const mf = new Miniflare(convertV4MiniflareOptions({
 		name: "a2a",
 		modules: true,
-		script: await bundleHosted(),
+		script: await bundleHosted("./hosted-checked-egress-entry.ts"),
 		compatibilityDate: "2026-10-06",
 		d1Databases: { DB: "unused" },
 		kvNamespaces: { TENANT_DIRECTORY: "tenants" },
 		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
 		bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_SECRETS_KEY: "platform-secret", OWNER_TOKEN: "platform-owner" },
+		outboundService: async (request: Request) => {
+			const dns = dohAnswer(request, { "hooks.example.net": "93.184.216.34" });
+			if (dns) return dns;
+			hits.push(Date.now());
+			await hold;
+			return new Response("slow", { status: 429, headers: { "retry-after": "30" } });
+		},
 	} as never));
-	t.after(() => mf.dispose());
+	t.after(() => { release(); return mf.dispose(); });
 	await mf.ready;
 	const kv = await mf.getKVNamespace("TENANT_DIRECTORY");
 	const ns = await mf.getDurableObjectNamespace("TENANT_DO");
@@ -214,7 +211,7 @@ test("a 429 that arrives after the response re-arms for Retry-After", async (t) 
 	};
 	await stub.pushConfig({
 		version: 1, tenantId: "id-alice", name: "alice", status: "active", ownerTokenHash: hash,
-		config: { WAKE_DEBOUNCE_SECONDS: "45", WAKE_MAX_PER_HOUR: "0", WAKE_WEBHOOK_URL: `http://127.0.0.1:${port}/hook`, AGENT_NAME: "Alice" },
+		config: { WAKE_DEBOUNCE_SECONDS: "45", WAKE_MAX_PER_HOUR: "0", WAKE_WEBHOOK_URL: "https://hooks.example.net/hook", AGENT_NAME: "Alice" },
 	});
 	await kv.put("tenant:alice", JSON.stringify({ id: "id-alice", status: "active", region: "default", version: 1 }));
 	const issued = await (await mf.dispatchFetch("https://alice.example.com/owner/peers", {

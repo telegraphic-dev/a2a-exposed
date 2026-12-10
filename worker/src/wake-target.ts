@@ -153,6 +153,8 @@ export type WakeDeps = {
 	timeoutMs?: number;
 	/** Set only when the edge egress gate is on. Used for a host served only from Cloudflare addresses. */
 	edge?: EdgeFetch;
+	/** Peer calls: response body cap in bytes (default 1 MiB). A longer body throws. */
+	maxBodyBytes?: number;
 	/** Deliver a URL on this host in-process. Used for a wake aimed at this inbox. */
 	localHost?: string;
 	local?: (url: string, init: RequestInit) => Promise<Response>;
@@ -333,12 +335,14 @@ async function peerResponseForCaller(res: Response): Promise<Response> {
 	return new Response(body, { status: res.status, headers: new Headers(res.headers) });
 }
 
-async function deliverPinnedPeer(url: string, init: RequestInit, target: { ip: string; hostname: string }, connect: WakeConnect, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
+const PEER_RESPONSE_BYTES = 1 << 20;
+
+async function deliverPinnedPeer(url: string, init: RequestInit, target: { ip: string; hostname: string }, connect: WakeConnect, timeoutMs = REQUEST_TIMEOUT_MS, maxBodyBytes = PEER_RESPONSE_BYTES): Promise<Response> {
 	const client = new Client({
 		connect: dialChecked(target.ip, connect),
 		forceTunnel: true,
 		maxRedirects: 0,
-		maxBodyBytes: 1 << 20,
+		maxBodyBytes,
 		http2: false,
 		keepAlive: false,
 		timeouts: { totalMs: timeoutMs },
@@ -395,9 +399,10 @@ export async function getPinnedMetadata(url: string, target: { ip: string; hostn
 export async function fetchCheckedPeer(
 	url: string,
 	init: RequestInit,
-	deps: Pick<WakeDeps, "lookup" | "connect" | "deliver" | "edge" | "timeoutMs"> = {},
+	deps: Pick<WakeDeps, "lookup" | "connect" | "deliver" | "edge" | "timeoutMs" | "maxBodyBytes"> = {},
 ): Promise<{ response: Response; transport?: EgressTransport } | { refused: string }> {
 	init.signal?.throwIfAborted();
+	const maxBodyBytes = deps.maxBodyBytes ?? PEER_RESPONSE_BYTES;
 	const checked = await checkedWakeAddresses(url, deps.lookup ?? ((host) => lookupAddresses(host, init.signal ?? undefined)));
 	init.signal?.throwIfAborted();
 	if ("refused" in checked) return checked;
@@ -412,10 +417,10 @@ export async function fetchCheckedPeer(
 		const timeoutMs = deps.timeoutMs ?? REQUEST_TIMEOUT_MS;
 		const deadline = Date.now() + timeoutMs;
 		try {
-			response = await deliverPinnedPeer(url, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts), timeoutMs);
+			response = await deliverPinnedPeer(url, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts), timeoutMs, maxBodyBytes);
 		} catch (e) {
 			if (!deps.edge) throw e;
-			response = await cappedResponse(await edgeRetry(url, nextInit, checked.hostname, attempts, e, deadline, deps.edge, deps.lookup, init.signal), 1 << 20);
+			response = await cappedResponse(await edgeRetry(url, nextInit, checked.hostname, attempts, e, deadline, deps.edge, deps.lookup, init.signal), maxBodyBytes);
 			transport = "fetch_fallback";
 		}
 	}
