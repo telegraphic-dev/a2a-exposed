@@ -1,0 +1,26 @@
+CHANGELOG.md
+  h_9cdf39679e9fc6 6
+control/OVERLAY.md
+  h_9cdf39679e9fc6 9
+control/README.md
+  h_9cdf39679e9fc6 45-46
+control/src/provision/grant.ts
+  h_9cdf39679e9fc6 157,159-160,162,171,173-197
+control/src/provision/remove.ts
+  h_9cdf39679e9fc6 7,446,561-562,580
+control/src/tenants/maintenance.ts
+  h_9cdf39679e9fc6 6,18,21,27-29
+control/test/cloudflare-provision.test.ts
+  h_9cdf39679e9fc6 1275,1289-1290,1366-1454
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3aebbf4813171ebea809fd1dbb6983c9b034ccf4",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
