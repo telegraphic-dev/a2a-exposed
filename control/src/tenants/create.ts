@@ -3,7 +3,7 @@ import { pairingEventConfig } from "./events.ts";
 import { ipRateBucket } from "../core/ip.ts";
 import type { Sql } from "../core/sql.ts";
 import { deliverOutbox, type DataPlane, type OutboxRow } from "./push.ts";
-import { reservedLabelsFromHostnames, storedTenantDomain, tenantLabel, tenantNameProblem } from "./reserved.ts";
+import { parseTenantLabel, reservedLabelsFromHostnames, storedTenantDomain, tenantLabel, tenantNameProblem } from "./reserved.ts";
 import { sealWakeSecrets } from "./wake-secrets.ts";
 
 export interface CreatedTenant {
@@ -149,7 +149,8 @@ export async function createTenant(
 	// The same name on another tenant domain is a different agent.
 	const storedDomain = storedTenantDomain(input.domain, input.primaryDomain);
 	const label = tenantLabel(name, storedDomain);
-	const existing = await db.prepare("SELECT id FROM tenants WHERE name = ? AND domain = ?").bind(name, storedDomain).first<{ id: string }>();
+	if (!parseTenantLabel(label)) return { ok: false, error: "invalid_name" };
+	const existing = await db.prepare("SELECT id FROM tenants WHERE name = ?").bind(label).first<{ id: string }>();
 	if (existing) return { ok: false, error: "taken" };
 
 	const nowMs = input.nowMs ?? Date.now();
@@ -203,7 +204,7 @@ export async function createTenant(
 				   id, name, owner_account_id, status, region, config_json, limits_json, approval_json,
 				   owner_token_hash, secrets_enc, config_version, created_at, updated_at, domain
 				 ) VALUES (?, ?, ?, 'active', ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?)`,
-			).bind(id, name, input.accountId, region, JSON.stringify(config), JSON.stringify(approval), hash, secretsEnc, version, now, now, storedDomain),
+			).bind(id, label, input.accountId, region, JSON.stringify(config), JSON.stringify(approval), hash, secretsEnc, version, now, now, storedDomain),
 			...(client ? [db.prepare(
 				"INSERT INTO oauth_client (id, secret_hash, owner_account_id, redirect_uris, created_at) VALUES (?, ?, ?, ?, ?)",
 			).bind(client.clientId, client.secretHash, input.accountId, JSON.stringify(client.redirectUris), now)] : []),
@@ -243,7 +244,7 @@ export async function createTenant(
  */
 export async function listTenants(db: Sql, accountId: string, domain?: string): Promise<{ id: string; name: string; label: string; domain: string; status: string; region: string; publicUrl: string | null; version: number; createdAt: string }[]> {
 	const listed = await db.prepare(
-		"SELECT id, name, status, region, config_version, created_at, domain FROM tenants WHERE owner_account_id = ? ORDER BY created_at",
+		"SELECT id, tenant_name AS name, status, region, config_version, created_at, domain FROM tenants WHERE owner_account_id = ? ORDER BY created_at",
 	).bind(accountId).all<{ id: string; name: string; status: string; region: string; config_version: number; created_at: string; domain: string | null }>();
 	const fallback = (domain || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
 	return listed.results.map((row) => ({

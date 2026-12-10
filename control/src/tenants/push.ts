@@ -213,7 +213,7 @@ interface LiveTenant {
 
 async function liveTenant(db: Sql, id: string): Promise<LiveTenant | null> {
 	return db.prepare(
-		`SELECT id, name, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, domain
+		`SELECT id, tenant_name AS name, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, domain
 		 FROM tenants WHERE id = ?`,
 	).bind(id).first<LiveTenant>();
 }
@@ -244,7 +244,7 @@ export async function deliverOutbox(db: Sql, plane: DataPlane, row: OutboxRow, b
 /** Retry every pending push. A row older than five minutes is logged; the token is not. */
 export async function flushOutbox(db: Sql, plane: DataPlane, now = Date.now()): Promise<{ delivered: number; pending: number }> {
 	const listed = await db.prepare(
-		`SELECT t.id, t.name, t.status, t.region, t.config_json, t.limits_json, t.approval_json,
+		`SELECT t.id, t.tenant_name AS name, t.status, t.region, t.config_json, t.limits_json, t.approval_json,
 		        t.owner_token_hash, t.secrets_enc, t.domain, o.version, o.created_at
 		 FROM config_outbox o JOIN tenants t ON t.id = o.tenant_id
 		 ORDER BY o.created_at`,

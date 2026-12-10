@@ -1,5 +1,5 @@
 import type { Sql } from "../core/sql.ts";
-import { parseTenantLabel } from "./reserved.ts";
+import { parseTenantLabel, tenantLabel } from "./reserved.ts";
 import { deliverOutbox, type DataPlane, type OutboxRow } from "./push.ts";
 import { WAKE_SECRET_KEYS, openWakeSecrets, sealWakeSecrets, type WakeSecrets } from "./wake-secrets.ts";
 
@@ -117,9 +117,9 @@ export async function tenantForAccount(db: Sql, accountId: string, name: string)
 	const label = parseTenantLabel(name);
 	if (!label) return null;
 	return db.prepare(
-		`SELECT id, name, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, domain
+		`SELECT id, tenant_name AS name, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, domain
 		 FROM tenants WHERE name = ? AND domain = ? AND owner_account_id = ?`,
-	).bind(label.name, label.domain, accountId).first<TenantRow>();
+	).bind(tenantLabel(label.name, label.domain), label.domain, accountId).first<TenantRow>();
 }
 
 export async function saveWakeSettings(
