@@ -1,0 +1,20 @@
+docs/security.md
+  h_9cdf39679e9fc6 70,94
+worker/src/facade.ts
+  h_9cdf39679e9fc6 387-388,392-393,413-415
+worker/test/facade.test.ts
+  h_9cdf39679e9fc6 715-721
+worker/test/http-relay-routing.test.ts
+  h_9cdf39679e9fc6 115-127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b05d1d99e8be1359c4d2a82e03428e269c57f981",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
