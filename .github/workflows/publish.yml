@@ -186,9 +186,11 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          # No checkout in this job, so gh needs the repository explicitly.
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release $GITHUB_REF_NAME already exists"; exit 0
           fi
           cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
@@ -211,7 +213,7 @@ jobs:
           sed -i "s/@VERSION@/$VERSION/g" "$RUNNER_TEMP/notes.md"
           PRERELEASE=()
           if [[ "$VERSION" == *-* ]]; then PRERELEASE=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "a2a-exposed $VERSION" \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "a2a-exposed $VERSION" \
             --generate-notes --notes-file "$RUNNER_TEMP/notes.md" "${PRERELEASE[@]}"
 
   publish-skills:

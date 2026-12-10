@@ -50,4 +50,11 @@ test("publish workflow enforces least privilege, main-only CI gate, scriptless b
 	assert.match(release, /contents:\s*write/);
 	assert.doesNotMatch(release, /id-token:\s*write/);
 	assert.match(release, /--generate-notes/);
+	// The release job has no checkout, so every gh call needs explicit repository context.
+	assert.match(release, /GH_REPO:\s*\$\{\{\s*github\.repository\s*\}\}/);
+	assert.doesNotMatch(release, /actions\/checkout/);
+	for (const call of release.match(/gh release (?:view|create)[^\n]*/g) ?? []) {
+		assert.match(call, /--repo "\$GITHUB_REPOSITORY"/, call);
+	}
+	assert.equal((release.match(/gh release (?:view|create)/g) ?? []).length, 2);
 });
