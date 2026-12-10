@@ -163,6 +163,12 @@ it("walks a workers.dev inbox against the mocked Cloudflare API", async () => {
 		if (result.ownerToken) ownerToken = result.ownerToken;
 		const current = result.wizard.steps.find((item) => item.id === step);
 		expect(current?.state, JSON.stringify(summarize(result.wizard))).toBe("pass");
+		if (step === "upload") {
+			const mid = await db().prepare(
+				`SELECT refresh_enc FROM cloudflare_grant WHERE "userId" = ?`,
+			).bind(userId).first<{ refresh_enc: string | null }>();
+			expect(await openCloudflareRefresh(secret, userId, mid?.refresh_enc)).toBe(`${"next-".repeat(6)}cf_refresh_SECRET`);
+		}
 		if (step === "verify") expect(result.wizard.publicUrl).toBe("https://my-agent.example.workers.dev");
 	}
 
@@ -193,8 +199,8 @@ it("walks a workers.dev inbox against the mocked Cloudflare API", async () => {
 
 	const stored = await db().prepare(
 		`SELECT refresh_enc FROM cloudflare_grant WHERE "userId" = ?`,
-	).bind(userId).first<{ refresh_enc: string }>();
-	expect(await openCloudflareRefresh(secret, userId, stored?.refresh_enc)).toBe(`${"next-".repeat(6)}cf_refresh_SECRET`);
+	).bind(userId).first<{ refresh_enc: string | null }>();
+	expect(stored?.refresh_enc).toBeNull();
 });
 
 function summarize(wizard: InboxWizard) {

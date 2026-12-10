@@ -153,6 +153,14 @@ export async function deleteCloudflareGrant(db: Sql, userId: string): Promise<vo
 	await db.prepare(`DELETE FROM cloudflare_grant WHERE "userId" = ?`).bind(userId).run();
 }
 
+/** Drop stored Cloudflare refresh/access tokens once provisioning finishes; later flows request re-consent. */
+export async function clearCloudflareRefresh(db: Sql, userId: string, now = Date.now()): Promise<void> {
+	if (!userId) return;
+	await db.prepare(
+		`UPDATE cloudflare_grant SET refresh_enc = NULL, removal_access = NULL, updated_at = ? WHERE "userId" = ?`,
+	).bind(new Date(now).toISOString(), userId).run();
+}
+
 function randomId(): string {
 	const buf = new Uint8Array(16);
 	crypto.getRandomValues(buf);

@@ -17,6 +17,7 @@ import m0014 from "../../migrations/0014_cloudflare_inbox_agent.sql?raw";
 import m0015 from "../../migrations/0015_cloudflare_grant_access.sql?raw";
 import m0016 from "../../migrations/0016_tenant_limits_and_rate.sql?raw";
 import m0017 from "../../migrations/0017_released_names.sql?raw";
+import m0018 from "../../migrations/0018_clear_ready_cf_refresh.sql?raw";
 
 export interface ControlMigration {
 	name: string;
@@ -44,4 +45,5 @@ export const CONTROL_MIGRATIONS: readonly ControlMigration[] = [
 	{ name: "0015_cloudflare_grant_access.sql", sql: m0015 },
 	{ name: "0016_tenant_limits_and_rate.sql", sql: m0016 },
 	{ name: "0017_released_names.sql", sql: m0017 },
+	{ name: "0018_clear_ready_cf_refresh.sql", sql: m0018 },
 ];

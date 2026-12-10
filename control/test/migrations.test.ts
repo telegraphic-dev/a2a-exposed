@@ -151,3 +151,33 @@ test("0015 adds removal_access on a grant that already exists", () => {
 	db.prepare(`UPDATE cloudflare_grant SET removal_access = ? WHERE "userId" = 'user-a'`).run("sealed");
 	assert.equal(db.prepare(`SELECT removal_access FROM cloudflare_grant WHERE "userId" = 'user-a'`).get()?.removal_access, "sealed");
 });
+
+test("0018 clears stored Cloudflare refresh tokens for already-ready inboxes while keeping pending ones", () => {
+	const db = new DatabaseSync(":memory:");
+	apply(db, files.filter((name) => name < "0018_clear_ready_cf_refresh.sql"));
+	insertUser(db, "ready-user", "ready@example.com");
+	insertUser(db, "pending-user", "pending@example.com");
+	db.prepare(
+		`INSERT INTO cloudflare_grant ("userId", "accountId", choice, host, requested_scope, refresh_enc, removal_access, created_at, updated_at)
+		 VALUES ('ready-user', 'cf-1', 'inbox', 'workers', 'workers-scripts.admin', 'v1.enc.ready', 'v1.acc.ready', ?, ?)`,
+	).run(earlier, earlier);
+	db.prepare(
+		`INSERT INTO cloudflare_inbox (id, "userId", cf_account_id, worker_name, d1_name, host, status, public_url, created_at, updated_at)
+		 VALUES ('inb-ready', 'ready-user', 'acct', 'my-agent', 'my-agent', 'workers', 'ready', 'https://my-agent.workers.dev', ?, ?)`,
+	).run(earlier, earlier);
+	db.prepare(
+		`INSERT INTO cloudflare_grant ("userId", "accountId", choice, host, requested_scope, refresh_enc, created_at, updated_at)
+		 VALUES ('pending-user', 'cf-2', 'inbox', 'workers', 'workers-scripts.admin', 'v1.enc.pending', ?, ?)`,
+	).run(earlier, earlier);
+	db.prepare(
+		`INSERT INTO cloudflare_inbox (id, "userId", cf_account_id, worker_name, d1_name, host, status, created_at, updated_at)
+		 VALUES ('inb-pending', 'pending-user', 'acct', 'my-pending', 'my-pending', 'workers', 'pending', ?, ?)`,
+	).run(earlier, earlier);
+
+	apply(db, ["0018_clear_ready_cf_refresh.sql"]);
+
+	const readyGrant = db.prepare(`SELECT refresh_enc, removal_access FROM cloudflare_grant WHERE "userId" = 'ready-user'`).get() as { refresh_enc: string | null; removal_access: string | null };
+	assert.deepEqual({ ...readyGrant }, { refresh_enc: null, removal_access: null });
+	const pendingGrant = db.prepare(`SELECT refresh_enc FROM cloudflare_grant WHERE "userId" = 'pending-user'`).get() as { refresh_enc: string | null };
+	assert.equal(pendingGrant.refresh_enc, "v1.enc.pending");
+});

@@ -4,7 +4,7 @@
 
 import { eventSecretText, httpsEventUrl } from "../tenants/events.ts";
 import type { Sql } from "../core/sql.ts";
-import { readCloudflareGrant, refreshCloudflareGrant } from "./grant.ts";
+import { clearCloudflareRefresh, readCloudflareGrant, refreshCloudflareGrant } from "./grant.ts";
 import { describeSetupGrant, inboxCanProvision, parseSetupChoice, parseSetupHost, type SetupHost } from "./setup.ts";
 import { hashOwnerToken, readCloudflareInbox, readCloudflareInboxById, readInboxById, type InboxRow } from "./inbox-row.ts";
 import { newOwnerToken } from "../tenants/create.ts";
@@ -588,12 +588,12 @@ export function viewInboxWizard(input: {
 	const steps = WIZARD_STEPS.map((id): WizardStepView => {
 		const meta = stepMeta(id, host);
 		if (id === "grant") {
-			return can
+			return (can || done)
 				? { ...meta, id, state: "pass", text: passText(id, host, input.inbox), cloudflare: "", control: "", button: "" }
 				: { ...meta, id, state: "fixable", text: grantBlock(input.grant!), cloudflare: "", control: "", button: "" };
 		}
 		const index = WIZARD_STEPS.indexOf(id);
-		if (can && index <= passedIndex) {
+		if ((can || done) && index <= passedIndex) {
 			return { ...meta, id, state: "pass", text: passText(id, host, input.inbox), cloudflare: "", control: "", button: "" };
 		}
 		if (id === next) {
@@ -1157,5 +1157,6 @@ async function runVerify(ctx: StepCtx): Promise<InboxWizard> {
 		return remember(ctx, { step: "verify", state: "fail", text: `The inbox does not answer yet.${http} A new address can take a few minutes.`, cloudflare });
 	}
 	await patchInbox(ctx.db, ctx.row.id, ctx.now, { status: "ready", wizardStep: "verify", publicUrl: url, stepError: null });
+	await clearCloudflareRefresh(ctx.db, ctx.userId, ctx.now);
 	return wizardNow(ctx);
 }
