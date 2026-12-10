@@ -205,7 +205,7 @@ test("0018 clears stored Cloudflare refresh tokens for already-ready inboxes whi
 	assert.equal(pendingGrant.refresh_enc, "v1.enc.pending");
 });
 
-test("0019 preserves existing agents, dependent records and triggers while enabling domain labels", () => {
+test("0019 and 0020 preserve existing agents, dependent records and triggers while enabling domain labels", () => {
 	const db = new DatabaseSync(":memory:");
 	db.exec("PRAGMA foreign_keys = ON");
 	apply(db, files.filter((name) => name < "0019_tenant_domain.sql"));
@@ -227,7 +227,7 @@ test("0019 preserves existing agents, dependent records and triggers while enabl
 		INSERT INTO tenant_observation VALUES ('t1');
 	`);
 
-	apply(db, ["0019_tenant_domain.sql"]);
+	apply(db, ["0019_tenant_domain.sql", "0020_tenant_labels.sql"]);
 
 	assert.equal(db.prepare("SELECT tenant_id FROM tenant_history").get()?.tenant_id, "t1");
 	assert.equal(db.prepare("SELECT tenant_id FROM tenant_observation").get()?.tenant_id, "t1");
@@ -245,4 +245,48 @@ test("0019 preserves existing agents, dependent records and triggers while enabl
 	db.exec("DELETE FROM tenants WHERE id = 't1'");
 	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tenant_history").get()?.n, 0);
 	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tenant_observation").get()?.n, 0);
+});
+
+test("0020 upgrades databases that already applied the original 0019", () => {
+	const db = new DatabaseSync(":memory:");
+	db.exec(`
+		PRAGMA foreign_keys = ON;
+		CREATE TABLE tenants (
+		  id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_account_id TEXT NOT NULL,
+		  created_at TEXT NOT NULL, domain TEXT NOT NULL DEFAULT '', UNIQUE (name, domain)
+		);
+		CREATE TABLE released_tenant_names (name TEXT PRIMARY KEY, owner_account_id TEXT, hold_until TEXT);
+		CREATE TABLE tenant_history (tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE);
+		INSERT INTO tenants VALUES
+		  ('primary', 'alice', 'user-a', '2026-01-01', ''),
+		  ('secondary', 'alice', 'user-b', '2026-01-01', 'example.net');
+		INSERT INTO tenant_history VALUES ('secondary');
+		INSERT INTO released_tenant_names VALUES ('held@example.net', 'user-a', '2099-01-01');
+		CREATE TRIGGER tenants_released_name_hold BEFORE INSERT ON tenants
+		WHEN EXISTS (
+		  SELECT 1 FROM released_tenant_names
+		  WHERE name = CASE WHEN NEW.domain = '' THEN NEW.name ELSE NEW.name || '@' || NEW.domain END
+		    AND owner_account_id != NEW.owner_account_id AND hold_until > NEW.created_at
+		)
+		BEGIN
+		  SELECT RAISE(ABORT, 'name_held');
+		END;
+	`);
+
+	apply(db, ["0020_tenant_labels.sql"]);
+
+	assert.deepEqual(db.prepare("SELECT id, name, tenant_name, domain FROM tenants ORDER BY id").all().map(row => ({ ...row })), [
+		{ id: "primary", name: "alice", tenant_name: "alice", domain: "" },
+		{ id: "secondary", name: "alice@example.net", tenant_name: "alice", domain: "example.net" },
+	]);
+	assert.equal(db.prepare("SELECT tenant_id FROM tenant_history").get()?.tenant_id, "secondary");
+	assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+	assert.throws(
+		() => db.exec("INSERT INTO tenants VALUES ('held', 'held@example.net', 'user-b', '2026-01-02', 'example.net')"),
+		/name_held/,
+	);
+	assert.throws(
+		() => db.exec("INSERT INTO tenants VALUES ('invalid', 'bad@other.net', 'user-b', '2026-01-02', 'example.net')"),
+		/CHECK constraint failed/i,
+	);
 });

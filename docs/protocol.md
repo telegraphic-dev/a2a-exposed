@@ -361,8 +361,9 @@ nothing, and neither redirects to the other. The directory key is
 second domain) and `tenant:<name>@<domain>` on any other. Control stores the
 domain in `tenants.domain` (`''` for `TENANT_DOMAIN`) and uses the label as the
 unique key in `tenants.name`. The unqualified name is available as
-`tenants.tenant_name`. Migration `0019_tenant_domain.sql` adds these columns in
-place. Control sends the domain with each config push, and owner routes take
+`tenants.tenant_name`. Migrations `0019_tenant_domain.sql` and
+`0020_tenant_labels.sql` add these columns in place. Control sends the domain
+with each config push, and owner routes take
 the label. A domain is fixed when the agent is created. Self-hosted inboxes
 ignore both settings.
 The human must claim and approve before any credential is issued. That credential
