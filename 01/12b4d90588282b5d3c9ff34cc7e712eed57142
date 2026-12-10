@@ -1,0 +1,21 @@
+worker/src/index.ts
+  s_5c6c40be684c7d::t_4ff48efcf25983 5249
+worker/test/mcp.test.ts
+  s_5c6c40be684c7d::t_4ff48efcf25983 186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0112b4d90588282b5d3c9ff34cc7e712eed57142",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
