@@ -1189,3 +1189,70 @@ export class EventProbe extends TenantStore {
  let before=await stub.eventCounts();for(let i=0;before.outbox&&i<30;i++){await new Promise(r=>setTimeout(r,20));before=await stub.eventCounts();}assert.equal(before.tasks,1);assert.equal(before.outbox,0);
  await stub.failRecovery();assert.equal((await send("must-not-commit")).status,503);const after=await stub.eventCounts();assert.equal(after.tasks,before.tasks);assert.equal(after.outbox,before.outbox);
 });
+
+test("F11 regression: hosted TenantStore reads APPROVAL_OIDC_CLIENT_SECRET from secretsEnc and fails closed on decrypt failure", async (t) => {
+	const issuer = "https://example.com";
+	const tenant = "https://sealedoidc.example.com";
+	const controlScript = `export default { async fetch(req) {
+		const u = new URL(req.url);
+		if (u.pathname === "/.well-known/openid-configuration") {
+			return Response.json({ issuer: ${JSON.stringify(issuer)}, authorization_endpoint: "${issuer}/oauth/authorize", token_endpoint: "${issuer}/oauth/token", jwks_uri: "${issuer}/jwks" });
+		}
+		return new Response("not found", { status: 404 });
+	}};`;
+	const mf = new Miniflare(convertV4MiniflareOptions({
+		workers: [
+			{
+				name: "inbox-f11", modules: true, script: await bundleHosted(), compatibilityDate: "2026-10-06",
+				bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_SECRETS_KEY: "platform-key-f11" },
+				kvNamespaces: { TENANT_DIRECTORY: "tenants-f11" },
+				durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
+				serviceBindings: { CONTROL_SERVICE: "control-f11" },
+			},
+			{ name: "control-f11", modules: true, script: controlScript, compatibilityDate: "2026-10-06" },
+		],
+	} as never));
+	t.after(() => mf.dispose());
+	await mf.ready;
+	const kv = await mf.getKVNamespace("TENANT_DIRECTORY", "inbox-f11");
+	const ns = await mf.getDurableObjectNamespace("TENANT_DO", "inbox-f11");
+	const hash = await sha256("owner-f11");
+	const sealed = await sealWakeSecrets("platform-key-f11", "id-f11", { APPROVAL_OIDC_CLIENT_SECRET: "a2acs_sealedClientSecretValue123456" });
+	assert.ok(sealed);
+	const stub = ns.get(ns.idFromName("id-f11")) as unknown as { pushConfig(body: Record<string, unknown>): Promise<{ applied: boolean }> };
+	await stub.pushConfig({
+		version: 1, tenantId: "id-f11", name: "sealedoidc", status: "active", ownerTokenHash: hash,
+		approval: { issuer, clientId: "a2ac_sealed1", clientSecretRef: "secrets_enc", allowedSubjects: ["owner-1"], methods: ["oidc"] },
+		secretsEnc: sealed,
+	});
+	await kv.put("tenant:sealedoidc", JSON.stringify({ id: "id-f11", status: "active", region: "default", version: 1 }));
+	const started = await mf.dispatchFetch(`${tenant}/oauth/device_authorization`, {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.31" },
+		body: "client_name=Peer&client_id=peer",
+	});
+	const device = await started.json() as { user_code: string };
+	const page = await mf.dispatchFetch(`${tenant}/device?user_code=${device.user_code}`, { headers: { "cf-connecting-ip": "198.51.100.31" } });
+	const html = await page.text();
+	const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
+	const cookie = (page.headers.get("set-cookie") || "").split(";")[0];
+	const okPost = await mf.dispatchFetch(`${tenant}/device`, {
+		method: "POST", redirect: "manual",
+		headers: { "content-type": "application/x-www-form-urlencoded", origin: tenant, cookie, "cf-connecting-ip": "198.51.100.31" },
+		body: new URLSearchParams({ csrf, user_code: device.user_code, decision: "oidc" }).toString(),
+	});
+	assert.equal(okPost.status, 302, "sealed OIDC client secret enables OIDC sign-in");
+
+	// Corrupt secretsEnc must fail closed even if a plaintext clientSecret was also sent.
+	await stub.pushConfig({
+		version: 2, tenantId: "id-f11", name: "sealedoidc", status: "active", ownerTokenHash: hash,
+		approval: { issuer, clientId: "a2ac_sealed1", clientSecret: "a2acs_fallbackMustBeIgnored", clientSecretRef: "secrets_enc", allowedSubjects: ["owner-1"], methods: ["oidc"] },
+		secretsEnc: "v1.corrupt.ciphertext",
+	});
+	const badPost = await mf.dispatchFetch(`${tenant}/device`, {
+		method: "POST", redirect: "manual",
+		headers: { "content-type": "application/x-www-form-urlencoded", origin: tenant, cookie, "cf-connecting-ip": "198.51.100.31" },
+		body: new URLSearchParams({ csrf, user_code: device.user_code, decision: "oidc" }).toString(),
+	});
+	assert.notEqual(badPost.status, 302, "corrupt secretsEnc must fail closed and refuse OIDC");
+});

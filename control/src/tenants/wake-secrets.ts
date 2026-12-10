@@ -16,6 +16,7 @@ export const WAKE_SECRET_KEYS = [
 	"UPSTREAM_TOKEN",
 	"UPSTREAM_ACCESS_CLIENT_ID",
 	"UPSTREAM_ACCESS_CLIENT_SECRET",
+	"APPROVAL_OIDC_CLIENT_SECRET",
 ] as const;
 
 export type WakeSecretKey = (typeof WAKE_SECRET_KEYS)[number];

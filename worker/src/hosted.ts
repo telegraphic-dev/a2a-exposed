@@ -204,15 +204,28 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 		const domain = parsed.gates.tenantDomain;
 		const publicUrl = domain ? `https://${row.name}.${domain}` : (fallbackOrigin || this.env.PUBLIC_URL || "");
 		const config = { ...row.config };
-		// Once a ciphertext is stored, the secret wake fields come only from it. A plaintext copy in
-		// config_json is ignored, and a blob that cannot be opened leaves those fields unset.
+		const approval = { ...row.approval };
+		// Once a ciphertext is stored, sealed secrets come only from it. Plaintext copies in
+		// config_json/approval_json are ignored, and a blob that cannot be opened fails closed.
 		if (row.secretsEnc) {
 			const opened = await openWakeSecrets(parsed.secretsKey || "", row.tenantId, row.secretsEnc);
 			for (const key of WAKE_SECRET_KEYS) {
+				if (key === "APPROVAL_OIDC_CLIENT_SECRET") {
+					const secret = opened?.[key];
+					if (secret) approval.clientSecret = secret;
+					else {
+						delete approval.clientSecret;
+						delete approval.client_secret;
+					}
+					continue;
+				}
 				const value = opened?.[key];
 				if (value) config[key] = value;
 				else delete config[key];
 			}
+		} else if (approval.clientSecretRef === "secrets_enc") {
+			delete approval.clientSecret;
+			delete approval.client_secret;
 		}
 		// Pin the relay to the same immutable directory jurisdiction as its inbox.
 		// Keep it independently of the directory so deletion can still revoke after directory removal.
@@ -242,7 +255,7 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 		}
 		return hostedTenantContext(this.env, {
 			httpRelayRegion, relayRegion, configVersion: row.version, id: row.tenantId, db: this.#db, publicUrl, ownerTokenHash: row.ownerTokenHash,
-			config, limits: row.limits, approval: row.approval, status: row.status,
+			config, limits: row.limits, approval, status: row.status,
 		});
 	}
 
@@ -355,8 +368,11 @@ export class TenantStore extends DurableObject<WorkerBindings> {
 			}
 			if (current && current.tenantId !== body.tenantId) throw new Error("pushConfig: tenant identity is immutable");
 			const limits = requireObject(body.limits, "limits");
-			const approval = requireObject(body.approval, "approval");
 			const secretsEnc = body.secretsEnc ?? null;
+			const rawApproval = requireObject(body.approval, "approval");
+			const approval = secretsEnc || rawApproval.clientSecretRef === "secrets_enc"
+				? Object.fromEntries(Object.entries(rawApproval).filter(([k]) => k !== "clientSecret" && k !== "client_secret"))
+				: rawApproval;
 			const storedConfig = omitSealedSecrets(requireObject(body.config, "config"), secretsEnc);
 			const next: StoredConfig = {
 				version: body.version,

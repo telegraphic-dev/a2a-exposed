@@ -323,7 +323,7 @@ test("F9 regression: deleted names are held for the original owner and oauth_cli
 	};
 	const t0 = Date.parse("2026-06-01T00:00:00.000Z");
 	const created = await createTenant(db, deletePlane, {
-		accountId: "acct-a", name: "phoenix1", domain: "example.com", issuer: "https://id.example.com", nowMs: t0,
+		accountId: "acct-a", name: "phoenix1", domain: "example.com", issuer: "https://id.example.com", secretsKey: "test-platform-key", nowMs: t0,
 	});
 	assert.equal(created.ok, true);
 	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM oauth_client WHERE owner_account_id = 'acct-a'").first<{ n: number }>())?.n, 1);
@@ -354,4 +354,76 @@ test("F9 regression: deleted names are held for the original owner and oauth_cli
 		accountId: "acct-b", name: "phoenix1", domain: "example.com", nowMs: t0 + 12 * 86_400_000 + 1000,
 	});
 	assert.equal(afterHold.ok, true);
+});
+
+test("F11 regression: approval OIDC client secret is sealed in secrets_enc, omitted from approval_json, and migrated safely", async () => {
+	const db = openDb();
+	const target = plane();
+	const secretsKey = "platform-keyring-secret-f11";
+	const created = await createTenant(db, target.data, {
+		accountId: "acct-oidc", name: "oidcbox1", domain: "example.com", issuer: "https://id.example.com", secretsKey,
+	});
+	assert.equal(created.ok, true);
+	if (!created.ok) return;
+
+	const row = await db.prepare("SELECT approval_json, secrets_enc FROM tenants WHERE id = ?")
+		.bind(created.tenant.id).first<{ approval_json: string; secrets_enc: string | null }>();
+	assert.ok(row);
+	assert.equal(row.approval_json.includes("a2acs_"), false, "approval_json must not contain plaintext clientSecret");
+	assert.equal(JSON.stringify(target.pushes[0].body.approval).includes("a2acs_"), false, "TenantPush.approval must not contain plaintext clientSecret");
+	const approval = JSON.parse(row.approval_json) as Record<string, unknown>;
+	assert.equal(approval.clientSecret, undefined);
+	assert.equal(approval.clientSecretRef, "secrets_enc");
+	assert.match(String(approval.clientId || ""), /^a2ac_/);
+	assert.equal(typeof row.secrets_enc, "string");
+	const opened = await openWakeSecrets(secretsKey, created.tenant.id, row.secrets_enc);
+	assert.match(String((opened as Record<string, string> | null)?.APPROVAL_OIDC_CLIENT_SECRET || ""), /^a2acs_/);
+
+	// Without secretsKey, creating with issuer fails closed (no plaintext clientSecret stored).
+	const unsealed = await createTenant(db, target.data, {
+		accountId: "acct-unsealed", name: "oidcbox2", domain: "example.com", issuer: "https://id.example.com",
+	});
+	assert.equal(unsealed.ok, true);
+	if (!unsealed.ok) return;
+	const row2 = await db.prepare("SELECT approval_json, secrets_enc FROM tenants WHERE id = ?")
+		.bind(unsealed.tenant.id).first<{ approval_json: string; secrets_enc: string | null }>();
+	assert.equal(row2?.approval_json.includes("a2acs_"), false);
+	assert.equal(row2?.secrets_enc, null);
+
+	// Migration moves an existing plaintext approval_json secret into secrets_enc and blanks approval_json.
+	const legacySecret = "a2acs_legacyPlaintextClientSecret1234567890";
+	const legacyApproval = JSON.stringify({
+		issuer: "https://id.example.com",
+		clientId: "a2ac_legacyClient",
+		clientSecret: legacySecret,
+		allowedSubjects: ["acct-legacy"],
+		methods: ["oidc"],
+	});
+	const now = "2026-01-01T00:00:00.000Z";
+	await db.prepare(
+		`INSERT INTO tenants (id, name, owner_account_id, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, created_at, updated_at)
+		 VALUES ('tid-legacy', 'legacy1', 'acct-legacy', 'active', 'default', '{}', '{}', ?, 'hash', NULL, 1, ?, ?)`,
+	).bind(legacyApproval, now, now).run();
+	// Also insert a corrupted-ciphertext row that must fail closed on migration.
+	await db.prepare(
+		`INSERT INTO tenants (id, name, owner_account_id, status, region, config_json, limits_json, approval_json, owner_token_hash, secrets_enc, config_version, created_at, updated_at)
+		 VALUES ('tid-bad', 'legacybad', 'acct-legacy2', 'active', 'default', '{}', '{}', ?, 'hash', 'v1.corrupt.blob', 1, ?, ?)`,
+	).bind(legacyApproval, now, now).run();
+
+	const mod = await import("../src/tenants/approval.ts");
+	assert.equal(typeof (mod as Record<string, unknown>).migratePlaintextApprovalSecrets, "function");
+	const summary = await (mod as { migratePlaintextApprovalSecrets: (d: typeof db, k: string) => Promise<{ migrated: number; failed: number }> })
+		.migratePlaintextApprovalSecrets(db, secretsKey);
+	assert.deepEqual(summary, { migrated: 1, failed: 1 });
+
+	const migratedRow = await db.prepare("SELECT approval_json, secrets_enc, config_version FROM tenants WHERE id = 'tid-legacy'")
+		.first<{ approval_json: string; secrets_enc: string | null; config_version: number }>();
+	assert.equal(migratedRow?.approval_json.includes("a2acs_"), false);
+	assert.equal(JSON.parse(migratedRow!.approval_json).clientSecretRef, "secrets_enc");
+	assert.equal(migratedRow?.config_version, 2);
+	const openedLegacy = await openWakeSecrets(secretsKey, "tid-legacy", migratedRow?.secrets_enc);
+	assert.equal((openedLegacy as Record<string, string> | null)?.APPROVAL_OIDC_CLIENT_SECRET, legacySecret);
+
+	// Decryption failure on wrong key fails closed (returns null, never recovers secret).
+	assert.equal(await openWakeSecrets("wrong-key", "tid-legacy", migratedRow?.secrets_enc), null);
 });

@@ -147,16 +147,22 @@ export async function createTenant(
 	const token = newOwnerToken();
 	const hash = await sha256(token);
 	const region = regionOf(input.dataRegion);
-	const events = input.eventUrl && input.eventSecret ? pairingEventConfig(input.eventUrl, input.eventSecret) : null;
-	const sealedEvents = events ? await sealWakeSecrets((input.secretsKey || "").trim(), id, { EVENT_SECRET: events.EVENT_SECRET }) : null;
-	const config: Record<string, string> = { AGENT_NAME: name };
-	if (events && sealedEvents) config.EVENT_URL = events.EVENT_URL;
-	const secretsEnc = sealedEvents;
-	const version = 1;
 	const domain = (input.domain || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
 	const publicUrl = domain ? `https://${name}.${domain}` : null;
-	const client = await newApprovalClient({ accountId: input.accountId, issuer: input.issuer || "", publicUrl, label: input.label });
+	const ikm = (input.secretsKey || "").trim();
+	const events = input.eventUrl && input.eventSecret ? pairingEventConfig(input.eventUrl, input.eventSecret) : null;
+	const rawClient = await newApprovalClient({ accountId: input.accountId, issuer: input.issuer || "", publicUrl, label: input.label });
+	const toSeal: Record<string, string> = {};
+	if (events) toSeal.EVENT_SECRET = events.EVENT_SECRET;
+	if (rawClient) toSeal.APPROVAL_OIDC_CLIENT_SECRET = rawClient.clientSecret;
+	const secretsEnc = Object.keys(toSeal).length > 0 && ikm
+		? await sealWakeSecrets(ikm, id, toSeal)
+		: null;
+	const config: Record<string, string> = { AGENT_NAME: name };
+	if (events && secretsEnc) config.EVENT_URL = events.EVENT_URL;
+	const client = rawClient && secretsEnc ? rawClient : null;
 	const approval = client?.approval ?? {};
+	const version = 1;
 	// Only update control_settings when an explicit finite limit is provided; never overwrite
 	// an existing cap with null when callers omit freeAgentLimit.
 	if (typeof input.freeAgentLimit === "number" && Number.isSafeInteger(input.freeAgentLimit) && input.freeAgentLimit >= 0) {
