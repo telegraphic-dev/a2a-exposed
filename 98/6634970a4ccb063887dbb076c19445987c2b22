@@ -1,0 +1,14 @@
+worker/package-lock.json
+  h_9cdf39679e9fc6 2118-2120
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "986634970a4ccb063887dbb076c19445987c2b22",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
