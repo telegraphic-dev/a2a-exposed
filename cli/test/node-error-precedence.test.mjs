@@ -53,6 +53,8 @@ for (const version of ["20.19.5", "22.17.1"]) {
 		]) {
 			const stderr = run(t, version, args, config);
 			assert.match(stderr, new RegExp(`^error: Node ${version.replaceAll(".", "\\.")} found;`));
+			assert.match(stderr, /the a2a-exposed CLI requires Node 22\.18\+/);
+			assert.ok(stderr.includes("bundled Worker toolchain cf@1.0.0: ^22.23.0 || ^24.22.0 || ^26.12.0"));
 			assert.match(stderr, /How to get Node 22/);
 			assert.doesNotMatch(stderr, /checking Cloudflare|worker project|installing/);
 		}
