@@ -153,11 +153,20 @@ export async function deleteCloudflareGrant(db: Sql, userId: string): Promise<vo
 	await db.prepare(`DELETE FROM cloudflare_grant WHERE "userId" = ?`).bind(userId).run();
 }
 
-/** Drop stored Cloudflare refresh/access tokens once provisioning finishes; later flows request re-consent. */
+/**
+ * Drop stored Cloudflare refresh/access tokens once provisioning finishes; later flows request re-consent.
+ * The grant is account-wide, so keep it while another inbox setup or removal for the same user is unfinished.
+ */
 export async function clearCloudflareRefresh(db: Sql, userId: string, now = Date.now()): Promise<void> {
 	if (!userId) return;
 	await db.prepare(
-		`UPDATE cloudflare_grant SET refresh_enc = NULL, removal_access = NULL, updated_at = ? WHERE "userId" = ?`,
+		`UPDATE cloudflare_grant SET refresh_enc = NULL, removal_access = NULL, updated_at = ?
+		 WHERE "userId" = ?
+		   AND NOT EXISTS (
+		     SELECT 1 FROM cloudflare_inbox i
+		     WHERE i."userId" = cloudflare_grant."userId"
+		       AND i.status IN ('pending', 'working', 'removing')
+		   )`,
 	).bind(new Date(now).toISOString(), userId).run();
 }
 

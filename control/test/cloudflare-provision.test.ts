@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROVISION_TAG_NAME, cfCall, permissionNotReady } from "../src/provision/cloudflare-api.ts";
-import { openCloudflareRefresh, refreshCloudflareGrant, refreshTokenAfterResponse, saveCloudflareGrant } from "../src/provision/grant.ts";
+import { clearCloudflareRefresh, openCloudflareRefresh, refreshCloudflareGrant, refreshTokenAfterResponse, saveCloudflareGrant } from "../src/provision/grant.ts";
 import { INBOX_MIGRATIONS } from "../src/provision/inbox-migrations.ts";
 import {
 	PERMISSION_DELAYS_MS,
@@ -1326,4 +1326,38 @@ test("F10 regression: verifying a ready inbox clears refresh_enc and removal req
 	});
 	assert.equal(blocked.status, "fail");
 	assert.match(blocked.row?.step_error ?? "", /Connect Cloudflare again/);
+});
+
+test("F10 regression: the shared Cloudflare grant stays while another inbox setup is unfinished", async (t) => {
+	const db = openDb();
+	const userId = await seed(db, "inbox", "workers");
+	const api = cloudflareApi({});
+	t.after(api.restore);
+	await walk(db, userId, "verify");
+	assert.equal((await readCloudflareInbox(db, userId))?.status, "ready");
+
+	// A second, unfinished setup for the same account still needs the account-wide grant.
+	await reconsent(db, userId);
+	const stamp = "2026-01-02T00:00:00.000Z";
+	await db.prepare(
+		`INSERT INTO cloudflare_inbox (id, "userId", cf_account_id, worker_name, d1_name, host, status, created_at, updated_at)
+		 VALUES ('second-inbox', ?, 'cf-user', 'second-worker', 'second-d1', 'workers', 'pending', ?, ?)`,
+	).bind(userId, stamp, stamp).run();
+	await clearCloudflareRefresh(db, userId);
+	const kept = await db.prepare(`SELECT refresh_enc FROM cloudflare_grant WHERE "userId" = ?`).bind(userId).first<{ refresh_enc: string | null }>();
+	assert.notEqual(kept?.refresh_enc, null, "grant must stay while another setup is pending");
+	assert.equal(await openCloudflareRefresh(secret, userId, kept?.refresh_enc), "cf_refresh_SECRET");
+
+	for (const status of ["working", "removing"]) {
+		await db.prepare(`UPDATE cloudflare_inbox SET status = ? WHERE id = 'second-inbox'`).bind(status).run();
+		await clearCloudflareRefresh(db, userId);
+		const row = await db.prepare(`SELECT refresh_enc FROM cloudflare_grant WHERE "userId" = ?`).bind(userId).first<{ refresh_enc: string | null }>();
+		assert.notEqual(row?.refresh_enc, null, `grant must stay while another inbox is ${status}`);
+	}
+
+	// Once every inbox is finished, the grant is cleared.
+	await db.prepare(`UPDATE cloudflare_inbox SET status = 'ready' WHERE id = 'second-inbox'`).run();
+	await clearCloudflareRefresh(db, userId);
+	const cleared = await db.prepare(`SELECT refresh_enc FROM cloudflare_grant WHERE "userId" = ?`).bind(userId).first<{ refresh_enc: string | null }>();
+	assert.equal(cleared?.refresh_enc, null);
 });
