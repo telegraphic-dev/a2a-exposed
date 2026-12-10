@@ -35,7 +35,7 @@ each owner or agent surface can do.
 
 ## Setup
 
-Use Node **22.18+**, npm, Python 3 with venv/pip, and Git. There is no root
+For Worker development, use the [Node versions supported by the locked Cloudflare CLI](docs/agents/verification.md), npm, Python 3 with venv/pip, and Git. There is no root
 workspace install and no CLI dependency install. Install locked dependencies
 with `npm ci --no-audit --no-fund` separately in `worker/` and `control/`.
 Use `npm ci --ignore-scripts --no-audit --no-fund` in `encryption/` for its
