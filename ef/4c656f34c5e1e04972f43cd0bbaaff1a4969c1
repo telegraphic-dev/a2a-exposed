@@ -1,0 +1,21 @@
+worker/src/export.ts
+  s_5c6c40be684c7d::t_d919fd78bf2181 129
+worker/test/export.test.ts
+  s_5c6c40be684c7d::t_2120d64c2b2e9a 100,109,128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef4c656f34c5e1e04972f43cd0bbaaff1a4969c1",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
