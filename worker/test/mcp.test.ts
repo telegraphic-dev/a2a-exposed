@@ -277,11 +277,11 @@ test("authorization: consent page, CSP allows the redirect origin, password requ
 	assert.equal((await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, client_id: "mcpc_nope" })}`)).status, 400);
 	assert.equal((await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, redirect_uri: "https://evil.example.org/cb" })}`)).status, 400);
 	assert.equal((await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, code_challenge_method: "plain" })}`)).status, 400);
-	// wrong resource / bad scope (after valid client, redirect_uri, response_type=code, and S256 PKCE): error redirect
-	for (const [k, v, err] of [["resource", "https://other.example.com/mcp", "invalid_target"], ["scope", "admin", "invalid_scope"]]) {
+	// wrong resource / bad scope: an on-origin error page, never a redirect (only an owner's deny redirects with an error)
+	for (const [k, v] of [["resource", "https://other.example.com/mcp"], ["scope", "admin"]]) {
 		const r = await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, [k]: v })}`);
-		assert.equal(r.status, 302, k);
-		assert.equal(new URL(r.headers.get("location")!).searchParams.get("error"), err);
+		assert.equal(r.status, 400, k);
+		assert.equal(r.headers.get("location"), null, k);
 	}
 	// approve -> code; the code is single-use and bound to the verifier, client and redirect
 	c = await s.consent(q, PASSWORD);
@@ -1474,11 +1474,14 @@ test("F12 regression: /oauth/authorize does not 302 off-origin before valid resp
 		assert.equal(r.status, 400, `expected on-origin 400 for ${JSON.stringify(params)}, got ${r.status}`);
 		assert.equal(r.headers.get("location"), null, "must not redirect off-origin");
 	}
-	// Once client, redirect_uri, response_type=code, and S256 PKCE are valid, RFC 6749 error redirects still work.
-	const badScope = await s.call("GET", `/oauth/authorize?${new URLSearchParams({
-		response_type: "code", client_id: attacker.client_id, redirect_uri: "https://attacker.example/phish",
-		code_challenge: validChallenge, code_challenge_method: "S256", scope: "admin", state: "s",
-	})}`);
-	assert.equal(badScope.status, 302);
-	assert.equal(new URL(badScope.headers.get("location")!).searchParams.get("error"), "invalid_scope");
+	// A valid-looking PKCE request with a bad scope or resource also stays on-origin: anyone can register a client with
+	// any https redirect, so a validation error must not become a redirect from this domain.
+	for (const extra of [{ scope: "admin" }, { resource: "https://other.example.com/mcp" }, { scope: "mcp admin", resource: "https://x.example/mcp" }]) {
+		const params = { response_type: "code", client_id: attacker.client_id, redirect_uri: "https://attacker.example/phish", code_challenge: validChallenge, code_challenge_method: "S256", state: "s", ...extra };
+		for (const method of ["GET", "HEAD"]) {
+			const r = await s.call(method, `/oauth/authorize?${new URLSearchParams(params)}`);
+			assert.equal(r.status, 400, `${method} ${JSON.stringify(extra)}`);
+			assert.equal(r.headers.get("location"), null, "must not redirect off-origin");
+		}
+	}
 });

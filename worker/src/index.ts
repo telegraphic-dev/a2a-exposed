@@ -4571,7 +4571,8 @@ async function resolveClient(ctx: TenantContext, id: string, ip?: string, head =
 
 type AuthzCheck = { fatal?: string; error?: string; description?: string; client?: Json; redirect?: string; params: Record<string, string> };
 
-/** Validate an authorization request. fatal: show an error page (no trustworthy redirect); error: redirect back with it. */
+/** Validate an authorization request. fatal and error both show an on-origin error page: any client can register any
+ *  https redirect, so a validation error never redirects. Only the owner's deny on the consent form redirects. */
 async function checkAuthorize(ctx: TenantContext, q: Record<string, string>, ip: string, head = false): Promise<AuthzCheck> {
 	const params: Record<string, string> = {};
 	for (const k of ["response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "scope", "resource"])
@@ -4622,7 +4623,7 @@ async function authorizePage(req: Request, ctx: TenantContext, url: URL, head = 
 		return new Response(P.pageShell("Connect an MCP client", nonce, body), { status, headers: h });
 	};
 	if (c.fatal) return page(400, `<p class="n error">${P.esc(c.fatal)}</p>`);
-	if (c.error) return redirectWith(ctx, c.redirect!, { error: c.error, error_description: c.description!, state: c.params.state });
+	if (c.error) return page(400, `<p class="n error">${P.esc(`This connection request can't be used (${c.error}: ${c.description}). Start connecting again from your MCP client.`)}</p>`);
 	const origin = new URL(c.redirect!).origin;
 	const show = (status: number, notice?: M.ConsentModel["notice"]) => page(status, M.consentBody({ agentName: ctx.AGENT_NAME || "this A2A endpoint", cli: cliCommand(ctx),
 		csrf, clientName: c.client!.client_name || "", clientIdHost: c.client!.cimd ? new URL(c.client!.client_id).host : undefined,
