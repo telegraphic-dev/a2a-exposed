@@ -1,0 +1,18 @@
+cli/lib/deploy.mjs
+  h_9cdf39679e9fc6 492-499,501-504,506-513,523,525,584
+cli/test/facade.test.mjs
+  h_9cdf39679e9fc6 379,390,393,473-499
+cli/test/workersdev.test.mjs
+  h_9cdf39679e9fc6 248,370
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8b1a9c8089a17954d28944c787c4fe3659313a0b",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
