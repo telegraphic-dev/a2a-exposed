@@ -330,3 +330,40 @@ test("an aborted peer request starts neither DNS lookup nor delivery", async () 
 		async deliver() { assert.fail("aborted request must not send"); },
 	}), /delivery deadline/);
 });
+
+test("F14 regression: wake redirects share one total deadline and honour init.signal", async () => {
+	// 1. Three slow redirects (120ms each = 360ms) must abort under one 220ms total budget rather than getting 220ms per hop.
+	let hops = 0;
+	const t0 = Date.now();
+	await assert.rejects(
+		() => fetchCheckedWake("https://hook.example/hop0", { method: "POST", body: "x" }, {
+			lookup: publicLookup,
+			timeoutMs: 220,
+			async deliver(_url, init) {
+				hops++;
+				await new Promise<void>((resolve, reject) => {
+					const sig = init.signal;
+					if (sig?.aborted) return reject(sig.reason ?? new Error("aborted"));
+					const timer = setTimeout(resolve, 120);
+					sig?.addEventListener("abort", () => { clearTimeout(timer); reject(sig.reason ?? new Error("aborted")); }, { once: true });
+				});
+				return new Response(null, { status: 307, headers: { location: `/hop${hops}` } });
+			},
+		}),
+		(err: unknown) => err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|abort/i.test(err.message)),
+	);
+	const elapsed = Date.now() - t0;
+	assert.ok(elapsed < 340, `expected total timeout around 220ms, took ${elapsed}ms across ${hops} hops`);
+	assert.ok(hops <= 2, `expected abort before 3rd hop finished, ran ${hops} hops`);
+
+	// 2. External init.signal aborts fetchCheckedWake immediately before any lookup or delivery.
+	const ac = new AbortController();
+	ac.abort(new Error("caller cancelled"));
+	await assert.rejects(
+		() => fetchCheckedWake("https://hook.example/wake", { method: "POST", signal: ac.signal }, {
+			async lookup() { assert.fail("aborted wake must not resolve DNS"); },
+			async deliver() { assert.fail("aborted wake must not deliver"); },
+		}),
+		/caller cancelled/,
+	);
+});

@@ -256,7 +256,14 @@ const HINT_BYTES = 4096;
  * `forceTunnel` keeps the platform from fetching the hostname again.
  * The body is copied before the client closes, because closing drops the socket.
  */
-async function deliverPinned(url: string, init: RequestInit, target: { ip: string; hostname: string }, connect: WakeConnect): Promise<Response> {
+async function deliverPinned(
+	url: string,
+	init: RequestInit,
+	target: { ip: string; hostname: string },
+	connect: WakeConnect,
+	timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+	init.signal?.throwIfAborted();
 	const client = new Client({
 		connect: dialChecked(target.ip, connect),
 		forceTunnel: true,
@@ -264,20 +271,26 @@ async function deliverPinned(url: string, init: RequestInit, target: { ip: strin
 		maxBodyBytes: Infinity,
 		http2: false,
 		keepAlive: false,
-		timeouts: { totalMs: REQUEST_TIMEOUT_MS },
+		timeouts: { totalMs: Math.max(1, timeoutMs) },
 	});
+	const onAbort = () => { void client.close().catch(() => {}); };
+	init.signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		const res = await client.fetch(url, {
 			method: init.method,
 			headers: init.headers,
 			body: init.body,
 			redirect: "manual",
+			signal: init.signal ?? undefined,
 		});
+		init.signal?.throwIfAborted();
 		return await responseForCaller(res);
 	} catch (e) {
+		if (init.signal?.aborted) throw init.signal.reason ?? e;
 		if (e instanceof TlsError || e instanceof CertificateError) throw new Error("TLS Handshake Failed.");
 		throw e;
 	} finally {
+		init.signal?.removeEventListener("abort", onAbort);
 		await client.close().catch(() => {});
 	}
 }
@@ -432,18 +445,33 @@ export async function fetchCheckedWake(
 	deps: WakeDeps = {},
 ): Promise<{ response: Response; transport?: EgressTransport } | { refused: string }> {
 	const lookup = deps.lookup ?? lookupAddresses;
+	const deadline = Date.now() + (deps.timeoutMs ?? REQUEST_TIMEOUT_MS);
+	const remainingMs = () => {
+		init.signal?.throwIfAborted();
+		const left = deadline - Date.now();
+		if (left <= 0) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+		return left;
+	};
+	const hopSignal = (left: number): AbortSignal => {
+		const timer = AbortSignal.timeout(Math.max(1, left));
+		return init.signal ? AbortSignal.any([init.signal, timer]) : timer;
+	};
 	let transport: EgressTransport | undefined;
 	let current = url;
 	let method = (init.method || "GET").toUpperCase();
 	let body = bodyBytes(method === "GET" || method === "HEAD" ? undefined : init.body);
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+		remainingMs();
 		const checked = await checkedWakeAddresses(current, lookup);
 		if ("refused" in checked) return checked;
+		const left = remainingMs();
+		const signal = hopSignal(left);
 		const nextInit: RequestInit = {
 			method,
 			headers: init.headers,
 			body: method === "GET" || method === "HEAD" || body.byteLength === 0 ? undefined : body,
 			redirect: "manual",
+			signal,
 		};
 		const target = { ip: checked.ips[0]!, hostname: checked.hostname };
 		let res: Response;
@@ -452,11 +480,11 @@ export async function fetchCheckedWake(
 		else if (wakeNet.deliver) res = await wakeNet.deliver(current, nextInit, target);
 		else {
 			const attempts: SocketAttempt[] = [];
-			const deadline = Date.now() + (deps.timeoutMs ?? REQUEST_TIMEOUT_MS);
 			try {
-				res = await deliverPinned(current, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts));
+				res = await deliverPinned(current, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts), left);
 			} catch (e) {
-				if (!deps.edge) throw e;
+				if (init.signal?.aborted || !deps.edge) throw e;
+				remainingMs();
 				res = await responseForCaller(await edgeRetry(current, nextInit, checked.hostname, attempts, e, deadline, deps.edge, deps.lookup));
 				transport = "fetch_fallback";
 			}
@@ -465,6 +493,7 @@ export async function fetchCheckedWake(
 		if (res.status < 300 || res.status >= 400 || !location) return { response: res, ...(transport ? { transport } : {}) };
 		await res.body?.cancel().catch(() => {});
 		if (hop === MAX_REDIRECTS) return { refused: "too many redirects" };
+		remainingMs();
 		let next: URL;
 		try { next = new URL(location, current); } catch { return { refused: "not a URL" }; }
 		const ahead = await checkedWakeAddresses(next.href, lookup);
