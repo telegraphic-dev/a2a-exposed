@@ -712,6 +712,13 @@ test("F3 regression: facade rejects parser differentials, forwards canonical JSO
 	assert.equal(both.data.error.code, -32602);
 	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob);
 
+	// 4b. Application data under data parts and metadata may use alias-like names and still reaches upstream.
+	const appData = await rawRpc(bob, JSON.stringify({ jsonrpc: "2.0", id: 6, method: "SendMessage", params: { message: { role: "ROLE_USER", taskId: "t-bob", parts: [{ kind: "data", data: { task_id: "external-job-42" } }], metadata: { context_id: "external-context" } } } }));
+	assert.equal(appData.status, 200, appData.text);
+	assert.equal(s.calls.filter((c) => c.url === UPSTREAM).length, afterBob + 1, "application data is forwarded");
+	const appFwd = JSON.parse(s.calls.filter((c) => c.url === UPSTREAM).at(-1)!.body);
+	assert.equal(appFwd.params.message.parts[0].data.task_id, "external-job-42");
+
 	// 5. Upstream owner conflict returns generic -32603 / HTTP 502 and never leaks upstream body
 	nextReply = (rq) => Response.json({ jsonrpc: "2.0", id: rq.id, result: { task: { id: "t-alice", contextId: "c-alice", status: { state: "TASK_STATE_COMPLETED", message: { role: "ROLE_AGENT", parts: [{ text: "ALICE-SECRET-DATA" }] } } } } });
 	const conflict = await s.rpc(bob, "SendMessage", { message: { role: "ROLE_USER", parts: [{ text: "probe" }] } });

@@ -112,6 +112,19 @@ test("F3 regression: native relay rejects duplicate/case-variant/snake_case/dual
 	const snakePush = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":4,"method":"SendMessage","params":{"configuration":{"push_notification_config":{"url":"https://evil.example"}}}}'));
 	assert.equal(snakePush.ok, false);
 
+	// Application-defined metadata and data-part payloads may use alias-like names.
+	for (const body of [
+		'{"jsonrpc":"2.0","id":7,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"kind":"data","data":{"task_id":"external-job-42","Configuration":{"x":1}}}]}}}',
+		'{"jsonrpc":"2.0","id":8,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hi"}],"metadata":{"context_id":"external-context"}}}}',
+		'{"jsonrpc":"2.0","id":9,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hi","metadata":{"reference_task_ids":["x"]}}]},"metadata":{"task_id":"y"}}}',
+	]) {
+		const appData = httpRelayRpcAdmission(enc(body));
+		assert.equal(appData.ok, true, body);
+	}
+	// Duplicate keys are still rejected inside application data.
+	const dupData = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":10,"method":"SendMessage","params":{"message":{"parts":[{"kind":"data","data":{"a":1,"a":2}}]}}}'));
+	assert.equal(dupData.ok, false);
+
 	// GetTask with both id and name
 	const dual = httpRelayRpcAdmission(enc('{"jsonrpc":"2.0","id":5,"method":"GetTask","params":{"id":"t-1","name":"tasks/t-2"}}'));
 	assert.equal(dual.ok, false);

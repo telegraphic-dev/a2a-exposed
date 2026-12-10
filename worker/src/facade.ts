@@ -384,10 +384,13 @@ const PROTOCOL_LEVEL_KEYS = new Map<string, string>([
 	["metadata", "metadata"],
 ]);
 
+const APPLICATION_DATA_KEYS = new Set(["metadata", "data"]);
+
 /**
  * Returns the first offending key if the parsed JSON-RPC object contains a case-variant or
  * snake_case alias of a known A2A/JSON-RPC protocol field (e.g. `task_id`, `Configuration`,
- * `push_notification_config`). Returns null when clean.
+ * `push_notification_config`). Values under `metadata` and `data` (data parts) are not inspected.
+ * Returns null when clean.
  */
 export function ambiguousRpcKey(value: Json): string | null {
 	const checkObj = (v: Json, protocolLevel: boolean, depth: number): string | null => {
@@ -407,6 +410,9 @@ export function ambiguousRpcKey(value: Json): string | null {
 				const protoCanon = PROTOCOL_LEVEL_KEYS.get(compact);
 				if (protoCanon && k !== protoCanon) return k;
 			}
+			// `metadata` objects and data-part payloads are application-defined: their keys never select a
+			// task, context or push config, so peers may use names like `task_id` there.
+			if (APPLICATION_DATA_KEYS.has(k)) continue;
 			const childIsProtocol = protocolLevel && (k === "params" || k === "message" || k === "configuration");
 			const bad = checkObj(child, childIsProtocol, depth + 1);
 			if (bad) return bad;
