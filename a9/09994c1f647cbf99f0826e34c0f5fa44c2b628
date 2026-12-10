@@ -1,0 +1,26 @@
+control/migrations/0018_clear_ready_cf_refresh.sql
+  h_9cdf39679e9fc6 1-17
+control/src/core/migrations.ts
+  h_9cdf39679e9fc6 20,48
+control/src/provision/grant.ts
+  h_9cdf39679e9fc6 156-163
+control/src/provision/inbox.ts
+  h_9cdf39679e9fc6 7,591,596,1160
+control/test/cloudflare-provision.test.ts
+  h_9cdf39679e9fc6 210-223,756,784,919,989,1033,1062,1091,1188,1259,1305-1329
+control/test/migrations.test.ts
+  h_9cdf39679e9fc6 154-183
+control/test/workers/cloudflare-api.test.ts
+  h_9cdf39679e9fc6 166-171,202-203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a909994c1f647cbf99f0826e34c0f5fa44c2b628",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
