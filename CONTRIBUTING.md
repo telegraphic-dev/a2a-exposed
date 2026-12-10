@@ -5,8 +5,9 @@ Issues and pull requests are welcome.
 Start with [AGENTS.md](AGENTS.md) for repository layout, setup, commands,
 security invariants, PR/review rules, and releases. The complete local and CI
 checklist is [Contributor verification and QA](docs/agents/verification.md).
-Use Node 22.18+; install locked dependencies with `npm ci` in `worker/` and
-`control/`. The CLI has zero dependencies. Run the full suite before pushing,
+The dependency-free CLI runs on Node 22.18+. To build, test, or deploy the Workers
+from source, use a Node version supported by the locked Cloudflare CLI, such as
+Node 22.23.0. Install locked dependencies with `npm ci` in `worker/` and `control/`. Run the full suite before pushing,
 including both storage backends and time-sensitive tests in Prague and UTC.
 
 Work on a branch from up-to-date `main` and open a PR against `main`. Reference
