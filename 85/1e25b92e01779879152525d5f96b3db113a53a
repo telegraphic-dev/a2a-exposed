@@ -1,0 +1,16 @@
+control/migrations/0018_clear_ready_cf_refresh.sql
+  h_9cdf39679e9fc6 16
+control/test/migrations.test.ts
+  h_9cdf39679e9fc6 155,177-194,197-201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "851e25b92e01779879152525d5f96b3db113a53a",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
