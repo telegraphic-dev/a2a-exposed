@@ -3510,10 +3510,20 @@ async function bump(ctx: TenantContext, key: string, windowS: number, peek = fal
 		const r: Json = await ctx.DB.prepare("SELECT count FROM pairing_rate WHERE key = ? AND window_start = ?").bind(key, start).first();
 		return r?.count ?? 0;
 	}
+	return (await reserveBump(ctx, key, windowS)).count;
+}
+
+/** Atomically reserve one fixed-window slot and return its post-increment count and window start. */
+async function reserveBump(ctx: TenantContext, key: string, windowS: number): Promise<{ count: number; start: number }> {
+	const now = Date.now(), start = Math.floor(now / (windowS * 1000));
 	const r: Json = await ctx.DB.prepare(
 		"INSERT INTO pairing_rate (key, window_start, count, expires_ms) VALUES (?, ?, 1, ?) ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1 RETURNING count",
 	).bind(key, start, (start + 1) * windowS * 1000).first();
-	return r?.count ?? 0;
+	return { count: r?.count ?? 0, start };
+}
+
+async function releaseBump(ctx: TenantContext, key: string, start: number): Promise<void> {
+	await ctx.DB.prepare("UPDATE pairing_rate SET count = MAX(0, count - 1) WHERE key = ? AND window_start = ?").bind(key, start).run();
 }
 
 const clientIp = (req: Request) => req.headers.get("cf-connecting-ip") || "";
@@ -3909,18 +3919,45 @@ async function devicePage(req: Request, ctx: TenantContext, ectx: ExecutionConte
 	// an empty password is a slip, not a guess: no PBKDF2, no attempt counted
 	if (!form.password) { await show(form.user_code, { kind: "error", text: "Enter the approval password to approve (deny works without it)." }); return send(400); }
 	const ipKey = `pw:ip:${ip || "?"}`;
-	if ((await bump(ctx, ipKey, P.LIMITS.wrongPerIpWindowS, true)) >= P.LIMITS.wrongPerIp || (await bump(ctx, "pw:global", 3600, true)) >= P.LIMITS.wrongGlobal) {
+	const ipRes = await reserveBump(ctx, ipKey, P.LIMITS.wrongPerIpWindowS);
+	if (ipRes.count > P.LIMITS.wrongPerIp) {
+		await releaseBump(ctx, ipKey, ipRes.start);
+		log("pairing_locked_out", { ip });
+		await show(form.user_code, { kind: "error", text: "Too many wrong passwords. Approvals from this address are locked for up to an hour." });
+		return send(429);
+	}
+	const globalRes = await reserveBump(ctx, "pw:global", 3600);
+	if (globalRes.count > P.LIMITS.wrongGlobal) {
+		await releaseBump(ctx, ipKey, ipRes.start);
+		await releaseBump(ctx, "pw:global", globalRes.start);
 		log("pairing_locked_out", { ip });
 		await show(form.user_code, { kind: "error", text: "Too many wrong passwords. Approvals from this address are locked for up to an hour." });
 		return send(429);
 	}
 	const r = await pendingRequest(ctx, code);
-	if (!r || r.status !== "pending" || Date.now() >= r.expires_ms) { await show(form.user_code); return send(404); }
+	if (!r || r.status !== "pending" || Date.now() >= r.expires_ms) {
+		await releaseBump(ctx, ipKey, ipRes.start);
+		await releaseBump(ctx, "pw:global", globalRes.start);
+		await show(form.user_code);
+		return send(404);
+	}
+	const res: Json = await ctx.DB.prepare("UPDATE device_requests SET failed_attempts = failed_attempts + 1 WHERE device_hash = ? AND status = 'pending' AND expires_ms > ? RETURNING failed_attempts")
+		.bind(r.device_hash, Date.now()).first();
+	if (!res) {
+		await releaseBump(ctx, ipKey, ipRes.start);
+		await releaseBump(ctx, "pw:global", globalRes.start);
+		await show(form.user_code);
+		return send(404);
+	}
+	if (res.failed_attempts > P.LIMITS.wrongPerCode) {
+		await releaseBump(ctx, ipKey, ipRes.start);
+		await releaseBump(ctx, "pw:global", globalRes.start);
+		log("pairing_locked_out", { ip, userCode: P.formatUserCode(code) });
+		await show(null, { kind: "error", text: "Too many wrong attempts for this code." });
+		return send(429);
+	}
 	if (!(await P.verifyPassword(form.password || "", pw))) {
-		await bump(ctx, ipKey, P.LIMITS.wrongPerIpWindowS);
-		await bump(ctx, "pw:global", 3600);
-		const res: Json = await ctx.DB.prepare("UPDATE device_requests SET failed_attempts = failed_attempts + 1 WHERE device_hash = ? RETURNING failed_attempts").bind(r.device_hash).first();
-		const left = P.LIMITS.wrongPerCode - (res?.failed_attempts ?? P.LIMITS.wrongPerCode);
+		const left = P.LIMITS.wrongPerCode - res.failed_attempts;
 		log("pairing_wrong_password", { ip, userCode: P.formatUserCode(code), left });
 		if (left <= 0) {
 			await decide(ctx, ectx, code, false, "lockout");
@@ -3930,6 +3967,9 @@ async function devicePage(req: Request, ctx: TenantContext, ectx: ExecutionConte
 		await show(form.user_code, { kind: "error", text: `Wrong password. ${left} attempt${left === 1 ? "" : "s"} left for this code.` });
 		return send(403);
 	}
+	await releaseBump(ctx, ipKey, ipRes.start);
+	await releaseBump(ctx, "pw:global", globalRes.start);
+	await ctx.DB.prepare("UPDATE device_requests SET failed_attempts = MAX(0, failed_attempts - 1) WHERE device_hash = ?").bind(r.device_hash).run();
 	const d = await decide(ctx, ectx, code, true, "human");
 	if (!d.ok) { await show(null, { kind: "error", text: d.error! }); return send(409); }
 	const who = r.client_name || r.client_id || "the agent";
@@ -4587,16 +4627,46 @@ async function authorizePage(req: Request, ctx: TenantContext, url: URL, head = 
 	if (!pw) return show(409);
 	if (!form.password) return show(400, { kind: "error", text: "Enter the approval password to approve (deny works without it)." });
 	const ipKey = `pw:ip:${ip || "?"}`;
-	if ((await bump(ctx, ipKey, P.LIMITS.wrongPerIpWindowS, true)) >= P.LIMITS.wrongPerIp || (await bump(ctx, "pw:global", 3600, true)) >= P.LIMITS.wrongGlobal) {
+	const clientKey = `mcp_pw:client:${await A.sha256(c.params.client_id)}`;
+	const reqKey = `mcp_pw:req:${await A.sha256(`${c.params.client_id}\0${c.params.code_challenge}\0${c.params.state || ""}`)}`;
+	const ipRes = await reserveBump(ctx, ipKey, P.LIMITS.wrongPerIpWindowS);
+	if (ipRes.count > P.LIMITS.wrongPerIp) {
+		await releaseBump(ctx, ipKey, ipRes.start);
 		log("pairing_locked_out", { ip, via: "mcp" });
 		return show(429, { kind: "error", text: "Too many wrong passwords. Approvals from this address are locked for up to an hour." });
 	}
+	const globalRes = await reserveBump(ctx, "pw:global", 3600);
+	if (globalRes.count > P.LIMITS.wrongGlobal) {
+		await releaseBump(ctx, ipKey, ipRes.start);
+		await releaseBump(ctx, "pw:global", globalRes.start);
+		log("pairing_locked_out", { ip, via: "mcp" });
+		return show(429, { kind: "error", text: "Too many wrong passwords. Approvals from this address are locked for up to an hour." });
+	}
+	const clientRes = await reserveBump(ctx, clientKey, P.LIMITS.wrongPerIpWindowS);
+	if (clientRes.count > P.LIMITS.wrongPerCode) {
+		await releaseBump(ctx, ipKey, ipRes.start);
+		await releaseBump(ctx, "pw:global", globalRes.start);
+		await releaseBump(ctx, clientKey, clientRes.start);
+		log("pairing_locked_out", { ip, via: "mcp" });
+		return show(429, { kind: "error", text: "Too many wrong passwords for this client. Approvals for it are locked for up to an hour." });
+	}
+	const reqRes = await reserveBump(ctx, reqKey, P.LIMITS.wrongPerIpWindowS);
+	if (reqRes.count > P.LIMITS.wrongPerCode) {
+		await releaseBump(ctx, ipKey, ipRes.start);
+		await releaseBump(ctx, "pw:global", globalRes.start);
+		await releaseBump(ctx, clientKey, clientRes.start);
+		await releaseBump(ctx, reqKey, reqRes.start);
+		log("pairing_locked_out", { ip, via: "mcp" });
+		return show(429, { kind: "error", text: "Too many wrong passwords for this authorization request." });
+	}
 	if (!(await P.verifyPassword(form.password, pw))) {
-		await bump(ctx, ipKey, P.LIMITS.wrongPerIpWindowS);
-		await bump(ctx, "pw:global", 3600);
 		log("mcp_wrong_password", { ip });
 		return show(403, { kind: "error", text: "Wrong password." });
 	}
+	await releaseBump(ctx, ipKey, ipRes.start);
+	await releaseBump(ctx, "pw:global", globalRes.start);
+	await releaseBump(ctx, clientKey, clientRes.start);
+	await releaseBump(ctx, reqKey, reqRes.start);
 	const issued = await issueMcpCode(ctx, c.client!.client_name || "", c.redirect!, c.params, ip);
 	if (!issued.ok) return show(409, { kind: "error", text: issued.error });
 	return issued.response;

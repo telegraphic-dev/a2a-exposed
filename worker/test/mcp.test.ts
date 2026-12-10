@@ -1426,3 +1426,35 @@ test("F4 regression: MCP send, poll_outbound, cancel_outbound, and wait_outbound
 	assert.equal(badWait.isError, true, "wait_outbound must refuse recorded cross-origin endpoint");
 	assert.equal(evilCalls.length, 0, "other origin must never receive any request");
 });
+
+test("F5 regression: concurrent wrong approval passwords on /oauth/authorize cannot race past per-client/request lockout", async (t) => {
+	const s = setup(); t.after(s.restore);
+	await s.owner("PUT", "/owner/pairing/password", await passwordRecord());
+	const client = (await s.register()).data;
+	const q = `response_type=code&client_id=${client.client_id}&redirect_uri=${encodeURIComponent(CLAUDE_CB)}&code_challenge=${await M.s256("verifier-f5-race-test-value-0001")}&code_challenge_method=S256&state=f5`;
+	const page = await s.call("GET", `/oauth/authorize?${q}`, { ip: "192.0.2.90" });
+	const csrf = page.text.match(/name="csrf" value="([^"]+)"/)![1];
+	const fields: Record<string, string> = {};
+	for (const m of page.text.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)) fields[m[1]] = m[2];
+	const origDerive = crypto.subtle.deriveBits.bind(crypto.subtle);
+	let verifyCalls = 0;
+	crypto.subtle.deriveBits = (async (...args: Parameters<SubtleCrypto["deriveBits"]>) => {
+		verifyCalls++;
+		await new Promise((r) => setTimeout(r, 15));
+		return origDerive(...args);
+	}) as SubtleCrypto["deriveBits"];
+	t.after(() => { crypto.subtle.deriveBits = origDerive; });
+
+	const limit = P.LIMITS.wrongPerCode;
+	const n = limit + 4;
+	const responses = await Promise.all(Array.from({ length: n }, (_, i) =>
+		s.call("POST", "/oauth/authorize", {
+			form: { ...fields, password: `wrong-${i}`, decision: "approve" },
+			cookie: `a2a_mcp_csrf=${csrf}`,
+			ip: "192.0.2.90",
+		}),
+	));
+	assert.ok(verifyCalls <= limit, `expected <= ${limit} verifyPassword calls, got ${verifyCalls}`);
+	const locked = responses.filter((r) => r.status === 429).length;
+	assert.equal(locked, n - limit, `expected ${n - limit} 429 responses, got ${responses.map((r) => r.status).join(",")}`);
+});

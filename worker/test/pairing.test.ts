@@ -1458,3 +1458,31 @@ test("pairing trust is omitted by default and legacy and unknown values are untr
  await s.DB.prepare("UPDATE peers SET peer_incarnation=?, peer_trust='unknown' WHERE label=?").bind("1".repeat(32), legacy.label).run();
  assert.equal((await s.owner("GET", "/owner/peers")).data[0].peerTrust, "untrusted");
 });
+
+test("F5 regression: concurrent wrong approval passwords on /device cannot race past lockout", async (t) => {
+	const s = setup(); t.after(s.restore);
+	await s.owner("PUT", "/owner/pairing/password", await passwordRecord());
+	const d = (await s.start(undefined, "203.0.113.80")).data;
+	const g = await s.call("GET", `/device?user_code=${d.user_code}`, { ip: "192.0.2.80" });
+	const csrf = g.text.match(/name="csrf" value="([^"]+)"/)![1];
+	const origDerive = crypto.subtle.deriveBits.bind(crypto.subtle);
+	let verifyCalls = 0;
+	crypto.subtle.deriveBits = (async (...args: Parameters<SubtleCrypto["deriveBits"]>) => {
+		verifyCalls++;
+		await new Promise((r) => setTimeout(r, 15));
+		return origDerive(...args);
+	}) as SubtleCrypto["deriveBits"];
+	t.after(() => { crypto.subtle.deriveBits = origDerive; });
+
+	const n = P.LIMITS.wrongPerCode + 4;
+	const responses = await Promise.all(Array.from({ length: n }, (_, i) =>
+		s.call("POST", "/device", {
+			form: { csrf, user_code: d.user_code, password: `wrong-${i}`, decision: "approve" },
+			cookie: `a2a_device_csrf=${csrf}`,
+			ip: "192.0.2.80",
+		}),
+	));
+	assert.ok(verifyCalls <= P.LIMITS.wrongPerCode, `expected <= ${P.LIMITS.wrongPerCode} verifyPassword calls, got ${verifyCalls}`);
+	const locked = responses.filter((r) => r.status === 429).length;
+	assert.equal(locked, n - P.LIMITS.wrongPerCode, `expected ${n - P.LIMITS.wrongPerCode} 429 responses, got ${responses.map((r) => r.status).join(",")}`);
+});
