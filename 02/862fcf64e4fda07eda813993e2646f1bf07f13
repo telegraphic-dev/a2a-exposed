@@ -1,0 +1,20 @@
+docs/security.md
+  h_9cdf39679e9fc6 82
+worker/src/index.ts
+  h_9cdf39679e9fc6 890-900,912,1622,1686,3781-3785,3787
+worker/src/wake-target.ts
+  h_9cdf39679e9fc6 336,344,412-413,415
+worker/test/pairing-events.test.ts
+  h_9cdf39679e9fc6 7,317-408
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "02862fcf64e4fda07eda813993e2646f1bf07f13",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
