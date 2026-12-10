@@ -1,0 +1,23 @@
+cli/lib/commands.mjs
+  s_5c6c40be684c7d::t_d919fd78bf2181 278-279
+cli/test/reply-history.test.mjs
+  s_5c6c40be684c7d::t_ca8c51ddda3162 61-62
+  s_5c6c40be684c7d::t_97a05f7ebe5412 12,20,56-60
+  s_5c6c40be684c7d::t_98c78e5c8c33ed 63-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "88974eac92b759d325fae0e61491b39823611f61",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
