@@ -1,0 +1,20 @@
+cli/lib/deploy.mjs
+  h_9cdf39679e9fc6 132-149,158,162
+cli/scripts/sync-worker.mjs
+  h_9cdf39679e9fc6 18
+cli/test/install-output.test.mjs
+  h_9cdf39679e9fc6 26-117
+cli/test/workersdev.test.mjs
+  h_9cdf39679e9fc6 378
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5082e9c2e19b1c1d2036cdc592a9de0d83f278b8",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
