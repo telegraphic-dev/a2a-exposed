@@ -1,6 +1,7 @@
 import type { Sql } from "../core/sql.ts";
 import { pushFromRow, withOutboxLock, type DataPlane, type OutboxRow } from "./push.ts";
 import { tenantForAccount } from "./wake.ts";
+import { tenantLabel } from "./reserved.ts";
 
 export type DeleteResult = { ok: true } | { ok: false; error: "failed" | "unavailable" };
 
@@ -17,7 +18,11 @@ function approvalClientId(approvalJson: string): string {
 	}
 }
 
-function redirectTargetsTenant(redirectUrisJson: string, name: string, domain: string): boolean {
+/**
+ * True when a redirect URI points at this agent. Without a known domain any `<name>.` host matches, except
+ * `excludeHosts`: the same name on another tenant domain is a different agent with its own client.
+ */
+function redirectTargetsTenant(redirectUrisJson: string, name: string, domain: string, excludeHosts: readonly string[] = []): boolean {
 	try {
 		const uris = JSON.parse(redirectUrisJson) as unknown;
 		if (!Array.isArray(uris)) return false;
@@ -27,7 +32,7 @@ function redirectTargetsTenant(redirectUrisJson: string, name: string, domain: s
 			if (typeof uri !== "string") continue;
 			let host = "";
 			try { host = new URL(uri).hostname.toLowerCase(); } catch { continue; }
-			if (exactHost ? host === exactHost : host.startsWith(prefix)) return true;
+			if (exactHost ? host === exactHost : host.startsWith(prefix) && !excludeHosts.includes(host)) return true;
 		}
 	} catch { /* ignore malformed JSON */ }
 	return false;
@@ -80,13 +85,14 @@ async function deleteTenantLocked(
 		secrets_enc: marked.secrets_enc,
 		version: marked.config_version,
 		created_at: now,
+		domain: marked.domain,
 	} satisfies OutboxRow);
 	try {
-		await plane.putDirectory(marked.name, { id: marked.id, status: "deleting", region: marked.region, version: marked.config_version });
+		await plane.putDirectory(tenantLabel(marked.name, marked.domain), { id: marked.id, status: "deleting", region: marked.region, version: marked.config_version });
 		await plane.pushConfig(body, marked.region);
 		await wipe(marked.id, marked.region);
 		// Keep the key. Deleting it would let a stale put recreate an active hostname.
-		await plane.putDirectory(marked.name, { id: marked.id, status: "deleted", region: marked.region, version: marked.config_version });
+		await plane.putDirectory(tenantLabel(marked.name, marked.domain), { id: marked.id, status: "deleted", region: marked.region, version: marked.config_version });
 	} catch (error) {
 		console.log(JSON.stringify({ ts: now, event: "agent_delete_failed", tenant: marked.id, error: String(error).slice(0, 200) }));
 		return { ok: false, error: "failed" };
@@ -102,8 +108,13 @@ async function deleteTenantLocked(
 	const existingClients = await db.prepare(
 		"SELECT id, redirect_uris FROM oauth_client WHERE owner_account_id = ?",
 	).bind(input.accountId).all<{ id: string; redirect_uris: string }>();
+	// The same account may own this name on another tenant domain. Those hosts belong to that agent.
+	const siblings = await db.prepare(
+		"SELECT domain FROM tenants WHERE owner_account_id = ? AND name = ? AND id != ? AND domain != ''",
+	).bind(input.accountId, marked.name, marked.id).all<{ domain: string }>();
+	const siblingHosts = siblings.results.map((row) => `${marked.name}.${row.domain}`);
 	for (const row of existingClients.results) {
-		if (redirectTargetsTenant(row.redirect_uris, marked.name, domain)) clientIds.add(row.id);
+		if (redirectTargetsTenant(row.redirect_uris, marked.name, marked.domain || domain, siblingHosts)) clientIds.add(row.id);
 	}
 	const cleanup = [
 		db.prepare("DELETE FROM config_outbox WHERE tenant_id = ?").bind(marked.id),
@@ -114,7 +125,7 @@ async function deleteTenantLocked(
 		...(holdDays > 0 ? [db.prepare(
 			`INSERT INTO released_tenant_names (name, owner_account_id, released_at, hold_until) VALUES (?, ?, ?, ?)
 			 ON CONFLICT(name) DO UPDATE SET owner_account_id = excluded.owner_account_id, released_at = excluded.released_at, hold_until = excluded.hold_until`,
-		).bind(marked.name, input.accountId, now, holdUntil)] : []),
+		).bind(tenantLabel(marked.name, marked.domain), input.accountId, now, holdUntil)] : []),
 		db.prepare("DELETE FROM tenants WHERE id = ? AND owner_account_id = ?").bind(marked.id, input.accountId),
 	];
 	const results = await db.batch(cleanup) as { meta?: { changes?: number } }[] | undefined;

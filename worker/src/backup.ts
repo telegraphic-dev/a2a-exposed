@@ -4,7 +4,7 @@
 // days before the run (UTC), which keeps 30 daily snapshots.
 
 import { exportRows, toSql, ExportError } from "./export.ts";
-import { parseDirectoryEntry, pinDirectoryRegion, tenantRegion, TENANT_NAME, type DirectoryEntry } from "./directory.ts";
+import { parseDirectoryEntry, parseDirectoryLabel, pinDirectoryRegion, tenantRegion, type DirectoryEntry } from "./directory.ts";
 import { namespaceForRegion, parseGates, type DoNamespace, type KvNamespace, type SqlDb, type WorkerBindings } from "./tenancy.ts";
 
 export const DAILY_CRON = "0 3 * * *";
@@ -119,7 +119,7 @@ async function directoryNames(kv: KvLister): Promise<string[]> {
 		const res = await kv.list({ prefix: "tenant:", cursor, limit: 1000 });
 		for (const k of res.keys ?? []) {
 			const name = k.name.startsWith("tenant:") ? k.name.slice("tenant:".length) : "";
-			if (TENANT_NAME.test(name)) names.push(name);
+			if (parseDirectoryLabel(name)) names.push(name);
 		}
 		if (res.list_complete !== false) return names;
 		if (!res.cursor || res.cursor === cursor) throw new ExportError("backup: directory listing did not finish");

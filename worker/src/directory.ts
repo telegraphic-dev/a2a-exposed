@@ -1,5 +1,7 @@
 // Host → tenant name directory. The hosted router reads this before it touches a Durable Object.
-// Control (later) writes `tenant:<name>` = { id, status, region, version }. No secrets live here.
+// Control writes `tenant:<label>` = { id, status, region, version }. No secrets live here.
+// The label is the name on the first tenant domain (`TENANT_DOMAIN`) and `<name>@<domain>` on any other one,
+// so the same name on two domains is two different agents.
 // An entry with an empty region is pinned on first sight (`eu`, `fedramp`, or `default`) and then only read.
 // The isolate caches each lookup, including "not in the directory", for 60 seconds, capped so a scan of
 // random names cannot grow it without bound.
@@ -57,6 +59,38 @@ export function tenantNameFromHost(host: string, domain: string): string | null 
 	if (!d || h === d || !h.endsWith("." + d)) return null;
 	const name = h.slice(0, -(d.length + 1));
 	return TENANT_NAME.test(name) ? name : null;
+}
+
+/**
+ * Tenant name and the parent domain it was reached on, trying every configured domain (longest first, so a
+ * domain nested under another one wins). Null when the host is not `<name>.<domain>` for any of them.
+ */
+export function tenantFromHost(host: string, domains: readonly string[]): { name: string; domain: string } | null {
+	for (const domain of [...domains].sort((a, b) => b.length - a.length)) {
+		const name = tenantNameFromHost(host, domain);
+		if (name) return { name, domain };
+	}
+	return null;
+}
+
+const LABEL_DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * Directory label of `<name>.<domain>`: the bare name on the first tenant domain (every agent created before
+ * there was a second domain), `<name>@<domain>` on any other.
+ */
+export function directoryLabel(name: string, domain: string, domains: readonly string[]): string {
+	return !domain || domain === domains[0] ? name : `${name}@${domain}`;
+}
+
+/** Name and domain of a label. `domain` is "" for a bare name (the first tenant domain). Null when malformed. */
+export function parseDirectoryLabel(label: string): { name: string; domain: string } | null {
+	const at = label.indexOf("@");
+	const name = at < 0 ? label : label.slice(0, at);
+	const domain = at < 0 ? "" : label.slice(at + 1);
+	if (!TENANT_NAME.test(name)) return null;
+	if (at >= 0 && !LABEL_DOMAIN.test(domain)) return null;
+	return { name, domain };
 }
 
 /** `eu` or `fedramp` when the directory entry says so. `default` and anything else use the default namespace. */

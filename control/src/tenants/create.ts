@@ -3,12 +3,14 @@ import { pairingEventConfig } from "./events.ts";
 import { ipRateBucket } from "../core/ip.ts";
 import type { Sql } from "../core/sql.ts";
 import { deliverOutbox, type DataPlane, type OutboxRow } from "./push.ts";
-import { reservedLabelsFromHostnames, tenantNameProblem } from "./reserved.ts";
+import { reservedLabelsFromHostnames, storedTenantDomain, tenantLabel, tenantNameProblem } from "./reserved.ts";
 import { sealWakeSecrets } from "./wake-secrets.ts";
 
 export interface CreatedTenant {
 	id: string;
 	name: string;
+	/** Name on the first tenant domain, `<name>@<domain>` on another one. Owner routes take this. */
+	label: string;
 	status: string;
 	region: string;
 	publicUrl: string | null;
@@ -102,6 +104,11 @@ export async function createTenant(
 	input: {
 		accountId: string; name: string; domain?: string; dataRegion?: string; issuer?: string; label?: string;
 		/**
+		 * The deployment's first tenant domain (`TENANT_DOMAIN`). When `domain` differs from it, the agent is
+		 * created on that other domain: its name only needs to be free there. Unset: `domain` is the first one.
+		 */
+		primaryDomain?: string;
+		/**
 		 * The requesting client's IP (for example `cf-connecting-ip`), bucketed for the per-IP creation limit
 		 * (IPv4 /32, IPv6 /64). Required: an empty value is refused with `client_ip_required`.
 		 * The deployment-wide agent cap is not an input; set it with `setFreeAgentLimit` from config.
@@ -139,14 +146,17 @@ export async function createTenant(
 	}
 	const problem = tenantNameProblem(name, extra);
 	if (problem) return { ok: false, error: problem === "reserved_name" ? "reserved_name" : "invalid_name" };
-	const existing = await db.prepare("SELECT id FROM tenants WHERE name = ?").bind(name).first<{ id: string }>();
+	// The same name on another tenant domain is a different agent.
+	const storedDomain = storedTenantDomain(input.domain, input.primaryDomain);
+	const label = tenantLabel(name, storedDomain);
+	const existing = await db.prepare("SELECT id FROM tenants WHERE name = ? AND domain = ?").bind(name, storedDomain).first<{ id: string }>();
 	if (existing) return { ok: false, error: "taken" };
 
 	const nowMs = input.nowMs ?? Date.now();
 	const now = new Date(nowMs).toISOString();
 	const held = await db.prepare(
 		"SELECT owner_account_id, hold_until FROM released_tenant_names WHERE name = ?",
-	).bind(name).first<{ owner_account_id: string; hold_until: string }>();
+	).bind(label).first<{ owner_account_id: string; hold_until: string }>();
 	if (held && held.owner_account_id !== input.accountId && held.hold_until > now) {
 		return { ok: false, error: "taken" };
 	}
@@ -191,14 +201,14 @@ export async function createTenant(
 			db.prepare(
 				`INSERT INTO tenants (
 				   id, name, owner_account_id, status, region, config_json, limits_json, approval_json,
-				   owner_token_hash, secrets_enc, config_version, created_at, updated_at
-				 ) VALUES (?, ?, ?, 'active', ?, ?, '{}', ?, ?, ?, ?, ?, ?)`,
-			).bind(id, name, input.accountId, region, JSON.stringify(config), JSON.stringify(approval), hash, secretsEnc, version, now, now),
+				   owner_token_hash, secrets_enc, config_version, created_at, updated_at, domain
+				 ) VALUES (?, ?, ?, 'active', ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?)`,
+			).bind(id, name, input.accountId, region, JSON.stringify(config), JSON.stringify(approval), hash, secretsEnc, version, now, now, storedDomain),
 			...(client ? [db.prepare(
 				"INSERT INTO oauth_client (id, secret_hash, owner_account_id, redirect_uris, created_at) VALUES (?, ?, ?, ?, ?)",
 			).bind(client.clientId, client.secretHash, input.accountId, JSON.stringify(client.redirectUris), now)] : []),
 			db.prepare("INSERT INTO config_outbox (tenant_id, version, created_at) VALUES (?, ?, ?)").bind(id, version, now),
-			db.prepare("DELETE FROM released_tenant_names WHERE name = ?").bind(name),
+			db.prepare("DELETE FROM released_tenant_names WHERE name = ?").bind(label),
 		]);
 	} catch (error) {
 		await releaseCreateRate(db, "account", input.accountId, acctRate.windowStart);
@@ -211,7 +221,7 @@ export async function createTenant(
 	const row: OutboxRow = {
 		id, name, status: "active", region,
 		config_json: JSON.stringify(config), limits_json: "{}", approval_json: JSON.stringify(approval),
-		owner_token_hash: hash, secrets_enc: secretsEnc, version, created_at: now,
+		owner_token_hash: hash, secrets_enc: secretsEnc, version, created_at: now, domain: storedDomain,
 	};
 	let pushed = false;
 	try { pushed = await deliverOutbox(db, plane, row); }
@@ -221,24 +231,30 @@ export async function createTenant(
 	return {
 		ok: true,
 		tenant: {
-			id, name, status: "active", region, version, pushed, ownerToken: token,
+			id, name, label, status: "active", region, version, pushed, ownerToken: token,
 			publicUrl,
 		},
 	};
 }
 
-export async function listTenants(db: Sql, accountId: string, domain?: string): Promise<{ id: string; name: string; status: string; region: string; publicUrl: string | null; version: number; createdAt: string }[]> {
+/**
+ * `domain` is the deployment's first tenant domain. An agent created on another domain uses that one, and its
+ * `label` (`<name>@<domain>`) is what the owner routes take in place of the name.
+ */
+export async function listTenants(db: Sql, accountId: string, domain?: string): Promise<{ id: string; name: string; label: string; domain: string; status: string; region: string; publicUrl: string | null; version: number; createdAt: string }[]> {
 	const listed = await db.prepare(
-		"SELECT id, name, status, region, config_version, created_at FROM tenants WHERE owner_account_id = ? ORDER BY created_at",
-	).bind(accountId).all<{ id: string; name: string; status: string; region: string; config_version: number; created_at: string }>();
-	const host = (domain || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+		"SELECT id, name, status, region, config_version, created_at, domain FROM tenants WHERE owner_account_id = ? ORDER BY created_at",
+	).bind(accountId).all<{ id: string; name: string; status: string; region: string; config_version: number; created_at: string; domain: string | null }>();
+	const fallback = (domain || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
 	return listed.results.map((row) => ({
 		id: row.id,
 		name: row.name,
+		label: tenantLabel(row.name, row.domain || ""),
+		domain: row.domain || fallback,
 		status: row.status,
 		region: row.region,
 		version: row.config_version,
 		createdAt: row.created_at,
-		publicUrl: host ? `https://${row.name}.${host}` : null,
+		publicUrl: (row.domain || fallback) ? `https://${row.name}.${row.domain || fallback}` : null,
 	}));
 }

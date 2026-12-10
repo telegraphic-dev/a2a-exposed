@@ -250,6 +250,41 @@ test("per-tenant SQLite: directory, config push, and isolation", async (t) => {
 	assert.equal((await mf.dispatchFetch("https://alice.example.com/health")).status, 403, "the object enforces a newer status than the directory cache");
 });
 
+test("two tenant domains: the same name on each domain is a different agent with its own public URL", async (t) => {
+	const mf = await start({
+		bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_DOMAINS: "example.net, bad_domain, example.com", TENANT_SECRETS_KEY: "platform-secret", DATA_REGION: "" },
+		kvNamespaces: { TENANT_DIRECTORY: "tenants" },
+		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
+	});
+	t.after(() => mf.dispose());
+	await mf.ready;
+	const kv = await mf.getKVNamespace("TENANT_DIRECTORY");
+	const ns = await mf.getDurableObjectNamespace("TENANT_DO");
+	type Store = { pushConfig(b: Record<string, unknown>): Promise<{ applied: boolean }> };
+	const push = (id: string, name: string, extra: Record<string, unknown> = {}, version = 1) => (ns.get(ns.idFromName(id)) as unknown as Store)
+		.pushConfig({ version, tenantId: id, name, status: "active", ownerTokenHash: "a".repeat(64), config: { AGENT_NAME: `${name} ${id}` }, ...extra });
+	await push("id-old", "alice");
+	await push("id-new", "alice", { domain: "example.net" });
+	await push("id-gone", "bobby", { domain: "example.org" });
+	await kv.put("tenant:alice", JSON.stringify({ id: "id-old", status: "active", region: "", version: 1 }));
+	await kv.put("tenant:alice@example.net", JSON.stringify({ id: "id-new", status: "active", region: "", version: 1 }));
+	await kv.put("tenant:bobby@example.org", JSON.stringify({ id: "id-gone", status: "active", region: "", version: 1 }));
+	const health = async (url: string) => {
+		const res = await mf.dispatchFetch(url);
+		return res.status === 200 ? (await res.json() as { publicUrl: string }).publicUrl : res.status;
+	};
+	const cardName = async (url: string) => (await (await mf.dispatchFetch(url + "/.well-known/agent-card.json")).json() as { name: string }).name;
+	assert.equal(await health("https://alice.example.com/health"), "https://alice.example.com");
+	assert.equal(await health("https://alice.example.net/health"), "https://alice.example.net");
+	assert.equal(await cardName("https://alice.example.com"), "alice id-old");
+	assert.equal(await cardName("https://alice.example.net"), "alice id-new");
+	assert.equal(await health("https://bobby.example.org/health"), 404, "a domain the deployment does not list is not served");
+	assert.equal(await health("https://alice.bad_domain/health"), 404);
+	await assert.rejects(push("id-new", "alice", {}, 2), /tenant identity is immutable/, "the domain cannot be dropped");
+	await assert.rejects(push("id-old", "alice", { domain: "example.net" }, 2), /tenant identity is immutable/, "nor added later");
+	await assert.rejects(push("id-bad", "carol", { domain: "Not A Domain" }), /domain is invalid/);
+});
+
 test("hosted approval reaches a same-zone issuer through CONTROL_SERVICE", async (t) => {
 	const issuer = "https://control.example.com";
 	const tenant = "https://northwind.example.com";

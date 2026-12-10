@@ -78,6 +78,8 @@ test("flag-off, whitespace/case variants, malformed origin, tenant override and 
 
 test("registration discovery advertises only the canonical https://NAME.TENANT_DOMAIN target the platform accepts", async () => {
  assert.equal(registrationTarget(target, "platform.example"), target);
+ assert.equal(registrationTarget(target, ["other.example", "platform.example"]), target);
+ assert.equal(registrationTarget(target, ["other.example"]), "");
  assert.equal(registrationTarget(target + "/", " .Platform.Example. "), target);
  for (const [publicUrl, domain] of [
   [target, ""], [target, "other.example"], ["https://platform.example", "platform.example"],

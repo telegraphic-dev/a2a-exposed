@@ -35,7 +35,7 @@ import { SKILLS } from "./skills-index.ts";
 import * as M from "./mcp.ts";
 import portableSkills from "./mcp-portable-skills-catalog.json" with { type: "json" };
 import { servePortableSkills, SKILLS_CAPABILITIES, SKILLS_METHODS, type SkillCatalog } from "./mcp-skills.ts";
-import { lookupDirectory, pinDirectoryRegion, tenantNameFromHost, tenantRegion } from "./directory.ts";
+import { directoryLabel, lookupDirectory, pinDirectoryRegion, tenantFromHost, tenantRegion } from "./directory.ts";
 import { accountIdOf, DASHBOARD_ACTOR_HEADER, matchOwnerRpc, ownerResponseLeaks, ownerRpcBody, REISSUE_OWNER_ONLY, REISSUE_OWNER_ONLY_MESSAGE, scrubOwnerClaims, type OwnerRpcRequest, type OwnerRpcResult } from "./owner-rpc.ts";
 import { pairingAgent, pairingEventTarget, postPairingEvent } from "./pairing-events.ts";
 import { namespaceForRegion, publicManageUrl, resolveTenant, type TenantContext, type WorkerBindings } from "./tenancy.ts";
@@ -176,10 +176,11 @@ function histIfClaimStmt(ctx: TenantContext, contextId: string, e: Json, owner: 
 async function fetchTenant(ctx: TenantContext, target: URL, init: RequestInit): Promise<Response | null> {
 	const directory = ctx.tenantDirectory();
 	const namespace = ctx.tenantNamespace();
-	const domain = ctx.gates.tenantDomain;
-	if (ctx.mode !== "host" || !directory || !namespace || !domain) return null;
-	const name = tenantNameFromHost(target.hostname, domain);
-	if (!name) return null;
+	const domains = ctx.gates.tenantDomains;
+	if (ctx.mode !== "host" || !directory || !namespace || !domains.length) return null;
+	const hit = tenantFromHost(target.hostname, domains);
+	if (!hit) return null;
+	const name = directoryLabel(hit.name, hit.domain, domains);
 	let entry;
 	try { entry = await lookupDirectory(directory, name); }
 	catch {
@@ -4284,7 +4285,7 @@ async function connectModel(ctx: TenantContext): Promise<{ card: any; model: D.C
 /** Hosted, flag-on, and only with the canonical target the platform accepts. */
 function registrationModel(ctx: TenantContext): { registration?: { origin: string; target: string } } {
 	if (ctx.mode !== "host" || !ctx.gates.agentRegistrationOrigin) return {};
-	const target = D.registrationTarget(ctx.PUBLIC_URL, ctx.gates.tenantDomain);
+	const target = D.registrationTarget(ctx.PUBLIC_URL, ctx.gates.tenantDomains);
 	return target ? { registration: { origin: ctx.gates.agentRegistrationOrigin, target } } : {};
 }
 
