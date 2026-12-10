@@ -1,0 +1,30 @@
+CHANGELOG.md
+  h_9cdf39679e9fc6 5
+control/OVERLAY.md
+  h_9cdf39679e9fc6 9-11
+control/src/tenants/create.ts
+  h_9cdf39679e9fc6 56-62,104-109,126-127,155,161-166,205
+control/src/tenants/maintenance.ts
+  h_9cdf39679e9fc6 5,16,25
+control/test/tenant-create-contract.test.ts
+  h_9cdf39679e9fc6 1-48
+control/test/tenants.test.ts
+  h_9cdf39679e9fc6 31,34,40,58,76,92,98,111,164,167,181,199,204,212,215-216,267,270,272,275-276,281-283,326,337,343,350,354,364,384,448,455
+control/test/wake-settings.test.ts
+  h_9cdf39679e9fc6 26
+control/test/workers/wake-outbox.test.ts
+  h_9cdf39679e9fc6 57,94,110
+control/test/workers/wake-settings.test.ts
+  h_9cdf39679e9fc6 15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37df3c3b200788677cd08ef787875b7429cd8a49",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
