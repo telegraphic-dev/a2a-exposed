@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createTenant, listTenants } from "../src/tenants/create.ts";
+import { deleteTenant } from "../src/tenants/delete.ts";
 import { dataPlaneFromEnv, flushOutbox, type DataPlane, type TenantPush } from "../src/tenants/push.ts";
 import { openWakeSecrets } from "../src/tenants/wake-secrets.ts";
 import { openDb } from "./sql.ts";
@@ -311,4 +312,46 @@ test("F8 regression: create without freeAgentLimit preserves existing cap, fresh
 		accountId: "acct-ip-2", name: "rateip2", clientIp: "2001:db8:ffff:2::99", maxCreatesPerIpPerHour: 2,
 	} as never);
 	assert.deepEqual(ipBlocked, { ok: false, error: "rate_limited" });
+});
+
+test("F9 regression: deleted names are held for the original owner and oauth_client rows are removed", async () => {
+	const db = openDb();
+	const target = plane();
+	const deletePlane: DataPlane = {
+		...target.data,
+		async deleteStorage() {},
+	};
+	const t0 = Date.parse("2026-06-01T00:00:00.000Z");
+	const created = await createTenant(db, deletePlane, {
+		accountId: "acct-a", name: "phoenix1", domain: "example.com", issuer: "https://id.example.com", nowMs: t0,
+	});
+	assert.equal(created.ok, true);
+	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM oauth_client WHERE owner_account_id = 'acct-a'").first<{ n: number }>())?.n, 1);
+
+	const deleted = await deleteTenant(db, deletePlane, { accountId: "acct-a", name: "phoenix1", nowMs: t0 + 1000 } as never);
+	assert.deepEqual(deleted, { ok: true });
+	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM oauth_client WHERE owner_account_id = 'acct-a'").first<{ n: number }>())?.n, 0, "oauth_client must be deleted in the same transaction");
+
+	// Account B cannot claim A's deleted name during the 30-day hold window.
+	const stolen = await createTenant(db, deletePlane, {
+		accountId: "acct-b", name: "phoenix1", domain: "example.com", nowMs: t0 + 10 * 86_400_000,
+	});
+	assert.deepEqual(stolen, { ok: false, error: "taken" });
+
+	// Original owner A can reclaim the name during the hold window.
+	const reclaimed = await createTenant(db, deletePlane, {
+		accountId: "acct-a", name: "phoenix1", domain: "example.com", nowMs: t0 + 10 * 86_400_000,
+	});
+	assert.equal(reclaimed.ok, true);
+
+	// After deleting again with a 1-day hold, Account B can claim once the hold expires.
+	assert.deepEqual(await deleteTenant(db, deletePlane, { accountId: "acct-a", name: "phoenix1", holdDays: 1, nowMs: t0 + 11 * 86_400_000 } as never), { ok: true });
+	const stillHeld = await createTenant(db, deletePlane, {
+		accountId: "acct-b", name: "phoenix1", domain: "example.com", nowMs: t0 + 11 * 86_400_000 + 3600_000,
+	});
+	assert.deepEqual(stillHeld, { ok: false, error: "taken" });
+	const afterHold = await createTenant(db, deletePlane, {
+		accountId: "acct-b", name: "phoenix1", domain: "example.com", nowMs: t0 + 12 * 86_400_000 + 1000,
+	});
+	assert.equal(afterHold.ok, true);
 });

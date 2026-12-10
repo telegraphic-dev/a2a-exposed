@@ -4,6 +4,35 @@ import { tenantForAccount } from "./wake.ts";
 
 export type DeleteResult = { ok: true } | { ok: false; error: "failed" | "unavailable" };
 
+/** Default cooldown before another account may claim a deleted tenant name. */
+export const DEFAULT_NAME_HOLD_DAYS = 30;
+const DAY_MS = 86_400_000;
+
+function approvalClientId(approvalJson: string): string {
+	try {
+		const parsed = JSON.parse(approvalJson) as Record<string, unknown>;
+		return typeof parsed?.clientId === "string" ? parsed.clientId.trim() : "";
+	} catch {
+		return "";
+	}
+}
+
+function redirectTargetsTenant(redirectUrisJson: string, name: string, domain: string): boolean {
+	try {
+		const uris = JSON.parse(redirectUrisJson) as unknown;
+		if (!Array.isArray(uris)) return false;
+		const exactHost = domain ? `${name}.${domain}` : "";
+		const prefix = `${name}.`;
+		for (const uri of uris) {
+			if (typeof uri !== "string") continue;
+			let host = "";
+			try { host = new URL(uri).hostname.toLowerCase(); } catch { continue; }
+			if (exactHost ? host === exactHost : host.startsWith(prefix)) return true;
+		}
+	} catch { /* ignore malformed JSON */ }
+	return false;
+}
+
 /**
  * Remove one agent the account owns.
  * The control row is deleted last, so the agent-limit slot stays taken until the Durable Object
@@ -15,7 +44,7 @@ export type DeleteResult = { ok: true } | { ok: false; error: "failed" | "unavai
 export async function deleteTenant(
 	db: Sql,
 	plane: DataPlane,
-	input: { accountId: string; name: string },
+	input: { accountId: string; name: string; domain?: string; holdDays?: number; nowMs?: number },
 ): Promise<DeleteResult> {
 	const wipe = plane.deleteStorage;
 	if (!wipe) return { ok: false, error: "unavailable" };
@@ -31,13 +60,14 @@ async function deleteTenantLocked(
 	db: Sql,
 	plane: DataPlane,
 	wipe: (tenantId: string, region: string) => Promise<void>,
-	input: { accountId: string; name: string },
+	input: { accountId: string; name: string; domain?: string; holdDays?: number; nowMs?: number },
 ): Promise<DeleteResult> {
 	const marked = await markDeleting(db, input.accountId, input.name);
 	if (marked === "missing") return { ok: true };
 	if (marked === "failed") return { ok: false, error: "failed" };
 	await db.prepare("DELETE FROM config_outbox WHERE tenant_id = ?").bind(marked.id).run();
-	const now = new Date().toISOString();
+	const nowMs = input.nowMs ?? Date.now();
+	const now = new Date(nowMs).toISOString();
 	const body = pushFromRow({
 		id: marked.id,
 		name: marked.name,
@@ -61,9 +91,35 @@ async function deleteTenantLocked(
 		console.log(JSON.stringify({ ts: now, event: "agent_delete_failed", tenant: marked.id, error: String(error).slice(0, 200) }));
 		return { ok: false, error: "failed" };
 	}
-	await db.prepare("DELETE FROM config_outbox WHERE tenant_id = ?").bind(marked.id).run();
-	const removed = await db.prepare("DELETE FROM tenants WHERE id = ? AND owner_account_id = ?").bind(marked.id, input.accountId).run();
-	if ((removed.meta?.changes ?? 0) === 1) return { ok: true };
+	const holdDays = typeof input.holdDays === "number" && Number.isFinite(input.holdDays) && input.holdDays >= 0
+		? input.holdDays
+		: DEFAULT_NAME_HOLD_DAYS;
+	const holdUntil = new Date(nowMs + Math.round(holdDays * DAY_MS)).toISOString();
+	const domain = (input.domain || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+	const clientIds = new Set<string>();
+	const directClient = approvalClientId(marked.approval_json);
+	if (directClient) clientIds.add(directClient);
+	const existingClients = await db.prepare(
+		"SELECT id, redirect_uris FROM oauth_client WHERE owner_account_id = ?",
+	).bind(input.accountId).all<{ id: string; redirect_uris: string }>();
+	for (const row of existingClients.results) {
+		if (redirectTargetsTenant(row.redirect_uris, marked.name, domain)) clientIds.add(row.id);
+	}
+	const cleanup = [
+		db.prepare("DELETE FROM config_outbox WHERE tenant_id = ?").bind(marked.id),
+		...[...clientIds].flatMap((cid) => [
+			db.prepare("DELETE FROM oauth_code WHERE client_id = ?").bind(cid),
+			db.prepare("DELETE FROM oauth_client WHERE id = ? AND owner_account_id = ?").bind(cid, input.accountId),
+		]),
+		...(holdDays > 0 ? [db.prepare(
+			`INSERT INTO released_tenant_names (name, owner_account_id, released_at, hold_until) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(name) DO UPDATE SET owner_account_id = excluded.owner_account_id, released_at = excluded.released_at, hold_until = excluded.hold_until`,
+		).bind(marked.name, input.accountId, now, holdUntil)] : []),
+		db.prepare("DELETE FROM tenants WHERE id = ? AND owner_account_id = ?").bind(marked.id, input.accountId),
+	];
+	const results = await db.batch(cleanup) as { meta?: { changes?: number } }[] | undefined;
+	const removed = Array.isArray(results) ? results[results.length - 1] : undefined;
+	if ((removed?.meta?.changes ?? 0) === 1) return { ok: true };
 	const still = await tenantForAccount(db, input.accountId, input.name);
 	return still ? { ok: false, error: "failed" } : { ok: true };
 }

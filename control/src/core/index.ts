@@ -15,7 +15,7 @@ export {
 	setFreeAgentLimit,
 } from "../tenants/create.ts";
 export type { CreateResult, CreatedTenant } from "../tenants/create.ts";
-export { deleteTenant } from "../tenants/delete.ts";
+export { DEFAULT_NAME_HOLD_DAYS, deleteTenant } from "../tenants/delete.ts";
 export type { DeleteResult } from "../tenants/delete.ts";
 export { rotateOwnerToken } from "../tenants/rotate.ts";
 export type { RotateResult } from "../tenants/rotate.ts";

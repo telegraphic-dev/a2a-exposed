@@ -118,6 +118,13 @@ export async function createTenant(
 	if (existing) return { ok: false, error: "taken" };
 
 	const nowMs = input.nowMs ?? Date.now();
+	const now = new Date(nowMs).toISOString();
+	const held = await db.prepare(
+		"SELECT owner_account_id, hold_until FROM released_tenant_names WHERE name = ?",
+	).bind(name).first<{ owner_account_id: string; hold_until: string }>();
+	if (held && held.owner_account_id !== input.accountId && held.hold_until > now) {
+		return { ok: false, error: "taken" };
+	}
 	const acctMax = input.maxCreatesPerAccountPerDay ?? DEFAULT_CREATES_PER_ACCOUNT_PER_DAY;
 	const ipMax = input.maxCreatesPerIpPerHour ?? DEFAULT_CREATES_PER_IP_PER_HOUR;
 	const acctRate = await reserveCreateRate(db, "account", input.accountId, DAY_MS, nowMs);
@@ -139,7 +146,6 @@ export async function createTenant(
 	const id = crypto.randomUUID();
 	const token = newOwnerToken();
 	const hash = await sha256(token);
-	const now = new Date(nowMs).toISOString();
 	const region = regionOf(input.dataRegion);
 	const events = input.eventUrl && input.eventSecret ? pairingEventConfig(input.eventUrl, input.eventSecret) : null;
 	const sealedEvents = events ? await sealWakeSecrets((input.secretsKey || "").trim(), id, { EVENT_SECRET: events.EVENT_SECRET }) : null;
@@ -168,13 +174,14 @@ export async function createTenant(
 				"INSERT INTO oauth_client (id, secret_hash, owner_account_id, redirect_uris, created_at) VALUES (?, ?, ?, ?, ?)",
 			).bind(client.clientId, client.secretHash, input.accountId, JSON.stringify(client.redirectUris), now)] : []),
 			db.prepare("INSERT INTO config_outbox (tenant_id, version, created_at) VALUES (?, ?, ?)").bind(id, version, now),
+			db.prepare("DELETE FROM released_tenant_names WHERE name = ?").bind(name),
 		]);
 	} catch (error) {
 		await releaseCreateRate(db, "account", input.accountId, acctRate.windowStart);
 		if (ipBucket && ipRate) await releaseCreateRate(db, "ip", ipBucket, ipRate.windowStart);
 		const message = String(error);
 		if (message.includes("agent_limit")) return { ok: false, error: "limit" };
-		if (/unique|constraint/i.test(message)) return { ok: false, error: "taken" };
+		if (message.includes("name_held") || /unique|constraint/i.test(message)) return { ok: false, error: "taken" };
 		throw error;
 	}
 	const row: OutboxRow = {
