@@ -1,0 +1,14 @@
+control/OVERLAY.md
+  h_9cdf39679e9fc6 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae23d15f9d6ee1a5659a0df96cc7b7b5bc92bb8e",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
