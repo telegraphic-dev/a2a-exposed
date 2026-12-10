@@ -51,7 +51,7 @@ This page tracks what an owner or agent can do on each a2a.exposed surface, so t
 | Completed encrypted reply on original task | `reply --sealed --from LABEL --request-message ID`; sender `poll` | `SKILL.md` and `references/messaging.md` | no | local stdio `reply` and `poll_outbound`, including through a private connection | no |
 | Owner-decision wait (`--wait-reason owner-decision`) | yes: `reply --wait-reason --wait-note` (`main.mjs:605`) | yes: `SKILL.md:147` | **no**: not in live `reply` schema | yes: `mcp.ts:366`-`:367` | no |
 | Mark working | yes: `working` (`main.mjs:747`) | yes: `SKILL.md:94` | yes: `mark_working`  | yes: `mark_working` (`mcp.ts:360`) | no |
-| Poll / stored outbound state | yes: `poll`, `outbound` (`main.mjs:786`-`:787`) | yes: `SKILL.md:75` | partial: `poll_outbound`; no stored `outbound` read | partial: `poll_outbound` (`mcp.ts:389`) | no |
+| Poll / stored outbound state | yes: `poll`, `outbound` (`main.mjs:786`-`:787`) | yes: `SKILL.md:75` | partial: `poll_outbound`; no stored `outbound` read | yes: `poll_outbound` and `list_outbound` with the last recorded state | no |
 | Cancel a sent task | yes: `cancel --to <alias\|url> <taskId>`, recorded in history like `poll` ([#461](https://github.com/telegraphic-dev/a2a-exposed/issues/461)) | yes: `SKILL.md` messaging commands | yes: `cancel_outbound`  | yes: `cancel_outbound` (`mcp.ts:392`) | no |
 | Show one task (full messages + artifacts) | yes: `show` (usage: `show --help`) (`main.mjs:746`) | yes: `SKILL.md:73` | yes: read-only `show_task` for inbound tasks (check tool list; fall back to `history` if absent or too large) | yes: `show_task` (`mcp.ts:354`) | no |
 | **Inbox and history** | | | | | |

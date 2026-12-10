@@ -143,7 +143,7 @@ export type OwnerWait = { code: "owner-decision"; note: string };
 
 /** Advisory peer data, never proof of human notification or authorization. */
 export function ownerWaitOf(task: Json): OwnerWait | undefined {
- const state = fromV1State(task?.status?.state);
+ const state = knownTaskState(task?.status?.state);
  const message = task?.status?.message;
  const direct = task?.metadata?.["a2a.exposed/reply-delivery"];
  const value = message?.metadata?.[OWNER_WAIT_META] || (direct?.state === "input-required" ? task?.history?.at(-1)?.metadata?.[OWNER_WAIT_META] : undefined);
@@ -178,7 +178,7 @@ export function taskFromAny(t: Json): Json {
 	if (!t || typeof t !== "object") return t;
 	const out = { ...t };
 	if (out.status && typeof out.status === "object") {
-		const st = { ...out.status, state: fromV1State(out.status.state) };
+		const st = { ...out.status, state: out.status.state == null ? out.status.state : knownTaskState(out.status.state) };
 		if (st.message) try { st.message = normMessage(st.message); } catch { /* keep */ }
 		out.status = st;
 	}

@@ -201,7 +201,7 @@ export async function listTasks(db: SqlDb, q: URLSearchParams, now: string): Pro
 }
 
 /** State and time of the newest stored update on an outbound task, else its sent task. */
-function outboundState(r: Json, viewOf: (payload: Json) => { state: string | null }): { state: string | null; updated: string } {
+export function outboundState(r: Json, viewOf: (payload: Json) => { state: string | null }): { state: string | null; updated: string } {
 	let updates: Json[] = [];
 	try { updates = JSON.parse(r.updates_json || "[]"); } catch { updates = []; }
 	const last = updates[updates.length - 1];
@@ -211,7 +211,7 @@ function outboundState(r: Json, viewOf: (payload: Json) => { state: string | nul
 	}
 	let task: Json = null;
 	try { task = r.task_json ? JSON.parse(r.task_json) : null; } catch { task = null; }
-	const state = typeof task?.status?.state === "string" ? task.status.state : null;
+	const state = task?.status?.state == null ? null : A.knownTaskState(task.status.state);
 	return { state, updated: typeof last?.receivedAt === "string" ? last.receivedAt : r.sent_at };
 }
 

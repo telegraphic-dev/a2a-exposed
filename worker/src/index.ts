@@ -3114,6 +3114,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 	if (seg[0] === "history" && !seg[1] && m === "POST") {
 		const b = await body();
 		A.checkId(b.contextId, "contextId");
+		if (b.state != null) b.state = A.knownTaskState(b.state);
 		await histStmt(ctx, b.contextId, b).run();
 		return json({ ok: true });
 	}
@@ -5240,8 +5241,12 @@ async function runTool(ctx: TenantContext, ectx: ExecutionContext, name: string,
 	const enc = encodeURIComponent;
 	switch (name) {
         case "list_outbound": {
-            const rows=await ctx.DB.prepare("SELECT task_id AS taskId,context_id AS contextId,peer FROM outbound ORDER BY sent_at DESC LIMIT 100").all();
-            return {text:M.toolText("Existing outbound tasks; peer labels are untrusted.",rows.results || []),structuredContent:{tasks:rows.results || []}};
+            const rows = await ctx.DB.prepare("SELECT task_id AS taskId, context_id AS contextId, peer, sent_at, task_json, updates_json FROM outbound ORDER BY sent_at DESC LIMIT 100")
+                .all<{ taskId: string; contextId: string; peer: string; sent_at: string; task_json: string | null; updates_json: string }>();
+            const tasks = (rows.results ?? []).map((row) => ({
+                taskId: row.taskId, contextId: row.contextId, peer: row.peer, state: Inspect.outboundState(row, pushUpdateView).state,
+            }));
+            return { text: M.toolText(`Existing outbound tasks. ${UNTRUSTED}`, tasks), structuredContent: { tasks } };
         }
         case "observe_outbound": {
             const mode=argStr(a,"mode",false) || "authorize";
