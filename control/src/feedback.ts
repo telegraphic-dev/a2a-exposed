@@ -1,10 +1,12 @@
 // POST /api/feedback files a public GitHub issue when FEEDBACK_REPO and FEEDBACK_GITHUB_TOKEN are set.
 // GET /api/feedback returns { repo } so the CLI can name the repository before it sends.
+import { ipRateBucket } from "./core/ip.ts";
 import type { Sql } from "./core/sql.ts";
 import type { ControlEnv } from "./env.ts";
 
 export const MESSAGE_MAX = 4000;
 export const PER_HOUR = 5;
+export const GLOBAL_PER_HOUR = 30;
 export const GITHUB_TIMEOUT_MS = 5000;
 const WINDOW_MS = 60 * 60 * 1000;
 const BODY_MAX = 32_000;
@@ -44,6 +46,8 @@ export interface FeedbackDeps {
 	githubTimeoutMs?: number;
 	/** In-memory limit counts. The Worker entry keeps one map for the isolate when D1 is unset. */
 	memory?: Map<string, number>;
+	/** Override global hourly cap across all callers (default GLOBAL_PER_HOUR). */
+	globalPerHour?: number;
 }
 
 export interface FeedbackInput {
@@ -94,6 +98,13 @@ export function scrubFeedbackText(value: string): string {
 
 function escapeText(value: string): string {
 	return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Break GitHub @mentions and #123 / owner/repo#123 cross-references with U+200B while preserving emails. */
+function neutralizeGitHubRefs(value: string): string {
+	return value
+		.replace(/(?<![A-Za-z0-9._%+-])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9_-]+)?)/g, "@\u200b$1")
+		.replace(/#(\d+)\b/g, "#\u200b$1");
 }
 
 function clip(value: string, max: number): string {
@@ -175,12 +186,13 @@ export function issueDocument(input: FeedbackInput, token: string | readonly str
 	const secrets = secretList(token);
 	const message = clean(input.message, MESSAGE_MAX, secrets);
 	const line = message.split(/\r?\n/).map((part) => part.trim()).find(Boolean) || "feedback";
-	const title = `[${input.kind}] ${line.length > 72 ? `${line.slice(0, 69)}...` : line}`;
+	const rawTitle = line.length > 72 ? `${line.slice(0, 69)}...` : line;
+	const title = `[${input.kind}] ${neutralizeGitHubRefs(rawTitle)}`;
 	const parts: string[] = [];
 	for (const [key, heading, max, always] of FORM_FIELDS) {
 		const text = formValue(input, key, secrets, max);
 		if (!text && !always) continue;
-		parts.push(`### ${heading}\n\n${escapeText(text || "unknown")}`);
+		parts.push(`### ${heading}\n\n${escapeText(neutralizeGitHubRefs(text || "unknown"))}`);
 	}
 	return { title, body: parts.join("\n\n"), labels: issueLabels(input) };
 }
@@ -265,7 +277,7 @@ function clientAddress(request: Request): string {
 	return value;
 }
 
-async function allow(db: Sql | undefined, memory: Map<string, number>, bucket: string, windowStart: number): Promise<boolean> {
+async function allow(db: Sql | undefined, memory: Map<string, number>, bucket: string, windowStart: number, limit = PER_HOUR): Promise<boolean> {
 	const key = `${bucket}\0${windowStart}`;
 	if (!db) {
 		for (const stored of memory.keys()) {
@@ -273,14 +285,14 @@ async function allow(db: Sql | undefined, memory: Map<string, number>, bucket: s
 			if (start < windowStart - 2) memory.delete(stored);
 		}
 		const count = memory.get(key) ?? 0;
-		if (count >= PER_HOUR) return false;
+		if (count >= limit) return false;
 		memory.set(key, count + 1);
 		return true;
 	}
 	const updated = await db.prepare(
 		`INSERT INTO feedback_rate (bucket, window_start, count) VALUES (?, ?, 1)
 		 ON CONFLICT(bucket, window_start) DO UPDATE SET count = count + 1 WHERE count < ?`,
-	).bind(bucket, windowStart, PER_HOUR).run();
+	).bind(bucket, windowStart, limit).run();
 	await db.prepare("DELETE FROM feedback_rate WHERE window_start < ?").bind(windowStart - 2).run();
 	return (updated.meta?.changes ?? 0) > 0;
 }
@@ -387,14 +399,15 @@ async function openIssue(env: ControlEnv, input: FeedbackInput, deps: FeedbackDe
 	return jsonResult(502, { error: "unavailable" });
 }
 
-async function limited(request: Request, input: FeedbackInput, env: ControlEnv, memory: Map<string, number>, now: number): Promise<FeedbackResult | null> {
+async function limited(request: Request, input: FeedbackInput, env: ControlEnv, memory: Map<string, number>, now: number, globalPerHour = GLOBAL_PER_HOUR): Promise<FeedbackResult | null> {
 	const windowStart = Math.floor(now / WINDOW_MS);
 	const token = input.source === "web" ? "" : bearerToken(request);
 	let allowed = false;
 	try {
 		const owner = await ownerBucket(env.DB, token);
-		const bucket = owner || `ip:${clientAddress(request)}`;
-		allowed = await allow(env.DB, memory, bucket, windowStart);
+		const bucket = owner || `ip:${ipRateBucket(clientAddress(request))}`;
+		allowed = await allow(env.DB, memory, bucket, windowStart, PER_HOUR)
+			&& await allow(env.DB, memory, "global", windowStart, globalPerHour);
 	} catch {
 		console.error(JSON.stringify({ event: "feedback_failed", source: input.source, status: 0, error: "rate" }));
 		return jsonResult(503, { error: "unavailable" });
@@ -431,7 +444,7 @@ export function createFeedback(env: ControlEnv, deps: FeedbackDeps = {}) {
 			const input = parseFeedback(record);
 			if (typeof input === "string") return jsonResult(400, { error: input });
 			const now = (deps.now ?? Date.now)();
-			const blocked = await limited(request, input, env, memory, now);
+			const blocked = await limited(request, input, env, memory, now, deps.globalPerHour ?? GLOBAL_PER_HOUR);
 			if (blocked) return blocked;
 			return openIssue(env, input, deps);
 		},

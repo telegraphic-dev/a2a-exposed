@@ -389,3 +389,38 @@ test("a thrown GitHub error logs the step and a scrubbed message", async () => {
 		logs.restore();
 	}
 });
+
+test("F17 regression: feedback buckets IPv6 by /64, enforces global hourly cap, and neutralizes @mentions and #123 refs", async () => {
+	const db = openDb();
+	const gh = githubFetch();
+	const app = createApp(env({ DB: db }), { fetch: gh.fetch, now: () => Date.UTC(2026, 6, 1, 12, 0, 0) });
+
+	// 1. Six requests from different hosts in the same IPv6 /64 share one PER_HOUR (5) bucket.
+	for (let i = 0; i < 5; i++) {
+		const res = await post(app, { message: `hello @octocat and @org/team see #123 and owner/repo#456`, source: "cli" }, { "cf-connecting-ip": `2001:db8:abcd:0001::${i + 1}` });
+		assert.equal(res.status, 200, `ipv6 request ${i}`);
+	}
+	const sixth = await post(app, { message: "sixth from same /64", source: "cli" }, { "cf-connecting-ip": "2001:db8:abcd:1::ff99" });
+	assert.equal(sixth.status, 429, "different host in same IPv6 /64 must hit the same rate-limit bucket");
+
+	// 2. Neutralized @mentions and #123 cross-references in BOTH title and body.
+	const filed = gh.calls[0].json;
+	assert.equal(/@octocat\b/.test(filed.title), false, `raw @mention in title: ${filed.title}`);
+	assert.equal(/@org\/team\b/.test(filed.title), false, `raw @team in title: ${filed.title}`);
+	assert.equal(/#123\b/.test(filed.title), false, `raw #123 in title: ${filed.title}`);
+	assert.equal(/@octocat\b/.test(filed.body), false, `raw @mention in body: ${filed.body}`);
+	assert.equal(/@org\/team\b/.test(filed.body), false, `raw @team in body: ${filed.body}`);
+	assert.equal(/#123\b/.test(filed.body), false, `raw #123 in body: ${filed.body}`);
+	assert.equal(/owner\/repo#456\b/.test(filed.body), false, `raw cross-repo ref in body: ${filed.body}`);
+
+	// 3. Global hourly cap blocks across distinct IPs once reached.
+	const globalDb = openDb();
+	const gh2 = githubFetch();
+	const app2 = createApp(env({ DB: globalDb }), { fetch: gh2.fetch, now: () => Date.UTC(2026, 6, 1, 13, 0, 0), globalPerHour: 3 } as never);
+	for (let i = 0; i < 3; i++) {
+		const res = await post(app2, { message: `global ${i}`, source: "cli" }, { "cf-connecting-ip": `198.51.100.${i + 10}` });
+		assert.equal(res.status, 200, `global ${i}`);
+	}
+	const globalBlocked = await post(app2, { message: "global over", source: "cli" }, { "cf-connecting-ip": "198.51.100.99" });
+	assert.equal(globalBlocked.status, 429, "global hourly cap must reject across distinct IPs");
+});
