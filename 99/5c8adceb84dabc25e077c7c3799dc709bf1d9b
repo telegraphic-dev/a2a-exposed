@@ -1,0 +1,42 @@
+CHANGELOG.md
+  h_9cdf39679e9fc6 5
+control/OVERLAY.md
+  h_9cdf39679e9fc6 9-10
+control/src/core/index.ts
+  h_9cdf39679e9fc6 45
+control/src/index.ts
+  h_9cdf39679e9fc6 2,5,15
+control/src/tenants/maintenance.ts
+  h_9cdf39679e9fc6 1-23
+control/test/core-contract.test.ts
+  h_9cdf39679e9fc6 62,219
+control/test/maintenance.test.ts
+  h_9cdf39679e9fc6 1-70
+docs/security.md
+  h_9cdf39679e9fc6 33
+worker/src/approval-oidc.ts
+  h_9cdf39679e9fc6 30-31,34-35,91-92,96,99-101
+worker/src/index.ts
+  h_9cdf39679e9fc6 3817,3819,3822,3826-3830,3962,4676
+worker/src/mcp.ts
+  h_9cdf39679e9fc6 290-291,309,321
+worker/src/pairing.ts
+  h_9cdf39679e9fc6 224-225,277-278
+worker/src/tenancy.ts
+  h_9cdf39679e9fc6 186-187,334,609-622,642
+worker/test/approval-oidc.test.ts
+  h_9cdf39679e9fc6 727-795
+worker/test/hosted.test.ts
+  h_9cdf39679e9fc6 1258-1260
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "995c8adceb84dabc25e077c7c3799dc709bf1d9b",
+  "prompts": {},
+  "humans": {
+    "h_9cdf39679e9fc6": {
+      "author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
