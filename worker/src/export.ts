@@ -2,6 +2,7 @@
 // The allowlist is the application tables. `d1_migrations` and the hosted `tenant_config` row (it holds
 // `secrets_enc`) are left out. The SQL text is a dump the operator already owns.
 
+import { TOKEN_PREFIXES } from "./owner-rpc.ts";
 import type { SqlDb } from "./tenancy.ts";
 
 export class ExportError extends Error {
@@ -108,10 +109,11 @@ const OMIT_COLUMNS: Record<string, readonly string[]> = {
 const SETUP_SUB = /([?&])t=[A-Za-z0-9_-]{16,}/g;
 const USERINFO_SUB = /([a-z][a-z0-9+.-]*:\/\/)[^/?\s]*@/gi;
 
-/** Replace a peer token, a hosted owner token (`a2aot_`), a setup secret, or URL userinfo. The rest of the text stays. */
+const TOKEN_SUB = new RegExp(`(?:${TOKEN_PREFIXES.join("|")})[A-Za-z0-9_-]{20,}`, "g");
+
+/** Replace peer, owner, MCP, OIDC, setup-grant, and relay tokens, a setup secret, or URL userinfo. The rest of the text stays. */
 export function scrubSecretText(value: string): string {
-	const tokens = /(?:a2aow_|s2a_|a2amcp_|a2amcpr_|a2aot_)[A-Za-z0-9_-]{20,}/g;
-	return value.replace(tokens, "[redacted]").replace(SETUP_SUB, "$1t=[redacted]").replace(USERINFO_SUB, "$1[redacted]@");
+	return value.replace(TOKEN_SUB, "[redacted]").replace(SETUP_SUB, "$1t=[redacted]").replace(USERINFO_SUB, "$1[redacted]@");
 }
 
 function placeholder(table: string, row: Record<string, unknown>, index: number): string {

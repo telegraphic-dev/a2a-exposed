@@ -9,7 +9,7 @@ export const STAR_LINE = "Like it? Star us: https://github.com/telegraphic-dev/a
 export const KINDS = ["bug", "idea", "other"];
 export const CONNECTIONS = ["webhook", "proxy", "polling"];
 
-const TOKEN_RE = /(?:a2aow_|s2a_|a2amcp_|a2amcpr_|a2aot_)[A-Za-z0-9_-]{20,}/g;
+const TOKEN_RE = /(?:a2aow_|s2a_|a2amcpr_|a2amcpc_|a2amcp_|a2aot_|a2acs_|a2asg_|a2ar_|a2ah_|a2ai_|a2awr_|a2arr_)[A-Za-z0-9_-]{20,}/g;
 const SETUP_RE = /([?&])t=[A-Za-z0-9_-]{16,}/g;
 const USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/?\s]*@/gi;
 const BEARER_RE = /bearer\s+\S{8,200}/gi;

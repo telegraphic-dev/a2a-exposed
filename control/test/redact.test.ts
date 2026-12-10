@@ -675,3 +675,44 @@ test("environment assignments redact complete multiline PEM and structured secre
 	const input = JSON.stringify({ message: "-----BEGIN PRIVATE KEY-----\nfake-unclosed", name: "Ada" });
 	assert.deepEqual(JSON.parse(redact(input)), { message: "[redacted]", name: "Ada" });
 });
+
+test("F18 regression: all minted token prefixes and non-plain objects (Headers, Map, URL, class instances) are redacted", () => {
+	const prefixes = ["a2aow_", "s2a_", "a2amcp_", "a2amcpr_", "a2amcpc_", "a2aot_", "a2acs_", "a2asg_", "a2ar_", "a2ah_", "a2ai_", "a2awr_", "a2arr_"];
+	for (const p of prefixes) {
+		const tok = `${p}${"a".repeat(32)}`;
+		assert.equal(redact(`token=${tok}`), "token=[redacted]", p);
+		assert.equal(redact(`seen ${tok} end`), "seen [redacted] end", p);
+	}
+	// Headers
+	const headers = new Headers({ authorization: "Bearer supersecret1234", "x-note": `a2acs_${"b".repeat(32)}`, "content-type": "application/json" });
+	const cleanHeaders = sanitized(headers) as unknown as Record<string, string>;
+	assert.equal(cleanHeaders instanceof Headers, false, "Headers must be converted to a plain object");
+	assert.equal(cleanHeaders.authorization, "[redacted]");
+	assert.equal(cleanHeaders["x-note"], "[redacted]");
+	assert.equal(cleanHeaders["content-type"], "application/json");
+	assert.equal(JSON.stringify(cleanHeaders).includes("supersecret"), false);
+	// Map
+	const map = new Map<string, string>([["clientSecret", "raw-secret"], ["note", `a2amcpc_${"c".repeat(32)}`], ["ok", "kept"]]);
+	const cleanMap = sanitized(map) as unknown as Record<string, string>;
+	assert.equal(cleanMap instanceof Map, false, "Map must be converted to a plain object");
+	assert.equal(cleanMap.clientSecret, "[redacted]");
+	assert.equal(cleanMap.note, "[redacted]");
+	assert.equal(cleanMap.ok, "kept");
+	// URL
+	const url = new URL(`https://user:pass@agent.example.com/cb?code=a2amcpc_${"d".repeat(32)}&state=ok`);
+	const cleanUrl = sanitized(url) as unknown as string;
+	assert.equal(typeof cleanUrl, "string");
+	assert.equal(cleanUrl.includes("pass"), false);
+	assert.equal(cleanUrl.includes("a2amcpc_"), false);
+	// Custom class instance
+	class SecretHolder {
+		token = `a2ar_${"e".repeat(32)}`;
+		label = "keep";
+		get secretGetter() { return "should-never-run"; }
+	}
+	const cleanObj = sanitized(new SecretHolder()) as unknown as Record<string, unknown>;
+	assert.equal(cleanObj instanceof SecretHolder, false, "class instances must not be returned raw");
+	assert.equal(cleanObj.token, "[redacted]");
+	assert.equal(cleanObj.label, "keep");
+	assert.equal(JSON.stringify(cleanObj).includes("a2ar_"), false);
+});

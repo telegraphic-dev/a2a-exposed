@@ -1,6 +1,7 @@
 // POST /api/feedback files a public GitHub issue when FEEDBACK_REPO and FEEDBACK_GITHUB_TOKEN are set.
 // GET /api/feedback returns { repo } so the CLI can name the repository before it sends.
 import { ipRateBucket } from "./core/ip.ts";
+import { SECRET_TOKEN_RE } from "./core/redact.ts";
 import type { Sql } from "./core/sql.ts";
 import type { ControlEnv } from "./env.ts";
 
@@ -32,7 +33,7 @@ type Kind = (typeof KINDS)[number];
 type Source = (typeof SOURCES)[number];
 
 /** Same token shapes as the Worker's scrubSecretText, plus a Bearer value, a PEM private key, common API-key prefixes, and a JWT. */
-const TOKEN_RE = /(?:a2aow_|s2a_|a2amcp_|a2amcpr_|a2aot_)[A-Za-z0-9_-]{20,}/g;
+const TOKEN_RE = SECRET_TOKEN_RE;
 const SETUP_RE = /([?&])t=[A-Za-z0-9_-]{16,}/g;
 const USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/?\s]*@/gi;
 const BEARER_RE = /bearer\s+\S{8,200}/gi;

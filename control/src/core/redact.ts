@@ -4,7 +4,25 @@
 
 const REDACTED = "[redacted]";
 
-const TOKEN_RE = /(?:a2aow_|s2a_|a2amcpr_|a2amcp_|a2aot_)[A-Za-z0-9_-]{20,}/g;
+/** Every secret token/code prefix minted across Worker, Control, and CLI. Keep worker/src/owner-rpc.ts and cli/lib/feedback.mjs in step. */
+export const SECRET_TOKEN_PREFIXES = [
+	"a2aow_",
+	"s2a_",
+	"a2amcpr_",
+	"a2amcpc_",
+	"a2amcp_",
+	"a2aot_",
+	"a2acs_",
+	"a2asg_",
+	"a2ar_",
+	"a2ah_",
+	"a2ai_",
+	"a2awr_",
+	"a2arr_",
+] as const;
+
+export const SECRET_TOKEN_RE = new RegExp(`(?:${SECRET_TOKEN_PREFIXES.join("|")})[A-Za-z0-9_-]{20,}`, "g");
+const TOKEN_RE = SECRET_TOKEN_RE;
 const USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/?\s]*@/gi;
 const BEARER_RE = /(bearer\s+)(\S{8,})/gi;
 const BASIC_RE = /(basic\s+)(\S+)/gi;
@@ -414,7 +432,53 @@ function walk(value: unknown, seen: WeakSet<object>): unknown {
 		}
 		return out;
 	}
-	if (proto !== Object.prototype && proto !== null) return value;
+	if (value instanceof URL) return redactNested(value.href, 0);
+	if (value instanceof URLSearchParams) {
+		const out: Record<string, unknown> = {};
+		for (const [k, v] of value.entries()) {
+			const clean = secretName(k) || QUERY_SECRET.has(compactName(k)) ? REDACTED : redactNested(v, 0);
+			if (Object.hasOwn(out, k)) {
+				const prev = out[k];
+				out[k] = Array.isArray(prev) ? [...prev, clean] : [prev, clean];
+			} else out[k] = clean;
+		}
+		return out;
+	}
+	if (typeof Headers !== "undefined" && value instanceof Headers) {
+		const out: Record<string, unknown> = {};
+		value.forEach((v, k) => {
+			out[k] = secretName(k) ? REDACTED : redactNested(v, 0);
+		});
+		return out;
+	}
+	if (value instanceof Map) {
+		const out: Record<string, unknown> = {};
+		for (const [k, v] of value.entries()) {
+			const key = typeof k === "string" ? k : String(walk(k, seen));
+			out[key] = secretName(key) ? REDACTED : walk(v, seen);
+		}
+		return out;
+	}
+	if (value instanceof Set) {
+		return [...value].map((item) => walk(item, seen));
+	}
+	if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+	if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return REDACTED;
+	if (proto !== Object.prototype && proto !== null) {
+		const out: Record<string, unknown> = {};
+		let hasData = false;
+		for (const key of Object.keys(value)) {
+			const desc = Object.getOwnPropertyDescriptor(value, key);
+			if (!desc) continue;
+			hasData = true;
+			if (!("value" in desc) || secretName(key)) {
+				out[key] = REDACTED;
+			} else {
+				out[key] = walk(desc.value, seen);
+			}
+		}
+		return hasData ? out : REDACTED;
+	}
 	const record = value as Record<string, unknown>;
 	const hidden = new Set<string>();
 	const valueField = own(record, "value");

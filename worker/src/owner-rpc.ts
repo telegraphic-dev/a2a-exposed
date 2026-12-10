@@ -22,8 +22,11 @@ const ALIAS = /^[A-Za-z0-9_.-]{1,64}$/;
 /** Display form WDJB-4827 or the stored form WDJB4827. Vowels and 0/1 are not in a real code. */
 const USER_CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-?[2-9]{4}$/i;
 
-/** Peer tokens, MCP tokens, and the hosted owner token (`a2aot_`). */
-export const TOKEN_PREFIXES = ["a2aow_", "s2a_", "a2amcp_", "a2amcpr_", "a2aot_"] as const;
+/** Peer, MCP, owner, OIDC client secret, setup grant, and relay token prefixes. Keep control/src/core/redact.ts and cli/lib/feedback.mjs in step. */
+export const TOKEN_PREFIXES = [
+	"a2aow_", "s2a_", "a2amcpr_", "a2amcpc_", "a2amcp_", "a2aot_",
+	"a2acs_", "a2asg_", "a2ar_", "a2ah_", "a2ai_", "a2awr_", "a2arr_",
+] as const;
 const TOKEN_RE = new RegExp(`^(?:${TOKEN_PREFIXES.join("|")})[A-Za-z0-9_-]{20,}$`);
 const SETUP_RE = /(?:\?|&)t=[A-Za-z0-9_-]{16,}/;
 const USERINFO_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/?\s]*@/i;
