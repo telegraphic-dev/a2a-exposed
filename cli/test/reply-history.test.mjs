@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const bin = fileURLToPath(new URL("../bin/a2a-exposed.mjs", import.meta.url));
 const stub = fileURLToPath(new URL("./fetch-stub.mjs", import.meta.url));
 const ts = "2026-11-07T01:00:00.000Z";
-function fixture(t, extra = {}) {
+function fixture(t, extra = {}, entry = [bin]) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "a2a-reply-history-"));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 	const routes = path.join(dir, "routes.json");
@@ -17,7 +17,7 @@ function fixture(t, extra = {}) {
 	Object.assign(env, { A2A_CONFIG_DIR: dir, A2A_BASE_URL: "https://agent.example.com", A2A_OWNER_TOKEN: "test-owner", A2A_NO_UPDATE_CHECK: "1", A2A_TEST_FETCH_ROUTES: routes }, extra);
 	return (args, body, response = {}) => {
 		fs.writeFileSync(routes, JSON.stringify({ "https://agent.example.com/owner/": { status: 200, body, ...response } }));
-		return spawnSync(process.execPath, ["--import", stub, bin, ...args], { env, encoding: "utf8" });
+		return spawnSync(process.execPath, ["--import", stub, ...entry, ...args], { env, encoding: "utf8" });
 	};
 }
 
@@ -51,6 +51,15 @@ test("reply distinguishes task callback acceptance from chat display", (t) => {
 	assert.match(result.stderr, /Task callback accepted the update: hooks\.example\.net \(HTTP 200\)\. Chat display is unverified\./);
 	assert.match(result.stderr, /poll --to <peer> <taskId> with the original task ID/);
 	assert.match(result.stdout, /task state saved: completed/);
+});
+
+test("reply labels a missing saved task state as unknown", (t) => {
+	const commands = new URL("../lib/commands.mjs", import.meta.url);
+	const cli = fixture(t, {}, ["--input-type=module", "--eval",
+		`import { reply } from ${JSON.stringify(commands.href)}; await reply("task-1", { text: "done" });`]);
+	const result = cli([], { task: { status: {} } });
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /task state saved: unknown/);
 });
 
 test("history marks forced transitions and ends with saved current state even for limited rows", (t) => {

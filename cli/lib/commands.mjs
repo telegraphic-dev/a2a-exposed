@@ -275,8 +275,8 @@ export async function reply(id, o) {
 	});
 	printPush(res.delivery || res);
 	printDelivery(res);
-	console.log(`${id} -> ${o.state}`);
-	console.log(`task state saved: ${knownState(res.task?.status?.state || o.state)} (peers can read it with GetTask even if a push fails)`);
+	console.log(`${id} -> ${knownState(o.state) || "unknown"}`);
+	console.log(`task state saved: ${knownState(res.task?.status?.state || o.state) || "unknown"} (peers can read it with GetTask even if a push fails)`);
 }
 
 export async function history(ctx, o) {
