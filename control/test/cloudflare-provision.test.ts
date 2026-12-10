@@ -1432,6 +1432,31 @@ test("B8: a removal step that fails outright clears the stored refresh token; a 
 	assert.match(retry.row?.step_error ?? "", /Connect Cloudflare again/);
 });
 
+test("removal with expired permission only keeps a refresh grant another inbox needs", async (t) => {
+	const db = openDb();
+	const userId = await seed(db, "inbox", "workers");
+	const api = cloudflareApi({});
+	t.after(api.restore);
+	await walk(db, userId, "verify");
+	await reconsent(db, userId);
+	const row = await readCloudflareInbox(db, userId);
+	await addInbox(db, userId, "other-setup", "pending");
+	const removal = removalApi({});
+	const input = {
+		database: db, secret, clientId: "cf-id", clientSecret: "cf-secret", userId,
+		inboxId: row!.id, fetchImpl: removal.fetchImpl,
+		refreshAccess: async () => { throw new Error("refresh unavailable"); },
+	};
+	assert.equal((await runRemovalStep(input)).status, "fail");
+	assert.ok(await storedRefresh(db, userId), "the other pending setup still needs the grant");
+	await db.prepare("UPDATE cloudflare_inbox SET status = 'ready' WHERE id = 'other-setup'").run();
+	const failed = await runRemovalStep(input);
+	assert.equal(failed.status, "fail");
+	assert.match(failed.row?.step_error ?? "", /Connect Cloudflare again/);
+	assert.equal(removal.calls.length, 0);
+	assert.equal(await storedRefresh(db, userId), null);
+});
+
 test("B8: scheduled maintenance expires refresh tokens of setups idle for a day", async () => {
 	const db = openDb();
 	const now = Date.parse("2026-06-10T12:00:00.000Z");

@@ -500,6 +500,7 @@ export async function runRemovalStep(input: {
 			cloudflare: "",
 			...(anchor != null ? { consentAt: anchor } : {}),
 		}, now);
+		await clearCloudflareRefresh(input.database, input.userId, now, row.id);
 		const updated = await readCloudflareInboxById(input.database, input.userId, row.id);
 		return { finished: false, row: updated, status: "fail" };
 	}
