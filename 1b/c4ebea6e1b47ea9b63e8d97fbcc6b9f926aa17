@@ -1,0 +1,34 @@
+skills/a2a-exposed/references/messaging.md
+  s_5c6c40be684c7d::t_8f8bb06a83688e 69
+docs/cli-mcp-parity.md
+  s_5c6c40be684c7d::t_c23cd98a376554 49
+cli/lib/main.mjs
+  s_5c6c40be684c7d::t_8f8bb06a83688e 551
+docs/cli.md
+  s_5c6c40be684c7d::t_c23cd98a376554 301-302
+cli/test/outbound-persistence.test.mjs
+  s_5c6c40be684c7d::t_5e075401d43a3d 107-130
+cli/lib/commands.mjs
+  s_5c6c40be684c7d::t_8f8bb06a83688e 580-582
+  s_5c6c40be684c7d::t_1c2c2d02c7f564 544,549-550,583-584,601,626
+worker/src/mcp-portable-skills-catalog.json
+  s_5c6c40be684c7d::t_fbe2142ac4e320 90-91,128
+cli/lib/sealed-cli.mjs
+  s_5c6c40be684c7d::t_8f8bb06a83688e 5,181-184,186,188
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1bc4ebea6e1b47ea9b63e8d97fbcc6b9f926aa17",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
