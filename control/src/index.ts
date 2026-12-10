@@ -1,5 +1,5 @@
 // Health, the feedback API, and static assets.
-// A database turns on scheduled maintenance: sealing legacy OIDC secrets and, with the data plane, the outbox flush.
+// The Worker schedules maintenance only when CONTROL_DATA_PLANE and CONTROL_TENANT_DIRECTORY_ID are set.
 import { createApp } from "./app.ts";
 import type { ControlEnv } from "./env.ts";
 import { runControlMaintenance } from "./tenants/maintenance.ts";

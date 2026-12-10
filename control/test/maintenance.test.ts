@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.ts";
+import { runControlMaintenance } from "../src/tenants/maintenance.ts";
 import { openWakeSecrets } from "../src/tenants/wake-secrets.ts";
 import { openDb } from "./sql.ts";
 
@@ -10,6 +11,37 @@ const legacyApproval = JSON.stringify({
 	clientSecret: "a2acs_legacyPlaintextClientSecret1234567890",
 	allowedSubjects: ["acct-legacy"],
 	methods: ["oidc"],
+});
+
+test("scheduled maintenance attempts every step after a database failure", async (t) => {
+	const steps = [
+		["seal_approval_secrets", "SELECT id, approval_json"],
+		["flush_outbox", "FROM config_outbox o"],
+		["prune_create_rate", "DELETE FROM tenant_create_rate"],
+		["expire_cloudflare_grants", "UPDATE cloudflare_grant"],
+	] as const;
+	for (const [failed] of steps) {
+		await t.test(failed, async (t) => {
+			const db = openDb();
+			const visited: string[] = [];
+			const logs = t.mock.method(console, "log", () => {});
+			await runControlMaintenance({
+				DB: { ...db, prepare(sql: string) {
+					const step = steps.find(([, match]) => sql.includes(match))?.[0];
+					if (step) visited.push(step);
+					if (step === failed) throw new Error("private diagnostic detail");
+					return db.prepare(sql);
+				} },
+				TENANT_DO: {}, TENANT_DIRECTORY: {},
+			} as never);
+			assert.deepEqual(visited, steps.map(([name]) => name));
+			assert.ok(logs.mock.calls.some(({ arguments: [line] }) => {
+				const entry = JSON.parse(String(line));
+				return entry.event === "control_maintenance_failed" && entry.step === failed;
+			}));
+			assert.ok(logs.mock.calls.every(({ arguments: [line] }) => !String(line).includes("private diagnostic detail")));
+		});
+	}
 });
 
 test("the scheduled run seals legacy plaintext OIDC client secrets once, without operator action", async () => {

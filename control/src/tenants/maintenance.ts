@@ -10,6 +10,14 @@ function log(event: string, fields: Record<string, unknown>): void {
 	console.log(JSON.stringify({ ts: new Date().toISOString(), event, ...fields }));
 }
 
+async function runStep(step: string, action: () => Promise<unknown>): Promise<void> {
+	try {
+		await action();
+	} catch {
+		log("control_maintenance_failed", { step });
+	}
+}
+
 /**
  * 1. Seal any plaintext OIDC client secret still in approval_json (rows from before sealing).
  *    Rows it cannot seal (no TENANT_SECRETS_KEY, unreadable secrets_enc) stay as they are and are counted as failed.
@@ -19,12 +27,19 @@ function log(event: string, fields: Record<string, unknown>): void {
  * Logs counts only, never a secret.
  */
 export async function runControlMaintenance(env: ControlEnv, now: number = Date.now()): Promise<void> {
-	if (!env.DB) return;
-	const sealed = await migratePlaintextApprovalSecrets(env.DB, env.TENANT_SECRETS_KEY || "");
-	if (sealed.migrated || sealed.failed) log("approval_secrets_migrated", sealed);
-	const plane = dataPlaneFromEnv(env);
-	if (plane) await flushOutbox(env.DB, plane);
-	await pruneCreateRate(env.DB, now);
-	const expired = await expireIdleCloudflareRefresh(env.DB, now);
-	if (expired) log("cloudflare_grants_expired", { count: expired });
+	const db = env.DB;
+	if (!db) return;
+	await runStep("seal_approval_secrets", async () => {
+		const sealed = await migratePlaintextApprovalSecrets(db, env.TENANT_SECRETS_KEY || "");
+		if (sealed.migrated || sealed.failed) log("approval_secrets_migrated", sealed);
+	});
+	await runStep("flush_outbox", async () => {
+		const plane = dataPlaneFromEnv(env);
+		if (plane) await flushOutbox(db, plane, now);
+	});
+	await runStep("prune_create_rate", () => pruneCreateRate(db, now));
+	await runStep("expire_cloudflare_grants", async () => {
+		const expired = await expireIdleCloudflareRefresh(db, now);
+		if (expired) log("cloudflare_grants_expired", { count: expired });
+	});
 }
