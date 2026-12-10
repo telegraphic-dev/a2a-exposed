@@ -2425,7 +2425,9 @@ function pushUpdateView(body: Json): { state: string | null; text: string; owner
 	if (!inner || typeof inner !== "object") return { state: null, text: "" };
 	const statusHolder = inner.status && typeof inner.status === "object" ? inner : null;
 	const t = statusHolder ? A.taskFromAny(statusHolder) : null;
-	const state = t?.status?.state ?? (typeof inner.state === "string" ? inner.state : null);
+	const rawState = t?.status?.state ?? (typeof inner.state === "string" ? inner.state : null);
+	// Peer-supplied: store and show only a known A2A state, so a crafted string never reaches history or the CLI.
+	const state = rawState === null || rawState === undefined ? null : A.knownTaskState(rawState);
 	const chunks: string[] = [];
 	const add = (s: string) => { if (s && !chunks.includes(s)) chunks.push(s); };
 	if (t) add(A.textOf(t.status?.message || {}));
