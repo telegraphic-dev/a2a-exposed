@@ -6,7 +6,17 @@ import * as A from "./a2a.ts";
 import type { ApprovalOidcGate, TenantContext } from "./tenancy.ts";
 
 export const TXN_TTL_MS = 10 * 60 * 1000;
+export const CONFIRM_TTL_MS = 5 * 60 * 1000;
+export const OIDC_BIND_COOKIE = "__Host-a2a_oidc_bind";
 const ID_TOKEN_MAX = 8192;
+
+export function oidcBindCookieHeader(bind: string): string {
+	return `${OIDC_BIND_COOKIE}=${bind}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(TXN_TTL_MS / 1000)}`;
+}
+
+export function clearOidcBindCookieHeader(): string {
+	return `${OIDC_BIND_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
 const SKEW_S = 60;
 const FETCH_MS = 5000;
 
@@ -82,10 +92,13 @@ export function approvalPolicy(gate: ApprovalOidcGate): ApprovalPolicy {
 	return { oidc, password: !(oidcOnly && configured), label: gate.label || issuerHost(gate.issuer) };
 }
 
-export type StartResult = { ok: true; location: string } | { ok: false; error: string; reason: string };
+export type StartResult = { ok: true; location: string; bind: string } | { ok: false; error: string; reason: string };
 export type FinishResult =
 	| { ok: true; userCode: string | null; payload: Record<string, unknown>; subject: string }
 	| { ok: false; error: string; reason: string; userCode: string | null };
+export type ConfirmResult =
+	| { ok: true; subject: string; userCode: string | null; payload: Record<string, unknown> }
+	| { ok: false; error: string; reason: string };
 
 const FAIL = "Sign-in could not be verified. Nothing was approved.";
 const UNREACHABLE = "The identity provider could not be reached. Nothing was approved.";
@@ -261,12 +274,14 @@ export async function startOidc(ctx: TenantContext, o: {
 	const { verifier, challenge } = await pkce();
 	const state = b64url(crypto.getRandomValues(new Uint8Array(32)));
 	const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
+	const bind = b64url(crypto.getRandomValues(new Uint8Array(32)));
+	const bindHash = await A.sha256(bind);
 	const payload = JSON.stringify(o.payload);
 	if (payload.length > 16384) return { ok: false, error: "This approval could not be started.", reason: "payload" };
 	const now = Date.now();
 	await ctx.DB.prepare("DELETE FROM oidc_txns WHERE expires_ms < ?").bind(now).run();
-	await ctx.DB.prepare("INSERT INTO oidc_txns (state, nonce, verifier, kind, csrf, user_code, payload_json, expires_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-		.bind(state, nonce, verifier, o.kind, o.csrf, o.userCode, payload, now + TXN_TTL_MS).run();
+	await ctx.DB.prepare("INSERT INTO oidc_txns (state, nonce, verifier, kind, csrf, user_code, payload_json, expires_ms, bind_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+		.bind(state, nonce, verifier, o.kind, o.csrf, o.userCode, payload, now + TXN_TTL_MS, bindHash).run();
 	const u = new URL(disc.authorization_endpoint);
 	u.searchParams.set("response_type", "code");
 	u.searchParams.set("client_id", gate.clientId);
@@ -277,7 +292,7 @@ export async function startOidc(ctx: TenantContext, o: {
 	u.searchParams.set("nonce", nonce);
 	u.searchParams.set("code_challenge", challenge);
 	u.searchParams.set("code_challenge_method", "S256");
-	return { ok: true, location: u.toString() };
+	return { ok: true, location: u.toString(), bind };
 }
 
 function onAllowlist(value: unknown, subjects: string[]): boolean {
@@ -342,16 +357,28 @@ async function verifyIdToken(token: string, jwks: { keys?: any[] }, expect: { is
 	return { subject: typeof claims.sub === "string" ? claims.sub : String(claims.email) };
 }
 
-type OidcCallback = { kind: OidcKind; state: string; code: string | null; error: string | null };
+type OidcCallback = { kind: OidcKind; state: string; code: string | null; error: string | null; bind: string };
 type OpenedOidc = { row: any; userCode: string | null } | (FinishResult & { ok: false });
 
-/** Local callback checks. `consume` deletes the sign-in row; a probe leaves it for the real GET. */
+/**
+ * Local callback checks. Requires the __Host- browser binding cookie to match the row's SHA-256
+ * hash before consuming the row or calling the IdP. On a consuming mismatch, deletes the row so
+ * it cannot be retried; a HEAD probe leaves the row for the real GET.
+ */
 async function openOidc(ctx: TenantContext, o: OidcCallback, consume: boolean): Promise<OpenedOidc> {
 	const state = o.state || "";
 	if (!/^[A-Za-z0-9_-]{20,128}$/.test(state)) return { ok: false, error: "This sign-in expired or was already used. Nothing was approved.", reason: "state", userCode: null };
+	const peek: any = await ctx.DB.prepare("SELECT * FROM oidc_txns WHERE state = ?").bind(state).first();
+	if (!peek || peek.kind !== o.kind) return { ok: false, error: "This sign-in expired or was already used. Nothing was approved.", reason: "state", userCode: null };
+	const bindHash = typeof peek.bind_hash === "string" ? peek.bind_hash : "";
+	const bindOk = !!(bindHash && o.bind && /^[A-Za-z0-9_-]{20,128}$/.test(o.bind) && A.timingSafeEqualStr(await A.sha256(o.bind), bindHash));
+	if (!bindOk) {
+		if (consume) await ctx.DB.prepare("DELETE FROM oidc_txns WHERE state = ?").bind(state).run();
+		return { ok: false, error: "This sign-in started in a different browser or expired. Nothing was approved.", reason: "binding", userCode: null };
+	}
 	const row: any = consume
 		? await ctx.DB.prepare("DELETE FROM oidc_txns WHERE state = ? RETURNING *").bind(state).first()
-		: await ctx.DB.prepare("SELECT * FROM oidc_txns WHERE state = ?").bind(state).first();
+		: peek;
 	if (!row || row.kind !== o.kind) return { ok: false, error: "This sign-in expired or was already used. Nothing was approved.", reason: "state", userCode: null };
 	const userCode = row.user_code || null;
 	if (Date.now() >= row.expires_ms) return { ok: false, error: "This sign-in expired. Nothing was approved.", reason: "expired", userCode };
@@ -374,12 +401,11 @@ export async function readOidc(ctx: TenantContext, o: OidcCallback): Promise<Rea
 }
 
 /**
- * Complete a sign-in. The state row is deleted on every callback, including failure, so it cannot be replayed.
- * The CSRF cookie is not read here: SameSite=Strict is dropped on the cross-site return from the identity
- * provider. The start POST already checked that cookie and stored it with this state.
+ * Complete a sign-in. Verifies the browser binding cookie and deletes the state row on every callback,
+ * including failure, so it cannot be replayed.
  */
 export async function finishOidc(ctx: TenantContext, o: {
-	kind: OidcKind; redirectUri: string; state: string; code: string | null; error: string | null;
+	kind: OidcKind; redirectUri: string; state: string; code: string | null; error: string | null; bind: string;
 }): Promise<FinishResult> {
 	const opened = await openOidc(ctx, o, true);
 	if ("ok" in opened) return opened;
@@ -417,4 +443,34 @@ export async function finishOidc(ctx: TenantContext, o: {
 		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed;
 	} catch { /* empty payload */ }
 	return { ok: true, userCode, payload, subject: verified.subject };
+}
+
+/** Store a short-lived, single-use confirmation token bound to the verified OIDC subject (stored hashed). */
+export async function createOidcConfirmation(ctx: TenantContext, o: {
+	kind: OidcKind; subject: string; userCode: string | null; payload: Record<string, unknown>;
+}): Promise<string> {
+	const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+	const tokenHash = await A.sha256(token);
+	const now = Date.now();
+	await ctx.DB.prepare("DELETE FROM oidc_confirmations WHERE expires_ms < ?").bind(now).run();
+	await ctx.DB.prepare("INSERT INTO oidc_confirmations (token_hash, kind, subject, user_code, payload_json, expires_ms) VALUES (?, ?, ?, ?, ?, ?)")
+		.bind(tokenHash, o.kind, o.subject, o.userCode, JSON.stringify(o.payload), now + CONFIRM_TTL_MS).run();
+	return token;
+}
+
+/** Consume a single-use OIDC confirmation token. Returns failure on missing, wrong kind, used, or expired token. */
+export async function consumeOidcConfirmation(ctx: TenantContext, kind: OidcKind, token: string): Promise<ConfirmResult> {
+	if (!token || !/^[A-Za-z0-9_-]{20,128}$/.test(token)) {
+		return { ok: false, error: "This confirmation expired or was already used. Start sign-in again.", reason: "confirm_token" };
+	}
+	const hash = await A.sha256(token);
+	const row: any = await ctx.DB.prepare("DELETE FROM oidc_confirmations WHERE token_hash = ? AND kind = ? RETURNING *").bind(hash, kind).first();
+	if (!row) return { ok: false, error: "This confirmation expired or was already used. Start sign-in again.", reason: "confirm_token" };
+	if (Date.now() >= row.expires_ms) return { ok: false, error: "This confirmation expired. Start sign-in again.", reason: "confirm_expired" };
+	let payload: Record<string, unknown> = {};
+	try {
+		const parsed = JSON.parse(row.payload_json || "{}");
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed;
+	} catch { /* empty */ }
+	return { ok: true, subject: String(row.subject), userCode: row.user_code || null, payload };
 }

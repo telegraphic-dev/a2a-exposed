@@ -217,6 +217,8 @@ export type PageModel = {
 	codeValue?: string;
 	/** Set only when OpenID Connect approval is offered. Absent keeps the page HTML unchanged. */
 	oidc?: { label: string };
+	/** Set after a verified OIDC callback: asks the owner for an explicit same-origin confirmation POST. */
+	oidcConfirm?: { token: string; subject: string; label: string };
 	/** False hides the password field. Absent means the password field is shown as before. */
 	passwordEnabled?: boolean;
 	/** IANA time zone from the request, when Cloudflare provides one. The expiry clock uses it. */
@@ -256,17 +258,21 @@ export function devicePage(m: PageModel, nonce: string): string {
 </form>`;
 	// Deny needs no password (formnovalidate skips the required field): denying grants nothing
 	const passwordOn = m.passwordEnabled !== false;
-	const form = r && passwordOn && m.passwordSet ? `<form method="post" action="/device">
+	const confirmForm = m.oidcConfirm && r ? `<p class="n info">Signed in with ${esc(m.oidcConfirm.label)} as ${esc(m.oidcConfirm.subject)}. Confirm below to approve this pairing.</p><form method="post" action="/device">
+<input type="hidden" name="csrf" value="${esc(m.csrf)}"><input type="hidden" name="user_code" value="${esc(formatUserCode(r.userCode))}"><input type="hidden" name="oidc_confirm" value="${esc(m.oidcConfirm.token)}">
+<div class="b"><button name="decision" value="oidc_confirm" type="submit">Confirm approval</button><button name="decision" value="deny" type="submit" class="d">Deny</button></div>
+</form>` : "";
+	const form = confirmForm ? "" : r && passwordOn && m.passwordSet ? `<form method="post" action="/device">
 <input type="hidden" name="csrf" value="${esc(m.csrf)}"><input type="hidden" name="user_code" value="${esc(formatUserCode(r.userCode))}">
 <label for="pw">Approval password (needed to approve; deny works without it)</label><input id="pw" name="password" type="password"${errorAttrs} autocomplete="current-password" required maxlength="1024" autofocus>
 <div class="b"><button name="decision" value="approve" type="submit">Approve</button><button name="decision" value="deny" type="submit" class="d" formnovalidate>Deny</button></div>
 </form>` : r && passwordOn && !m.passwordSet ? noPassword + denyOnly : r ? denyOnly : "";
-	const oidcForm = m.oidc && r ? `<form method="post" action="/device">
+	const oidcForm = !confirmForm && m.oidc && r ? `<form method="post" action="/device">
 <input type="hidden" name="csrf" value="${esc(m.csrf)}"><input type="hidden" name="user_code" value="${esc(formatUserCode(r.userCode))}">
 <div class="b"><button name="decision" value="oidc" type="submit">Approve with ${esc(m.oidc.label)}</button></div>
 </form>` : "";
 	const ask = m.askCode ? `<p class="w">The connecting agent prints this code when it runs <code>${esc(`${m.cli} connect <url>`)}</code>. Use four consonants, a hyphen, and four digits.</p><form method="post" action="/device"><input type="hidden" name="csrf" value="${esc(m.csrf)}"><input type="hidden" name="decision" value="lookup"><label for="uc">Code</label><input id="uc" name="user_code" value="${esc(m.codeValue || "")}" placeholder="XXXX-0000"${errorAttrs} spellcheck="false" autocomplete="off" autocapitalize="characters" required maxlength="16" autofocus><div class="b"><button type="submit">Continue</button></div></form>` : "";
-	return pageShell(`Connect an agent to ${m.agentName}`, nonce, `${notice}${details}${form}${oidcForm}${ask}`);
+	return pageShell(`Connect an agent to ${m.agentName}`, nonce, `${notice}${details}${confirmForm}${form}${oidcForm}${ask}`);
 }
 
 /** The shared page frame: no scripts, no external assets, one nonce'd style block. `title` is escaped here.

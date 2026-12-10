@@ -16,7 +16,7 @@ export const EXPORT_TABLES = [
 	"peers", "tasks", "messages", "history", "outbound", "wakes",
 	"rate", "wake_budget", "device_requests", "pairing_rate", "settings",
 	"facade_owners", "oauth_clients", "oauth_codes", "mcp_grants",
-	"outbound_peers", "oauth_client_metadata", "oidc_txns", "conversation_owners", "reply_deliveries",
+	"outbound_peers", "oauth_client_metadata", "oidc_txns", "oidc_confirmations", "conversation_owners", "reply_deliveries",
 	"peer_wake_batch", "wake_routing", "wake_dedup", "message_claims", "wake_receipts", "outbound_pairings",
 ] as const;
 
@@ -94,7 +94,7 @@ export async function exportRows(db: SqlDb, now = new Date()): Promise<ExportFil
 }
 
 /** Live-credential tables. A dashboard SQL copy skips them so the script does not delete rows it does not return. */
-export const REDACTED_SQL_SKIP = ["oauth_codes", "oidc_txns", "outbound_pairings"] as const;
+export const REDACTED_SQL_SKIP = ["oauth_codes", "oidc_txns", "oidc_confirmations", "outbound_pairings"] as const;
 
 const OMIT_COLUMNS: Record<string, readonly string[]> = {
 	tasks: ["push_configs_json"],

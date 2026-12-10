@@ -730,7 +730,8 @@ export async function nextCronAt(ctx: TenantContext, now = Date.now()): Promise<
 	const pairing = await minMs(ctx, "SELECT MIN(expires_ms) AS t FROM pairing_rate", (t) => t + 1);
 	const codes = await minMs(ctx, "SELECT MIN(expires_ms) AS t FROM oauth_codes", (t) => t + 1);
 	const oidc = await minMs(ctx, "SELECT MIN(expires_ms) AS t FROM oidc_txns", (t) => t + 1);
-	for (const t of [rate, budget, devices, pairing, codes, oidc]) if (t != null) times.push(t);
+	const oidcConfirm = await minMs(ctx, "SELECT MIN(expires_ms) AS t FROM oidc_confirmations", (t) => t + 1);
+	for (const t of [rate, budget, devices, pairing, codes, oidc, oidcConfirm]) if (t != null) times.push(t);
 	if (!times.length) return null;
 	return Math.min(...times);
 }
@@ -3446,6 +3447,7 @@ const pairingCleanup = (ctx: TenantContext, now: number) => [
 	ctx.DB.prepare("DELETE FROM device_requests WHERE expires_ms < ?").bind(now - 86400000),
 	ctx.DB.prepare("DELETE FROM pairing_rate WHERE expires_ms < ?").bind(now),
 	ctx.DB.prepare("DELETE FROM oidc_txns WHERE expires_ms < ?").bind(now),
+	ctx.DB.prepare("DELETE FROM oidc_confirmations WHERE expires_ms < ?").bind(now),
 ];
 
 /**
@@ -3735,7 +3737,11 @@ function oidcFormOrigins(ctx: TenantContext): string[] {
 	return origin ? [origin] : [];
 }
 
-const redirect302 = (location: string) => new Response(null, { status: 302, headers: { location, "cache-control": "no-store", pragma: "no-cache", "referrer-policy": "no-referrer" } });
+const redirect302 = (location: string, setCookie?: string) => {
+	const h = new Headers({ location, "cache-control": "no-store", pragma: "no-cache", "referrer-policy": "no-referrer" });
+	if (setCookie) h.append("set-cookie", setCookie);
+	return new Response(null, { status: 302, headers: h });
+};
 
 async function approvalPassword(ctx: TenantContext): Promise<P.PasswordRecord | null> {
 	const r: Json = await ctx.DB.prepare("SELECT value FROM settings WHERE key = 'approval_password'").first();
@@ -3834,7 +3840,22 @@ async function devicePage(req: Request, ctx: TenantContext, ectx: ExecutionConte
 			return send(started.reason === "config" || started.reason === "endpoint_origin" ? 400 : 502);
 		}
 		log("oidc_start", { kind: "device", issuer: O.issuerHost(ctx.gates.approvalOidc.issuer) });
-		return redirect302(started.location);
+		return redirect302(started.location, O.oidcBindCookieHeader(started.bind));
+	}
+	if (form.decision === "oidc_confirm") {
+		const conf = await O.consumeOidcConfirmation(ctx, "device", form.oidc_confirm || "");
+		if (!conf.ok || !conf.userCode || conf.userCode !== code) {
+			log("oidc_rejected", { kind: "device", reason: conf.ok ? "confirm_code_mismatch" : conf.reason });
+			await show(form.user_code, { kind: "error", text: conf.ok ? "This confirmation did not match the pairing code. Start sign-in again." : conf.error });
+			return send(400);
+		}
+		const d = await decide(ctx, ectx, code, true, "oidc");
+		if (!d.ok) { await show(null, { kind: "error", text: d.error! }); return send(409); }
+		const who = d.request.client_name || d.request.client_id || "the agent";
+		model.settled = "approved";
+		model.notice = { kind: "ok", text: `Approved. ${who} can now collect its token (label "${d.label}"${d.replaced ? ", replacing its old token" : ""}). Revoke it any time: ${cliCommand(ctx)} token revoke ${d.label}` };
+		log("oidc_approved", { kind: "device" });
+		return send();
 	}
 	if (!O.approvalPolicy(ctx.gates.approvalOidc).password) {
 		await show(form.user_code, { kind: "error", text: "Password approval is turned off. Use the identity provider, or deny." });
@@ -3873,22 +3894,24 @@ async function devicePage(req: Request, ctx: TenantContext, ectx: ExecutionConte
 	return send();
 }
 
-/** GET /device/oidc/callback: the identity provider returns here. State is the CSRF; the cookie is not re-checked. */
-async function deviceOidcCallback(req: Request, ctx: TenantContext, ectx: ExecutionContext, url: URL, head = false): Promise<Response> {
+/** GET /device/oidc/callback: verifies the browser binding cookie and IdP sign-in, then renders a same-origin confirmation page. */
+async function deviceOidcCallback(req: Request, ctx: TenantContext, _ectx: ExecutionContext, url: URL, head = false): Promise<Response> {
 	const nonce = P.randomB64();
 	const pw = await approvalPassword(ctx);
 	const model: P.PageModel = { agentName: ctx.AGENT_NAME || "this A2A endpoint", mode: pairingMode(ctx), cli: cliCommand(ctx), csrf: P.randomB64(), passwordSet: !!pw, timeZone: clientTimeZone(req), ...approvalPageBits(ctx) };
-	const send = (status = 200) => {
-		const h: Record<string, string> = P.pageHeaders(nonce, oidcFormOrigins(ctx));
-		h["set-cookie"] = `a2a_device_csrf=${model.csrf}; Path=/device; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`;
+	const send = (status = 200, clearBind = false, formOrigins: string[] = oidcFormOrigins(ctx)) => {
+		const h = new Headers(P.pageHeaders(nonce, formOrigins));
+		h.append("set-cookie", `a2a_device_csrf=${model.csrf}; Path=/device; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`);
+		if (clearBind) h.append("set-cookie", O.clearOidcBindCookieHeader());
 		return new Response(P.devicePage(model, nonce), { status, headers: h });
 	};
 	const callback = {
 		kind: "device" as const, redirectUri: `${oauthUrls(ctx).page}/oidc/callback`,
 		state: url.searchParams.get("state") || "", code: url.searchParams.get("code"), error: url.searchParams.get("error"),
+		bind: cookie(req, O.OIDC_BIND_COOKIE),
 	};
-	// HEAD must not delete the sign-in or approve. A still-open sign-in answers with the device page (200, the status a
-	// completed approval uses) and does not say approved. The browser GET still finishes it.
+	// HEAD must not delete the sign-in, clear the binding cookie, or approve. A still-open sign-in answers with
+	// the device page (200) without approving. The browser GET still finishes it.
 	if (head) {
 		const seen = await O.readOidc(ctx, callback);
 		if (!seen.ok) {
@@ -3897,15 +3920,15 @@ async function deviceOidcCallback(req: Request, ctx: TenantContext, ectx: Execut
 				if (pending && pending.status === "pending" && Date.now() < pending.expires_ms) model.request = await withTokenLabel(ctx, pending);
 			}
 			model.notice = { kind: "error", text: seen.error };
-			return send(400);
+			return send(400, false);
 		}
 		const pending = seen.userCode ? await pendingRequest(ctx, seen.userCode) : null;
 		if (pending && pending.status === "pending" && Date.now() < pending.expires_ms) {
 			model.request = await withTokenLabel(ctx, pending);
-			return send(200);
+			return send(200, false);
 		}
 		model.notice = { kind: "error", text: "Nothing was approved." };
-		return send(409);
+		return send(409, false);
 	}
 	const done = await O.finishOidc(ctx, callback);
 	if (!done.ok) {
@@ -3915,15 +3938,17 @@ async function deviceOidcCallback(req: Request, ctx: TenantContext, ectx: Execut
 			if (pending && pending.status === "pending" && Date.now() < pending.expires_ms) model.request = await withTokenLabel(ctx, pending);
 		}
 		model.notice = { kind: "error", text: done.error };
-		return send(400);
+		return send(400, true);
 	}
-	const d = await decide(ctx, ectx, done.userCode || "", true, "oidc");
-	if (!d.ok) { model.notice = { kind: "error", text: d.error! }; return send(409); }
-	const who = d.request.client_name || d.request.client_id || "the agent";
-	model.settled = "approved";
-	model.notice = { kind: "ok", text: `Approved. ${who} can now collect its token (label "${d.label}"${d.replaced ? ", replacing its old token" : ""}). Revoke it any time: ${cliCommand(ctx)} token revoke ${d.label}` };
-	log("oidc_approved", { kind: "device" });
-	return send();
+	const pending = done.userCode ? await pendingRequest(ctx, done.userCode) : null;
+	if (!pending || pending.status !== "pending" || Date.now() >= pending.expires_ms) {
+		model.notice = { kind: "error", text: !pending ? PAIRING_NOT_FOUND : pending.status !== "pending" ? `That request was already ${pending.status === "denied" ? "denied" : "approved"}.` : PAIRING_EXPIRED };
+		return send(409, true);
+	}
+	const token = await O.createOidcConfirmation(ctx, { kind: "device", subject: done.subject, userCode: done.userCode, payload: {} });
+	model.request = await withTokenLabel(ctx, pending);
+	model.oidcConfirm = { token, subject: done.subject, label: O.approvalPolicy(ctx.gates.approvalOidc).label };
+	return send(200, true, []);
 }
 
 // ------------------------------------------------------------------ one-time password setup link (pair set-password --web)
@@ -4493,7 +4518,24 @@ async function authorizePage(req: Request, ctx: TenantContext, url: URL, head = 
 			return show(started.reason === "config" || started.reason === "endpoint_origin" ? 400 : 502, { kind: "error", text: started.error });
 		}
 		log("oidc_start", { kind: "mcp", issuer: O.issuerHost(ctx.gates.approvalOidc.issuer) });
-		return redirect302(started.location);
+		return redirect302(started.location, O.oidcBindCookieHeader(started.bind));
+	}
+	if (form.decision === "oidc_confirm") {
+		const conf = await O.consumeOidcConfirmation(ctx, "mcp", form.oidc_confirm || "");
+		if (!conf.ok) {
+			log("oidc_rejected", { kind: "mcp", reason: conf.reason });
+			return show(400, { kind: "error", text: conf.error });
+		}
+		const params = conf.payload.params;
+		const stored = params && typeof params === "object" && !Array.isArray(params) ? params as Record<string, string> : {};
+		const checked = await checkAuthorize(ctx, stored, ip);
+		if (checked.fatal || checked.error || !checked.redirect || !checked.client) {
+			return page(400, `<p class="n error">This connection can no longer be approved. Start again from the MCP client.</p>`);
+		}
+		const issued = await issueMcpCode(ctx, String(conf.payload.clientName || checked.client.client_name || ""), checked.redirect, checked.params, ip, "oidc");
+		if (!issued.ok) return show(409, { kind: "error", text: issued.error });
+		log("oidc_approved", { kind: "mcp" });
+		return issued.response;
 	}
 	if (form.decision !== "approve") return show(400);
 	if (!O.approvalPolicy(ctx.gates.approvalOidc).password)
@@ -4528,36 +4570,56 @@ async function issueMcpCode(ctx: TenantContext, clientName: string, redirect: st
 	return { ok: true, response: redirectWith(ctx, redirect, { code, state: params.state }) };
 }
 
-/** GET /oauth/authorize/oidc/callback. Same state binding as the pairing callback; then the existing code redirect.
- * The identity provider navigates here with a GET. The code redirect is that navigation's 302, not a form post, so form-action does not apply to the client origin.
- * The error page has no form.
- */
+/** GET /oauth/authorize/oidc/callback. Verifies the browser binding cookie and IdP sign-in, then renders a same-origin confirmation page. */
 async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head = false): Promise<Response> {
 	const nonce = P.randomB64();
-	const fail = (status: number, text: string) => new Response(P.pageShell("Connect an MCP client", nonce, `<p class="n error">${P.esc(text)}</p>`), { status, headers: P.pageHeaders(nonce) });
+	const csrf = P.randomB64();
+	const fail = (status: number, text: string, clearBind = false) => {
+		const h = new Headers(P.pageHeaders(nonce));
+		if (clearBind) h.append("set-cookie", O.clearOidcBindCookieHeader());
+		return new Response(P.pageShell("Connect an MCP client", nonce, `<p class="n error">${P.esc(text)}</p>`), { status, headers: h });
+	};
 	const callback = {
 		kind: "mcp" as const, redirectUri: `${oauthUrls(ctx).authorize}/oidc/callback`,
 		state: url.searchParams.get("state") || "", code: url.searchParams.get("code"), error: url.searchParams.get("error"),
+		bind: cookie(req, O.OIDC_BIND_COOKIE),
 	};
-	// The successful GET is a 302 that carries a newly issued code. HEAD does not issue that code or delete the sign-in,
-	// so it stays on the not-approved page. The browser GET still completes the redirect.
+	// HEAD does not issue a confirmation, clear the binding cookie, or delete the sign-in.
 	if (head) {
 		const seen = await O.readOidc(ctx, callback);
-		return fail(400, seen.ok ? "Nothing was approved." : seen.error);
+		return fail(400, seen.ok ? "Nothing was approved." : seen.error, false);
 	}
 	const done = await O.finishOidc(ctx, callback);
 	if (!done.ok) {
 		log("oidc_rejected", { kind: "mcp", reason: done.reason });
-		return fail(400, done.error);
+		return fail(400, done.error, true);
 	}
 	const params = done.payload.params;
 	const stored = params && typeof params === "object" && !Array.isArray(params) ? params as Record<string, string> : {};
 	const c = await checkAuthorize(ctx, stored, clientIp(req));
-	if (c.fatal || c.error || !c.redirect || !c.client) return fail(400, "This connection can no longer be approved. Start again from the MCP client.");
-	const issued = await issueMcpCode(ctx, String(done.payload.clientName || c.client.client_name || ""), c.redirect, c.params, clientIp(req), "oidc");
-	if (!issued.ok) return fail(409, issued.error);
-	log("oidc_approved", { kind: "mcp" });
-	return issued.response;
+	if (c.fatal || c.error || !c.redirect || !c.client) return fail(400, "This connection can no longer be approved. Start again from the MCP client.", true);
+	const clientName = String(done.payload.clientName || c.client.client_name || "");
+	const confirmToken = await O.createOidcConfirmation(ctx, {
+		kind: "mcp", subject: done.subject, userCode: null,
+		payload: { params: c.params, redirect: c.redirect, clientName },
+	});
+	const origin = new URL(c.redirect).origin;
+	const h = new Headers(P.pageHeaders(nonce, [origin]));
+	h.append("set-cookie", `a2a_mcp_csrf=${csrf}; Path=/oauth/authorize; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`);
+	h.append("set-cookie", O.clearOidcBindCookieHeader());
+	const body = M.consentConfirmBody({
+		agentName: ctx.AGENT_NAME || "this A2A endpoint",
+		cli: cliCommand(ctx),
+		csrf,
+		confirmToken,
+		subject: done.subject,
+		oidcLabel: O.approvalPolicy(ctx.gates.approvalOidc).label,
+		clientName,
+		clientIdHost: c.client.cimd ? new URL(c.client.client_id).host : undefined,
+		redirectUri: c.redirect,
+		params: c.params,
+	});
+	return new Response(P.pageShell("Connect an MCP client", nonce, body), { status: 200, headers: h });
 }
 
 async function newGrantTokens() {

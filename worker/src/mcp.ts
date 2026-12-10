@@ -318,6 +318,35 @@ export function consentBody(m: ConsentModel): string {
 <p class="w">Approve only if you are adding this connector right now. The name above is claimed by the client. Revoke access any time: <code>${esc(m.cli)} token list</code>, then <code>${esc(m.cli)} token revoke &lt;label&gt;</code>.</p>${form}${oidcForm}`;
 }
 
+export type ConsentConfirmModel = {
+	agentName: string;
+	cli: string;
+	csrf: string;
+	confirmToken: string;
+	subject: string;
+	oidcLabel: string;
+	clientName: string;
+	redirectUri: string;
+	clientIdHost?: string;
+	params: Record<string, string>;
+	notice?: { kind: "ok" | "error" | "info"; text: string };
+};
+
+export function consentConfirmBody(m: ConsentConfirmModel): string {
+	const notice = m.notice ? `<p class="n ${m.notice.kind}">${esc(m.notice.text)}</p>` : "";
+	let host = m.redirectUri;
+	try { host = new URL(m.redirectUri).host; } catch { /* shown as is */ }
+	const loop = isLoopbackRedirect(m.redirectUri)
+		? `<p class="n error">This client returns to a program on the computer you're using (${esc(host)}). Approve only if you just started this connection yourself, for example from Claude Code: any local program could claim to be it.</p>` : "";
+	const hidden = Object.entries(m.params).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("");
+	const idRow = m.clientIdHost ? `<tr><th>Client identity published at</th><td>${esc(m.clientIdHost)}</td></tr>` : "";
+	const table = `<table><tr><th>Client (as it calls itself)</th><td>${esc(m.clientName || "(no name given)")}</td></tr>${idRow}<tr><th>Returns to</th><td>${esc(host)}</td></tr></table>`;
+	return `${notice}<p class="n info">Signed in with ${esc(m.oidcLabel)} as ${esc(m.subject)}. Confirm below to connect this MCP client to <b>${esc(m.agentName)}</b>.</p>${table}${loop}
+<p class="w">Approve only if you are adding this connector right now. The name above is claimed by the client. Revoke access any time: <code>${esc(m.cli)} token list</code>, then <code>${esc(m.cli)} token revoke &lt;label&gt;</code>.</p>
+<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="${esc(m.csrf)}"><input type="hidden" name="oidc_confirm" value="${esc(m.confirmToken)}">${hidden}
+<div class="b"><button name="decision" value="oidc_confirm" type="submit">Confirm connection</button><button name="decision" value="deny" type="submit" class="d">Deny</button></div></form>`;
+}
+
 // ------------------------------------------------------------------ outbound peer token encryption (AES-GCM)
 // Self-host: HKDF(OWNER_TOKEN), salt "a2a-exposed", info "outbound-peer-token v1" (existing ciphertext still decrypts).
 // Hosted: TenantContext.peerKey() uses the same HKDF with info bound to the tenant id and IKM TENANT_SECRETS_KEY.

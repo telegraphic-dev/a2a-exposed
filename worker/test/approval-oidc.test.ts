@@ -65,19 +65,35 @@ function setup(over: Record<string, string> = {}) {
 		try { data = JSON.parse(text); } catch { /* html */ }
 		return { status: res.status, headers: res.headers, data, text };
 	};
+	const cookiePair = (headers: Headers, name: string) => {
+		const list = typeof headers.getSetCookie === "function" ? headers.getSetCookie() : [headers.get("set-cookie") || ""];
+		for (const raw of list) {
+			const first = raw.split(";")[0].trim();
+			if (first.startsWith(`${name}=`)) return first;
+		}
+		return "";
+	};
+	const confirmTokenOf = (text: string) => /name="oidc_confirm" value="([^"]+)"/.exec(text)?.[1] || "";
 	const csrfOf = (text: string, setCookie: string | null) => /name="csrf" value="([^"]+)"/.exec(text)?.[1] || (setCookie || "").split(";")[0].split("=")[1] || "";
 	const start = () => call("POST", "/oauth/device_authorization", { form: { client_name: "Barry Bot", client_id: "barry" } });
 	const page = async (userCode: string) => {
 		const g = await call("GET", `/device?user_code=${userCode}`);
-		const cookie = (g.headers.get("set-cookie") || "").split(";")[0];
+		const cookie = cookiePair(g.headers, "a2a_device_csrf");
 		return { ...g, cookie, csrf: csrfOf(g.text, g.headers.get("set-cookie")) };
 	};
 	const postOidc = async (userCode: string) => {
 		const g = await page(userCode);
-		return { page: g, post: await call("POST", "/device", { form: { csrf: g.csrf, user_code: userCode, decision: "oidc" }, cookie: g.cookie, headers: { origin: BASE } }) };
+		const post = await call("POST", "/device", { form: { csrf: g.csrf, user_code: userCode, decision: "oidc" }, cookie: g.cookie, headers: { origin: BASE } });
+		return { page: g, post, bindCookie: cookiePair(post.headers, "__Host-a2a_oidc_bind") };
+	};
+	const confirmDevice = async (cb: { text: string; headers: Headers }, userCode: string) => {
+		const cookie = cookiePair(cb.headers, "a2a_device_csrf");
+		const csrf = csrfOf(cb.text, cb.headers.get("set-cookie"));
+		const oidc_confirm = confirmTokenOf(cb.text);
+		return call("POST", "/device", { form: { csrf, user_code: userCode, oidc_confirm, decision: "oidc_confirm" }, cookie, headers: { origin: BASE } });
 	};
 	return {
-		env, DB, tokenBodies, logs, call, start, page, postOidc,
+		env, DB, tokenBodies, logs, call, start, page, postOidc, confirmDevice, cookiePair, confirmTokenOf, csrfOf,
 		setClaims(fn: () => Record<string, unknown>) { next = fn; },
 		restore: () => { globalThis.fetch = origFetch; console.log = origLog; },
 	};
@@ -122,10 +138,12 @@ test("configured /device redirects to the issuer with PKCE and approves on a val
 	s.env.CONTROL_SERVICE = { fetch() { throw new Error("external issuer must use fetch"); } };
 	const d = await s.start();
 	const code = d.data.user_code as string;
-	const { page, post } = await s.postOidc(code);
+	const { page, post, bindCookie } = await s.postOidc(code);
 	assert.match(page.text, /Approve with idp\.example/);
 	assert.match(page.text, /No approval password is set yet/);
 	assert.equal(post.status, 302, post.text);
+	assert.ok(bindCookie.startsWith("__Host-a2a_oidc_bind="));
+	assert.match(post.headers.get("set-cookie") || "", /__Host-a2a_oidc_bind=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Lax/);
 	const loc = new URL(post.headers.get("location")!);
 	assert.equal(loc.origin + loc.pathname, `${ISSUER}/authorize`);
 	assert.equal(loc.searchParams.get("code_challenge_method"), "S256");
@@ -137,16 +155,28 @@ test("configured /device redirects to the issuer with PKCE and approves on a val
 	assert.equal(loc.search.includes(SECRET), false);
 	const nonce = loc.searchParams.get("nonce")!;
 	s.setClaims(() => claims({ nonce }));
-	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`);
+	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`, { cookie: bindCookie });
 	assert.equal(back.status, 200, back.text);
-	assert.match(back.text, /Approved/);
+	assert.match(back.text, /Confirm approval/);
+	assert.match(back.text, /owner-1/);
+	assert.match(back.text, /Barry Bot/);
+	assert.ok((back.headers.getSetCookie?.() || []).some((c) => c.startsWith("__Host-a2a_oidc_bind=;") && c.includes("Max-Age=0")));
+	// Callback alone must not approve before explicit same-origin confirmation POST.
+	const pendingTok = await s.call("POST", "/oauth/token", { form: { grant_type: GRANT, device_code: d.data.device_code } });
+	assert.equal(pendingTok.data.error, "authorization_pending");
 	assert.equal(s.tokenBodies.length, 1);
 	assert.equal(s.tokenBodies[0].client_secret, SECRET);
 	assert.equal(s.tokenBodies[0].redirect_uri, `${BASE}/device/oidc/callback`);
 	assert.equal(loc.searchParams.get("code_challenge"), await M.s256(s.tokenBodies[0].code_verifier));
-	const again = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`);
+	const again = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`, { cookie: bindCookie });
 	assert.equal(again.status, 400);
 	assert.match(again.text, /already used/);
+	const confirmed = await s.confirmDevice(back, code);
+	assert.equal(confirmed.status, 200, confirmed.text);
+	assert.match(confirmed.text, /Approved/);
+	// Confirmation token is single-use.
+	const replayConfirm = await s.confirmDevice(back, code);
+	assert.equal(replayConfirm.status, 400);
 	const tok = await s.call("POST", "/oauth/token", { form: { grant_type: GRANT, device_code: d.data.device_code } });
 	assert.equal(tok.status, 200, tok.text);
 	assert.ok(String(tok.data.access_token).startsWith("a2aow_"));
@@ -224,11 +254,11 @@ test("wrong sub, wrong nonce and expired exp do not approve", async (t) => {
 	const s = setup(oidcEnv); t.after(s.restore);
 	const bad = async (over: Record<string, unknown>) => {
 		const d = await s.start();
-		const { post } = await s.postOidc(d.data.user_code);
+		const { post, bindCookie } = await s.postOidc(d.data.user_code);
 		const loc = new URL(post.headers.get("location")!);
 		const nonce = loc.searchParams.get("nonce")!;
 		s.setClaims(() => claims({ nonce, ...over }));
-		const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`);
+		const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`, { cookie: bindCookie });
 		assert.equal(back.status, 400, back.text);
 		const tok = await s.call("POST", "/oauth/token", { form: { grant_type: GRANT, device_code: d.data.device_code } });
 		assert.equal(tok.data.error, "authorization_pending");
@@ -238,7 +268,7 @@ test("wrong sub, wrong nonce and expired exp do not approve", async (t) => {
 	await bad({ exp: Math.floor(Date.now() / 1000) - 120 });
 	s.setClaims(() => claims());
 	const d = await s.start();
-	const { post } = await s.postOidc(d.data.user_code);
+	const { post, bindCookie } = await s.postOidc(d.data.user_code);
 	const loc = new URL(post.headers.get("location")!);
 	const none = signJwt(claims({ nonce: loc.searchParams.get("nonce") }), { alg: "none", typ: "JWT" });
 	const orig = globalThis.fetch;
@@ -247,7 +277,7 @@ test("wrong sub, wrong nonce and expired exp do not approve", async (t) => {
 		if (u.pathname === "/token") return Response.json({ id_token: none });
 		return orig(url, init);
 	}) as any;
-	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`);
+	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`, { cookie: bindCookie });
 	globalThis.fetch = orig;
 	assert.equal(back.status, 400, back.text);
 	const tok = await s.call("POST", "/oauth/token", { form: { grant_type: GRANT, device_code: d.data.device_code } });
@@ -278,13 +308,13 @@ test("an unverified email does not approve; sub does; multi-audience tokens need
 	const s = setup({ ...oidcEnv, APPROVAL_OIDC_ALLOWED_SUBJECTS: "human@example.com" }); t.after(s.restore);
 	const reject = async (over: Record<string, unknown>, dropAzp = false) => {
 		const d = await s.start();
-		const { post } = await s.postOidc(d.data.user_code);
+		const { post, bindCookie } = await s.postOidc(d.data.user_code);
 		const loc = new URL(post.headers.get("location")!);
 		const nonce = loc.searchParams.get("nonce")!;
 		const body = claims({ nonce, sub: "other", email: "human@example.com", ...over });
 		if (dropAzp) delete body.azp;
 		s.setClaims(() => body);
-		const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`);
+		const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`, { cookie: bindCookie });
 		assert.equal(back.status, 400, back.text);
 		const tok = await s.call("POST", "/oauth/token", { form: { grant_type: GRANT, device_code: d.data.device_code } });
 		assert.equal(tok.data.error, "authorization_pending");
@@ -299,8 +329,9 @@ test("an unverified email does not approve; sub does; multi-audience tokens need
 	const started = await asSub.postOidc(dSub.data.user_code);
 	const locSub = new URL(started.post.headers.get("location")!);
 	asSub.setClaims(() => claims({ nonce: locSub.searchParams.get("nonce")!, sub: "human@example.com", email: "other@example.com", email_verified: false }));
-	const viaSub = await asSub.call("GET", `/device/oidc/callback?code=auth-code&state=${locSub.searchParams.get("state")}`);
+	const viaSub = await asSub.call("GET", `/device/oidc/callback?code=auth-code&state=${locSub.searchParams.get("state")}`, { cookie: started.bindCookie });
 	assert.equal(viaSub.status, 200, viaSub.text);
+	assert.match(viaSub.text, /Confirm approval/);
 
 	const single = setup(oidcEnv); t.after(single.restore);
 	const d1 = await single.start();
@@ -311,8 +342,9 @@ test("an unverified email does not approve; sub does; multi-audience tokens need
 		delete body.azp;
 		return body;
 	});
-	const okSingle = await single.call("GET", `/device/oidc/callback?code=auth-code&state=${loc1.searchParams.get("state")}`);
+	const okSingle = await single.call("GET", `/device/oidc/callback?code=auth-code&state=${loc1.searchParams.get("state")}`, { cookie: p1.bindCookie });
 	assert.equal(okSingle.status, 200, okSingle.text);
+	assert.match(okSingle.text, /Confirm approval/);
 
 	const wrong = setup(oidcEnv); t.after(wrong.restore);
 	const d2 = await wrong.start();
@@ -322,19 +354,21 @@ test("an unverified email does not approve; sub does; multi-audience tokens need
 		const body = claims({ nonce: loc2.searchParams.get("nonce")!, aud: CLIENT, azp: "someone-else" });
 		return body;
 	});
-	const badAzp = await wrong.call("GET", `/device/oidc/callback?code=auth-code&state=${loc2.searchParams.get("state")}`);
+	const badAzp = await wrong.call("GET", `/device/oidc/callback?code=auth-code&state=${loc2.searchParams.get("state")}`, { cookie: p2.bindCookie });
 	assert.equal(badAzp.status, 400, badAzp.text);
 });
 
 test("email allowlist matches and a hosted tenant uses its own approval, not the Worker secret", async (t) => {
 	const s = setup({ ...oidcEnv, APPROVAL_OIDC_ALLOWED_SUBJECTS: "human@example.com" }); t.after(s.restore);
 	const d = await s.start();
-	const { post } = await s.postOidc(d.data.user_code);
+	const { post, bindCookie } = await s.postOidc(d.data.user_code);
 	const loc = new URL(post.headers.get("location")!);
 	s.setClaims(() => claims({ nonce: loc.searchParams.get("nonce")!, sub: "other", email: "human@example.com", email_verified: true }));
-	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`);
+	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`, { cookie: bindCookie });
 	assert.equal(back.status, 200, back.text);
-	assert.match(back.text, /Approved/);
+	const backDone = await s.confirmDevice(back, d.data.user_code);
+	assert.equal(backDone.status, 200, backDone.text);
+	assert.match(backDone.text, /Approved/);
 
 	const DB = d1(new URL("../migrations/", import.meta.url));
 	const platform: any = { DB, PUBLIC_URL: BASE, OWNER_TOKEN: "owner-secret", ...oidcEnv, APPROVAL_OIDC_CLIENT_SECRET: "platform-secret", APPROVAL_METHODS: "oidc" };
@@ -358,13 +392,20 @@ test("email allowlist matches and a hosted tenant uses its own approval, not the
 	const g = await call("GET", `/device?user_code=${started.data.user_code}`);
 	assert.match(g.text, /Approve with Example IdP/);
 	assert.equal(g.text.includes("platform"), false);
-	const cookie = (g.headers.get("set-cookie") || "").split(";")[0];
+	const cookie = s.cookiePair(g.headers, "a2a_device_csrf");
 	const csrf = /name="csrf" value="([^"]+)"/.exec(g.text)![1];
 	const startedPost = await call("POST", "/device", { form: { csrf, user_code: started.data.user_code, decision: "oidc" }, cookie, headers: { origin: BASE } });
 	assert.equal(startedPost.status, 302, startedPost.text);
+	const tenantBind = s.cookiePair(startedPost.headers, "__Host-a2a_oidc_bind");
 	const loc2 = new URL(startedPost.headers.get("location")!);
 	s.setClaims(() => claims({ nonce: loc2.searchParams.get("nonce")! }));
-	const done = await call("GET", `/device/oidc/callback?code=auth-code&state=${loc2.searchParams.get("state")}`);
+	const cb = await call("GET", `/device/oidc/callback?code=auth-code&state=${loc2.searchParams.get("state")}`, { cookie: tenantBind });
+	assert.equal(cb.status, 200, cb.text);
+	assert.match(cb.text, /Confirm approval/);
+	const cbCookie = s.cookiePair(cb.headers, "a2a_device_csrf");
+	const cbCsrf = /name="csrf" value="([^"]+)"/.exec(cb.text)![1];
+	const cbTok = /name="oidc_confirm" value="([^"]+)"/.exec(cb.text)![1];
+	const done = await call("POST", "/device", { form: { csrf: cbCsrf, user_code: started.data.user_code, oidc_confirm: cbTok, decision: "oidc_confirm" }, cookie: cbCookie, headers: { origin: BASE } });
 	assert.match(done.text, /Approved/);
 	assert.equal(s.tokenBodies.at(-1)!.client_secret, "tenant-secret");
 });
@@ -372,35 +413,43 @@ test("email allowlist matches and a hosted tenant uses its own approval, not the
 test("HEAD on an OpenID Connect callback leaves the sign-in unused", async (t) => {
 	const s = setup(oidcEnv); t.after(s.restore);
 	const d = await s.start();
-	const { post } = await s.postOidc(d.data.user_code);
+	const { post, bindCookie } = await s.postOidc(d.data.user_code);
 	assert.equal(post.status, 302, post.text);
 	const loc = new URL(post.headers.get("location")!);
 	const state = loc.searchParams.get("state")!;
 	s.setClaims(() => claims({ nonce: loc.searchParams.get("nonce")! }));
-	const head = await s.call("HEAD", `/device/oidc/callback?code=auth-code&state=${state}`);
+	// HEAD without binding cookie rejects (400) and leaves row intact.
+	const headUnbound = await s.call("HEAD", `/device/oidc/callback?code=auth-code&state=${state}`);
+	assert.equal(headUnbound.status, 400);
+	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oidc_txns WHERE state = ?").get(state)!.n, 1);
+	// HEAD with binding cookie returns 200, leaves row intact, does not clear cookie or call IdP.
+	const head = await s.call("HEAD", `/device/oidc/callback?code=auth-code&state=${state}`, { cookie: bindCookie });
 	assert.equal(head.status, 200);
 	assert.equal(head.text, "");
 	assert.match(head.headers.get("content-type") || "", /^text\/html/);
 	assert.equal(s.tokenBodies.length, 0);
 	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oidc_txns WHERE state = ?").get(state)!.n, 1);
-	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${state}`);
+	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${state}`, { cookie: bindCookie });
 	assert.equal(back.status, 200, back.text);
-	assert.match(back.text, /Approved/);
+	assert.match(back.text, /Confirm approval/);
+	const confirmed = await s.confirmDevice(back, d.data.user_code);
+	assert.equal(confirmed.status, 200, confirmed.text);
+	assert.match(confirmed.text, /Approved/);
 	assert.equal(s.tokenBodies.length, 1);
 
 	const again = await s.start();
 	const started = await s.postOidc(again.data.user_code);
 	const state2 = new URL(started.post.headers.get("location")!).searchParams.get("state")!;
-	const denied = await s.call("HEAD", `/device/oidc/callback?error=access_denied&state=${state2}`);
+	const denied = await s.call("HEAD", `/device/oidc/callback?error=access_denied&state=${state2}`, { cookie: started.bindCookie });
 	assert.equal(denied.status, 400);
 	assert.equal(denied.text, "");
 	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oidc_txns WHERE state = ?").get(state2)!.n, 1);
-	const still = await s.call("GET", `/device/oidc/callback?error=access_denied&state=${state2}`);
+	const still = await s.call("GET", `/device/oidc/callback?error=access_denied&state=${state2}`, { cookie: started.bindCookie });
 	assert.equal(still.status, 400);
 	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oidc_txns WHERE state = ?").get(state2)!.n, 0);
 });
 
-test("MCP consent offers Continue with the issuer and the callback issues the authorization code", async (t) => {
+test("MCP consent offers Continue with the issuer and the callback requires same-origin confirmation before issuing the code", async (t) => {
 	const s = setup(oidcEnv); t.after(s.restore);
 	const reg = await s.call("POST", "/oauth/register", { json: { client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] } });
 	const verifier = Buffer.from(crypto.randomBytes(32)).toString("base64url");
@@ -410,28 +459,43 @@ test("MCP consent offers Continue with the issuer and the callback issues the au
 	assert.match(g.text, /Continue with idp\.example/);
 	assert.match(g.text, /No approval password is set yet/);
 	assert.equal(/form-action ([^;]+)/.exec(g.headers.get("content-security-policy") || "")?.[1], `'self' https://claude.ai ${ISSUER}`);
-	const cookie = (g.headers.get("set-cookie") || "").split(";")[0];
+	const cookie = s.cookiePair(g.headers, "a2a_mcp_csrf");
 	const csrf = /name="csrf" value="([^"]+)"/.exec(g.text)![1];
 	const post = await s.call("POST", "/oauth/authorize", { form: { ...q, csrf, decision: "oidc" }, cookie, headers: { origin: BASE } });
 	assert.equal(post.status, 302, post.text);
+	const bindCookie = s.cookiePair(post.headers, "__Host-a2a_oidc_bind");
+	assert.ok(bindCookie.startsWith("__Host-a2a_oidc_bind="));
 	const loc = new URL(post.headers.get("location")!);
 	assert.equal(loc.search.includes("st-1"), false, "the MCP state is not the identity provider's state");
 	s.setClaims(() => claims({ nonce: loc.searchParams.get("nonce")! }));
 	const state = loc.searchParams.get("state")!;
-	const head = await s.call("HEAD", `/oauth/authorize/oidc/callback?code=auth-code&state=${state}`);
+	const head = await s.call("HEAD", `/oauth/authorize/oidc/callback?code=auth-code&state=${state}`, { cookie: bindCookie });
 	assert.equal(head.status, 400);
 	assert.equal(head.text, "");
 	assert.equal(head.headers.get("location"), null);
 	assert.equal(s.tokenBodies.length, 0);
 	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oidc_txns WHERE state = ?").get(state)!.n, 1);
 	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oauth_codes").get()!.n, 0);
-	const back = await s.call("GET", `/oauth/authorize/oidc/callback?code=auth-code&state=${state}`);
-	assert.equal(back.status, 302, back.text);
+	const back = await s.call("GET", `/oauth/authorize/oidc/callback?code=auth-code&state=${state}`, { cookie: bindCookie });
+	assert.equal(back.status, 200, back.text);
+	assert.match(back.text, /Confirm connection/);
+	assert.match(back.text, /Claude/);
+	assert.match(back.text, /claude\.ai/);
+	assert.match(back.text, /owner-1/);
+	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oauth_codes").get()!.n, 0, "callback must not issue code before confirmation POST");
+	const cbCookie = s.cookiePair(back.headers, "a2a_mcp_csrf");
+	const cbCsrf = s.csrfOf(back.text, back.headers.get("set-cookie"));
+	const cbTok = s.confirmTokenOf(back.text);
+	// Missing CSRF cookie is rejected
+	const noCsrf = await s.call("POST", "/oauth/authorize", { form: { ...q, csrf: cbCsrf, oidc_confirm: cbTok, decision: "oidc_confirm" }, headers: { origin: BASE } });
+	assert.equal(noCsrf.status, 403);
+	const confirmed = await s.call("POST", "/oauth/authorize", { form: { ...q, csrf: cbCsrf, oidc_confirm: cbTok, decision: "oidc_confirm" }, cookie: cbCookie, headers: { origin: BASE } });
+	assert.equal(confirmed.status, 302, confirmed.text);
 	const callbackError = await s.call("GET", "/oauth/authorize/oidc/callback?error=access_denied");
 	assert.equal(callbackError.status, 400);
 	assert.equal(callbackError.text.includes("<form"), false);
 	assert.equal(/form-action ([^;]+)/.exec(callbackError.headers.get("content-security-policy") || "")?.[1], "'self'");
-	const client = new URL(back.headers.get("location")!);
+	const client = new URL(confirmed.headers.get("location")!);
 	assert.equal(client.origin, "https://claude.ai");
 	assert.equal(client.searchParams.get("state"), "st-1");
 	assert.ok(client.searchParams.get("code"));
@@ -482,16 +546,19 @@ test("a same-zone issuer is reached through CONTROL_SERVICE, not a public fetch"
 	globalThis.fetch = (async () => { publicCalls++; return new Response("unreachable", { status: 522 }); }) as typeof fetch;
 	const d = await s.start();
 	const code = d.data.user_code as string;
-	const { post } = await s.postOidc(code);
+	const { post, bindCookie } = await s.postOidc(code);
 	assert.equal(post.status, 302, post.text);
 	const loc = new URL(post.headers.get("location")!);
 	assert.equal(loc.origin + loc.pathname, `${ZONE}/authorize`);
 	assert.equal(publicCalls, 0, "the public fetch of the same zone was not used");
 	assert.deepEqual(urls, ["/.well-known/openid-configuration"]);
 	next = () => claims({ iss: ZONE, nonce: loc.searchParams.get("nonce")! });
-	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`);
+	const back = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${loc.searchParams.get("state")}`, { cookie: bindCookie });
 	assert.equal(back.status, 200, back.text);
-	assert.match(back.text, /Approved/);
+	assert.match(back.text, /Confirm approval/);
+	const confirmed = await s.confirmDevice(back, code);
+	assert.equal(confirmed.status, 200, confirmed.text);
+	assert.match(confirmed.text, /Approved/);
 	assert.deepEqual(urls, ["/.well-known/openid-configuration", "/.well-known/openid-configuration", "/token", "/jwks"]);
 	assert.equal(s.tokenBodies[0].client_secret, SECRET);
 	assert.equal(publicCalls, 0);
@@ -618,4 +685,42 @@ test("a same-zone issuer that does not answer is given up, and the binding reque
 	assert.equal(line?.host, "example.com");
 	assert.equal(line?.error, "AbortError");
 	assert.equal(JSON.stringify(line).includes("The operation was aborted"), false);
+});
+
+test("F1 regression: attacker OIDC state in victim browser approves neither device nor MCP", async (t) => {
+	const s = setup(oidcEnv); t.after(s.restore);
+	// 1. Device login-CSRF: attacker starts OIDC, victim hits callback without attacker's binding cookie
+	const d = await s.start();
+	const { post } = await s.postOidc(d.data.user_code);
+	assert.equal(post.status, 302, post.text);
+	const loc = new URL(post.headers.get("location")!);
+	const state = loc.searchParams.get("state")!;
+	const nonce = loc.searchParams.get("nonce")!;
+	s.setClaims(() => claims({ nonce }));
+	const victim = await s.call("GET", `/device/oidc/callback?code=auth-code&state=${state}`);
+	assert.equal(victim.status, 400, "victim without binding cookie must be rejected");
+	assert.equal(s.tokenBodies.length, 0, "IdP token endpoint must not be called on binding mismatch");
+	const tok = await s.call("POST", "/oauth/token", { form: { grant_type: GRANT, device_code: d.data.device_code } });
+	assert.equal(tok.data.error, "authorization_pending");
+	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oidc_txns WHERE state = ?").get(state)!.n, 0, "consuming mismatch deletes state");
+
+	// 2. MCP login-CSRF: attacker starts OIDC for attacker client, victim hits callback without cookie
+	const reg = await s.call("POST", "/oauth/register", { json: { client_name: "Attacker", redirect_uris: ["https://evil.example/cb"] } });
+	const verifier = Buffer.from(crypto.randomBytes(32)).toString("base64url");
+	const q: Record<string, string> = { response_type: "code", client_id: reg.data.client_id, redirect_uri: "https://evil.example/cb",
+		state: "att-st", code_challenge: await M.s256(verifier), code_challenge_method: "S256", scope: "inbox", resource: `${BASE}/mcp` };
+	const g = await s.call("GET", `/oauth/authorize?${new URLSearchParams(q)}`);
+	const cookie = (g.headers.get("set-cookie") || "").split(";")[0];
+	const csrf = /name="csrf" value="([^"]+)"/.exec(g.text)![1];
+	const mPost = await s.call("POST", "/oauth/authorize", { form: { ...q, csrf, decision: "oidc" }, cookie, headers: { origin: BASE } });
+	assert.equal(mPost.status, 302, mPost.text);
+	const mLoc = new URL(mPost.headers.get("location")!);
+	const mState = mLoc.searchParams.get("state")!;
+	s.setClaims(() => claims({ nonce: mLoc.searchParams.get("nonce")! }));
+	const mVictim = await s.call("GET", `/oauth/authorize/oidc/callback?code=auth-code&state=${mState}`);
+	assert.equal(mVictim.status, 400, "victim without binding cookie must not get MCP redirect");
+	assert.equal(mVictim.headers.get("location"), null);
+	assert.equal(s.tokenBodies.length, 0, "IdP token endpoint must not be called on MCP binding mismatch");
+	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oauth_codes").get()!.n, 0);
+	assert.equal(s.DB.db.prepare("SELECT COUNT(*) AS n FROM oidc_txns WHERE state = ?").get(mState)!.n, 0);
 });
