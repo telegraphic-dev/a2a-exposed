@@ -126,7 +126,7 @@ function placeholder(table: string, row: Record<string, unknown>, index: number)
  * A copy of `file` safe to show on the dashboard.
  * Nullable credential columns are removed, including `device_requests.replaces_hash` (the hash of the token a re-pair would replace) and `device_requests.ip` and `device_requests.country` (the requester's address).
  * `peers.token_hash` and `device_requests.device_hash` are NOT NULL, so they become `redacted:…` (not the hash, and not a token that authenticates).
- * `oauth_codes`, `oidc_txns` and `outbound_pairings` (a sealed pending device code) are emptied. The approval-password row and the password-setup row (its value is the hash of the live setup token) are removed.
+ * `oauth_codes`, `oidc_txns`, `oidc_confirmations` and `outbound_pairings` (a sealed pending device code) are emptied. The approval-password row and the password-setup row (its value is the hash of the live setup token) are removed.
  * Token-shaped text, including a hosted owner token (`a2aot_`), is scrubbed. The input is not changed: the CLI dump stays complete.
  */
 export function redactExport(file: ExportFile): ExportFile {
