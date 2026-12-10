@@ -1,6 +1,7 @@
 // Day-to-day commands: inbox / reply / history (owner API) and outbound send / poll.
 import fs from "node:fs";
 import * as C from "./config.mjs";
+import { printPeerFence, sanitizeUntrusted } from "./untrusted.mjs";
 import { CLI, ID_RE, checkId, describeHttp, die, fetchCard, httpJson, newId, pickEndpoint, plainState, randomToken, rpc, textOf } from "./a2a.mjs";
 
 const q = encodeURIComponent;
@@ -187,7 +188,7 @@ export async function wakeStatus(o) {
 	if (o.json) return out(r.data);
 	const d = r.data;
 	console.log(`wake: ${d.configured ? d.transport : "not configured"}; ${d.pendingCount} pending conversation(s)`);
-	for (const row of d.pending || []) console.log(`${row.peer}/${row.contextId}: ${row.reason}, eligible from ${row.dueAt}${row.reason === "retry" ? `; ${row.attempts} retry attempt(s)` : ""}`);
+	for (const row of d.pending || []) console.log(`${sanitizeUntrusted(row.peer, { singleLine: true })}/${sanitizeUntrusted(row.contextId, { singleLine: true })}: ${sanitizeUntrusted(row.reason, { singleLine: true })}, eligible from ${sanitizeUntrusted(row.dueAt, { singleLine: true })}${row.reason === "retry" ? `; ${row.attempts} retry attempt(s)` : ""}`);
 	if ((d.pending || []).length) console.log("busy = cooling down after the last wake; debounce = batching new messages; retry = retrying an HTTP 429/503 response.");
 	if (d.pendingCount > (d.pending || []).length) console.log(`Showing the first ${(d.pending || []).length} of ${d.pendingCount} pending conversations.`);
 	console.log(`last attempt: ${d.lastAttempt ? `${d.lastAttempt.at}, HTTP ${d.lastAttempt.httpStatus ?? "unknown"}` : "unknown"}`);
@@ -221,28 +222,28 @@ export async function inbox(o) {
 	}
 	const guidedPeers = new Set();
 	if (!rows.length) console.log(pairing.length || o.context ? "(no unhandled tasks)" : "(no unhandled tasks, no pending pairing requests)");
+	const clean1 = (v) => sanitizeUntrusted(v, { singleLine: true });
 	for (const r of rows) {
 		const reply = r.kind === "outbound";
-		console.log(`--- ${reply ? "reply" : "task"} ${r.taskId}${r.state ? `  [${r.state}]` : ""}  from=${r.from}  context=${r.contextId}${r.updated ? `  at=${r.updated}` : ""}`);
-		console.log("UNTRUSTED PEER MESSAGE >>>");
-		console.log(r.text);
-  if (r.ownerWait) console.log(`Owner wait (${r.ownerWait.code}): ${r.ownerWait.note}`);
-		console.log("<<< END PEER MESSAGE");
-  if (r.locallyOpened === false) console.log(r.next);
-		if (reply) console.log(`(a reply to a message you sent; read it with \`${CLI} history ${r.contextId}\`. Continue with send, not reply.)`);
+		console.log(`--- ${reply ? "reply" : "task"} ${clean1(r.taskId)}${r.state ? `  [${clean1(r.state)}]` : ""}  from=${clean1(r.from)}  context=${clean1(r.contextId)}${r.updated ? `  at=${clean1(r.updated)}` : ""}`);
+		const fenced = [r.text ?? ""];
+		if (r.ownerWait) fenced.push(`peer says (owner wait / ${clean1(r.ownerWait.code)}): ${sanitizeUntrusted(r.ownerWait.note)}`);
+		printPeerFence(fenced);
+		if (r.locallyOpened === false) console.log(clean1(r.next));
+		if (reply) console.log(`(a reply to a message you sent; read it with \`${CLI} history ${clean1(r.contextId)}\`. Continue with send, not reply.)`);
 		if (!guidedPeers.has(r.from) && r.continuation?.kind !== "send" && r.continuation?.next) {
-			console.log(`${r.continuation.next}${r.continuation.command ? " Command after human approval: " + r.continuation.command : ""}`);
+			console.log(`${clean1(r.continuation.next)}${r.continuation.command ? " Command after human approval: " + clean1(r.continuation.command) : ""}`);
 			guidedPeers.add(r.from);
 		}
 		if (r.state) printState(r.state, r.updated);
 	}
 	if (pairing.length) {
-		console.log(`=== ${pairing.length} pending pairing request${pairing.length === 1 ? "" : "s"} (another agent asks to connect; ${pairing[0].approval} approval)`);
+		console.log(`=== ${pairing.length} pending pairing request${pairing.length === 1 ? "" : "s"} (another agent asks to connect; ${clean1(pairing[0].approval)} approval)`);
 		for (const p of pairing) {
-			console.log(`--- code ${p.userCode}  ${JSON.stringify(p.clientName || p.clientId || "(no name)")} (claimed, untrusted)  expires ${p.expiresAt}${p.replacesLabel ? `  replaces token "${p.replacesLabel}"` : ""}`);
-			console.log(`    link: ${p.verificationUriComplete}`);
+			console.log(`--- code ${clean1(p.userCode)}  ${JSON.stringify(clean1(p.clientName || p.clientId || "(no name)"))} (claimed, untrusted)  expires ${clean1(p.expiresAt)}${p.replacesLabel ? `  replaces token "${clean1(p.replacesLabel)}"` : ""}`);
+			console.log(`    link: ${clean1(p.verificationUriComplete)}`);
 		}
-		if (manageUrl) console.log(`    dashboard: ${manageUrl}`);
+		if (manageUrl) console.log(`    dashboard: ${clean1(manageUrl)}`);
 		console.log(PAIRING_NOTE);
 	}
 }
@@ -284,13 +285,18 @@ export async function history(ctx, o) {
 	if (o.json) return out(rows);
 	const states = new Map();
 	const peers = new Map(rows.filter((e) => e.task_id && e.peer).map((e) => [e.task_id, e.peer]));
+	const clean1 = (v) => sanitizeUntrusted(v, { singleLine: true });
 	for (const e of rows) {
-		const tag = [e.event, e.state || e.role].filter(Boolean).join("/");
+		const tag = [e.event, e.state || e.role].filter(Boolean).map(clean1).join("/");
 		const wait = e.data?.ownerWait;
-  if (wait) console.log(`Owner wait (${wait.code}): ${wait.note}`);
-		const forced = e.data?.forced ? `forced: ${e.data.previousState} → ${e.data.state}; ` : "";
-		console.log(`${e.ts || "-"} ${(e.dir || "").padEnd(5)} ${(e.peer || e.from || "-").padEnd(10)} ${e.task_id || e.taskId || "-"} ${tag}: ${forced}${(e.text || "").slice(0, 400)}${e.locallyOpened === false ? " " + e.next : ""}`);
-		if (e.currentState?.state || e.state) states.set(`${e.peer || peers.get(e.task_id) || "-"}/${e.task_id || "-"}`, e.currentState || { state: e.state, timestamp: e.ts });
+		const forced = e.data?.forced ? `forced: ${clean1(e.data.previousState)} → ${clean1(e.data.state)}; ` : "";
+		const suffix = e.locallyOpened === false ? ` ${clean1(e.next)}` : "";
+		console.log(`${clean1(e.ts || "-")} ${clean1(e.dir || "").padEnd(5)} ${clean1(e.peer || e.from || "-").padEnd(10)} ${clean1(e.task_id || e.taskId || "-")} ${tag}:${forced ? ` ${forced}` : ""}${suffix}`);
+		const fenced = [];
+		if (e.text) fenced.push(String(e.text).slice(0, 400));
+		if (wait) fenced.push(`peer says (owner wait / ${clean1(wait.code)}): ${sanitizeUntrusted(wait.note)}`);
+		if (fenced.length) printPeerFence(fenced);
+		if (e.currentState?.state || e.state) states.set(`${clean1(e.peer || peers.get(e.task_id) || "-")}/${clean1(e.task_id || "-")}`, e.currentState || { state: e.state, timestamp: e.ts });
 	}
 	for (const [task, status] of states) printState(status.state, status.timestamp, states.size > 1 ? task : "");
 }
@@ -308,17 +314,18 @@ export async function token(action, label, o) {
 			const grants = m?.status === 200 && Array.isArray(m.data?.grants) ? m.data.grants : [];
 			return out([...rows, ...grants.map(g => ({ label: g.label, created_at: g.created_at, revoked_at: g.revoked_at, kind: "mcp", client_name: g.client_name, redirect_host: g.redirect_host, last_used_at: g.last_used_at }))]);
 		}
+		const clean1 = (v) => sanitizeUntrusted(v, { singleLine: true });
 		for (const r of rows) {
-			const via = r.source === "pairing" ? `\tvia pairing: code ${r.user_code || "?"}${r.client_name ? `, ${JSON.stringify(r.client_name)}` : ""}`
+			const via = r.source === "pairing" ? `\tvia pairing: code ${clean1(r.user_code || "?")}${r.client_name ? `, ${JSON.stringify(clean1(r.client_name))}` : ""}`
 				: r.source === "reverse" ? "\tvia reverse pairing (return token; revoke ends the return path)" : "";
-			console.log(`${r.label}\tcreated=${r.created_at}\t${r.revoked_at ? "REVOKED " + r.revoked_at : "active"}${via}`);
-			if (r.continuation) console.log(`  ${r.continuation.next}${r.continuation.command ? " Command after human approval: " + r.continuation.command : ""}`);
+			console.log(`${clean1(r.label)}\tcreated=${clean1(r.created_at)}\t${r.revoked_at ? "REVOKED " + clean1(r.revoked_at) : "active"}${via}`);
+			if (r.continuation) console.log(`  ${clean1(r.continuation.next)}${r.continuation.command ? " Command after human approval: " + clean1(r.continuation.command) : ""}`);
 		}
 		// MCP connectors (Worker 0.5+): their own tokens, listed and revoked by label like peer tokens
 		const m = await ownerTry("GET", "/owner/mcp").catch(() => null);
 		if (m && m.status === 200 && m.data && Array.isArray(m.data.grants))
 			for (const g of m.data.grants)
-				console.log(`${g.label}\tcreated=${g.created_at}\t${g.revoked_at ? "REVOKED " + g.revoked_at : "active"}\tMCP connector: ${JSON.stringify(g.client_name || "?")} -> ${g.redirect_host}${g.last_used_at ? `, last used ${g.last_used_at}` : ""}`);
+				console.log(`${clean1(g.label)}\tcreated=${clean1(g.created_at)}\t${g.revoked_at ? "REVOKED " + clean1(g.revoked_at) : "active"}\tMCP connector: ${JSON.stringify(clean1(g.client_name || "?"))} -> ${clean1(g.redirect_host)}${g.last_used_at ? `, last used ${clean1(g.last_used_at)}` : ""}`);
 		return;
 	}
 	if (!label) die("label required");
@@ -460,10 +467,10 @@ export async function peers(sub, args, o) {
 		if (v.sealed?.policy === "required") console.log(`Safety emoji: ${formatSafetyEmoji(comparisons[k].safety_emoji)}\n${comparisons[k].comparison_guidance}\nFull safety code: ${comparisons[k].safety_code || "(unavailable)"}`);
 		const te = v.token_env || "";
 		warnPeerTokenEnv(te);
-		console.log(`${k}\t${v.url}\ttoken_env=${te || "-"}\t${te && C.get(te) ? "(set)" : "(missing)"}`);
+		console.log(`${sanitizeUntrusted(k, { singleLine: true })}\t${sanitizeUntrusted(v.url, { singleLine: true })}\ttoken_env=${te || "-"}\t${te && C.get(te) ? "(set)" : "(missing)"}`);
 		const label = v.paired?.label;
 		if (o["receiver-label"] && typeof label === "string" && ID_RE.test(label))
-			console.log(`  Receiver-reported label for you: ${label} (identity unverified)`);
+			console.log(`  Receiver-reported label for you: ${sanitizeUntrusted(label, { singleLine: true })} (identity unverified)`);
 	}
 }
 
