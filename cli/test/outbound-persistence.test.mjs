@@ -104,6 +104,30 @@ for (const fail of ["all", "network", "/owner/outbound"]) {
 	});
 }
 
+test("send refuses an invalid peer task id without logging or saving it", async (t) => {
+	const id = "invalid task id";
+	const s = await setup(t, { owner: "full", fail: "/owner/outbound", result: { ...task, id } });
+	const r = await s.cli(["send", "--to", "paired", "--text", "hello", "--push"]);
+	assert.equal(r.status, 1, "an invalid response should be rejected");
+	assert.equal(r.stdout, "");
+	assert.match(r.stderr, /peer returned an invalid task ID.*may have been delivered.*do not resend/i);
+	assert.equal(r.stderr.includes(id), false);
+	assert.equal(s.requests.filter((r) => r.path === "/rpc").length, 1);
+	assert.equal(s.requests.some((r) => r.path.startsWith("/owner/") && r.method !== "GET"), false);
+});
+
+for (const command of ["poll", "cancel"]) {
+	test(`${command} refuses to print or store a mismatched peer task id`, async (t) => {
+		const s = await setup(t, { owner: "full", recPeer: "paired", result: { ...task, id: "different-task" } });
+		const r = await s.cli([command, "--to", "paired", task.id]);
+		assert.equal(r.status, 1);
+		assert.equal(r.stdout, "");
+		assert.match(r.stderr, /peer returned a different task ID/i);
+		assert.doesNotMatch(r.stderr, /different-task/);
+		assert.equal(s.requests.some((r) => r.path.startsWith("/owner/") && r.method !== "GET"), false);
+	});
+}
+
 test("configured push send registers callback and persists its matching token", async (t) => {
 	const s = await setup(t, { owner: "full" });
 	const r = await s.cli(["send", "--to", "paired", "--text", "hello", "--push"]);

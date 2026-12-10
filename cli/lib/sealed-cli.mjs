@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import * as C from "./config.mjs";
-import { CliError, checkId, fetchCard, httpJson, newId, pickEndpoint } from "./a2a.mjs";
+import { CliError, ID_RE, checkId, fetchCard, httpJson, newId, pickEndpoint } from "./a2a.mjs";
 import { owner, peerToken } from "./commands.mjs";
 import { gate, sdk, openState, URI, encryptionDisabled, peerKeysChanged, archiveOnly, refuseArchiveOnly } from "./sealed-keys.mjs";
 import * as outbox from "./sealed-outbox.mjs";
@@ -178,10 +178,14 @@ async function transmit({ api, url, protocol, token, envelope, b, o, record, emi
  }
  if (status !== 200 || data?.jsonrpc !== "2.0" || data.id !== b.messageId || data.error || headers?.get("A2A-Extensions") !== URI) { mark({ state: "unknown" }); fail("Encrypted delivery was not confirmed. " + recover, "delivery_unknown"); }
  const task = protocol === "1.0" ? data.result?.task : data.result;
+ if (typeof task?.id !== "string" || !ID_RE.test(task.id)) {
+  mark({ state: "unknown" });
+  fail("The peer returned an invalid task ID. The message may have been delivered. " + recover, "delivery_unknown");
+ }
  const carries = history => Array.isArray(history) && history.some(m => { try { return api.canonicalJSON(api.readMessageCarrier(api.canonicalJSON(m), protocol)) === api.canonicalJSON(envelope); } catch { return false; } });
- let confirmed = !!task?.id && task.contextId === b.contextId && carries(task.history);
+ let confirmed = task.contextId === b.contextId && carries(task.history);
  // A recovered original can sit behind later messages in its task; look for it in a bounded read.
- if (!confirmed && recovering && task?.id && task.contextId === b.contextId) {
+ if (!confirmed && recovering && task.contextId === b.contextId) {
   const id = newId();
   try {
    const read = await httpJson(url, { redirect: "error", maxResponseBytes: 24 * 1024 * 1024, body: { jsonrpc: "2.0", id, method: protocol === "1.0" ? "GetTask" : "tasks/get", params: { id: task.id, historyLength: 20 } }, headers: { authorization: `Bearer ${token}`, "A2A-Version": protocol, "A2A-Extensions": URI } });

@@ -541,11 +541,13 @@ export async function send(o) {
   } catch { /* Optional history cannot prevent a send. Legacy rows use defaults only. */ }
  }
 	const res = await rpc(url, version, tok, "message/send", "SendMessage", { message: msg, configuration: conf }, { alias: C.loadPeers()[alias] ? alias : null, base });
-	// printed and stored exactly as the peer returned it (1.0: TASK_STATE_* / ROLE_*; 0.3: lowercase)
+	// Preserve the peer's wire format after validating the ID used for tracking.
 	const obj = res && typeof res === "object" && ("task" in res || "message" in res) ? res.task || res.message : res;
 	const isTask = obj && typeof obj === "object" && "status" in obj;
 	const ctx = (obj && obj.contextId) || o.context || newId();
 	const tid = isTask ? obj.id : null;
+	if (isTask && (typeof tid !== "string" || !ID_RE.test(tid)))
+		die("The peer returned an invalid task ID. The message may have been delivered; do not resend.");
 	out(obj);
 	await logHistory(ctx, { dir: "out", peer: alias, taskId: tid, role: "user", state: isTask ? plainState(obj) : null, text, data: { messageId: msg.messageId, endpoint: url, protocol: version } });
 	if (tid) {
@@ -575,6 +577,11 @@ function recordedFor(rec, alias, base, tid) {
 	return recorded;
 }
 
+function checkPeerTaskResponse(response, taskId) {
+	if ((response?.task ?? response)?.id !== taskId)
+		die("The peer returned a different task ID or no task ID.");
+}
+
 export async function poll(taskId, o) {
  if (fs.existsSync(C.CONFIG_DIR + "/encryption/state.sqlite") || Object.values(C.loadPeers()).some(p => p.sealed?.policy === "required")) {
   const result = await (await import("./sealed-cli.mjs")).recovery(taskId, o, { poll: true });
@@ -591,6 +598,7 @@ export async function poll(taskId, o) {
 	const recorded = recordedFor(rec, alias, base, tid);
 	const [url, version] = recorded ? [recorded.endpoint, recorded.protocol || "0.3"] : pickEndpoint(base, await fetchCard(base), o.proto);
 	const res = await rpc(url, version, tok, "tasks/get", "GetTask", { id: tid }, { alias: C.loadPeers()[alias] ? alias : null, base });
+	checkPeerTaskResponse(res, tid);
 	out(res);
 	if (recorded) {
 		await persistOutbound("PUT", `/owner/outbound/${q(tid)}`, { task: res }, "update outbound task");
@@ -615,6 +623,7 @@ export async function cancel(taskId, o) {
 	const recorded = recordedFor(rec, alias, base, tid);
 	const [url, version] = recorded ? [recorded.endpoint, recorded.protocol || "0.3"] : pickEndpoint(base, await fetchCard(base), o.proto);
 	const res = await rpc(url, version, tok, "tasks/cancel", "CancelTask", { id: tid }, { alias: C.loadPeers()[alias] ? alias : null, base });
+	checkPeerTaskResponse(res, tid);
 	out(res);
 	if (recorded) {
 		await persistOutbound("PUT", `/owner/outbound/${q(tid)}`, { task: res }, "update outbound task");
