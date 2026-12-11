@@ -1,7 +1,9 @@
 // Build-time check for WORKER_THEME. The Worker inlines the result in a nonce'd style block and
 // does not load a stylesheet, font, or image. Unsafe CSS is refused so the build stops.
+// Also checks WORKER_SOCIAL_CARD, the social card theme (see assertSocialCardTheme).
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 
 const MAX = 16384;
 
@@ -208,5 +210,145 @@ export function applyWorkerTheme(id, file) {
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : "the theme was refused";
 		throw new Error(`WORKER_THEME was refused (${reason})`);
+	}
+}
+
+// Social card theme (WORKER_SOCIAL_CARD): a JSON file made by scripts/social-card-glyphs.py --theme.
+const CARD_W = 1200;
+const CARD_H = 630;
+const CARD_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-:…C ";
+const MAX_CARD_IMAGE = 1_500_000;
+const MAX_CARD_MASKS = 4_000_000;
+const CARD_KEYS = ["design", "image", "box", "lineX", "lineRight", "text", "address", "footerClear", "footerColor", "glyphs"];
+
+function exactKeys(value, keys, name) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${name} is not an object`);
+	const got = Object.keys(value).sort();
+	if (got.join() !== [...keys].sort().join()) throw new Error(`${name} must have exactly ${keys.join(", ")}`);
+}
+
+function int(value, min, max, name) {
+	if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${name} must be a whole number from ${min} to ${max}`);
+	return value;
+}
+
+function rgb(value, name) {
+	if (!Array.isArray(value) || value.length !== 3) throw new Error(`${name} must be [r, g, b]`);
+	return value.map((v, i) => int(v, 0, 255, `${name}[${i}]`));
+}
+
+function rect(value, name) {
+	exactKeys(value, ["x0", "y0", "x1", "y1", "fill"], name);
+	const r = { x0: int(value.x0, 0, CARD_W, `${name}.x0`), y0: int(value.y0, 0, CARD_H, `${name}.y0`), x1: int(value.x1, 0, CARD_W, `${name}.x1`), y1: int(value.y1, 0, CARD_H, `${name}.y1`), fill: rgb(value.fill, `${name}.fill`) };
+	if (r.x0 >= r.x1 || r.y0 >= r.y1) throw new Error(`${name} is empty`);
+	return r;
+}
+
+function base64(value, name) {
+	if (typeof value !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(value) || value.length % 4) throw new Error(`${name} is not base64`);
+	return Buffer.from(value, "base64");
+}
+
+/**
+ * 1200×630, 8-bit RGB, not interlaced: the only PNG the per-agent card can decode. The chunks must be whole and in
+ * order (IHDR first, IDAT, IEND last), and the IDAT data must inflate to exactly 630 scanlines with valid filters.
+ */
+function cardImage(value) {
+	if (typeof value === "string" && value.length > (MAX_CARD_IMAGE * 4) / 3 + 4) throw new Error("image is too large");
+	const png = base64(value, "image");
+	if (png.length > MAX_CARD_IMAGE) throw new Error("image is too large");
+	const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+	if (png.length < 33 || sig.some((b, i) => png[i] !== b) || png.toString("latin1", 12, 16) !== "IHDR") throw new Error("image is not a PNG");
+	if (png.readUInt32BE(8) !== 13) throw new Error("image is not a PNG");
+	if (png.readUInt32BE(16) !== CARD_W || png.readUInt32BE(20) !== CARD_H) throw new Error("image must be 1200×630");
+	if (png[24] !== 8 || png[25] !== 2 || png[28] !== 0) throw new Error("image must be 8-bit RGB without interlacing");
+	const idat = [];
+	let end = false;
+	for (let i = 8; i < png.length;) {
+		if (end || i + 12 > png.length) throw new Error("image has a broken chunk");
+		const len = png.readUInt32BE(i);
+		const type = png.toString("latin1", i + 4, i + 8);
+		if (i + 12 + len > png.length) throw new Error("image has a broken chunk");
+		if (type === "IDAT") idat.push(png.subarray(i + 8, i + 8 + len));
+		if (type === "IEND") end = true;
+		i += 12 + len;
+	}
+	if (!end) throw new Error("image has no IEND chunk");
+	if (!idat.length) throw new Error("image has no pixel data");
+	const stride = CARD_W * 3 + 1;
+	let raw;
+	try {
+		raw = zlib.inflateSync(Buffer.concat(idat), { maxOutputLength: CARD_H * stride });
+	} catch {
+		throw new Error("image pixel data is broken");
+	}
+	if (raw.length !== CARD_H * stride) throw new Error("image pixel data is broken");
+	for (let y = 0; y < CARD_H; y++) if (raw[y * stride] > 4) throw new Error("image pixel data is broken");
+	return value;
+}
+
+/**
+ * Checked social card theme with the same shape as `SOCIAL_CARD_THEME` in `src/social-card-theme.ts`.
+ * @param {unknown} theme
+ */
+export function assertSocialCardTheme(theme) {
+	exactKeys(theme, CARD_KEYS, "the card");
+	const t = /** @type {Record<string, any>} */ (theme);
+	if (typeof t.design !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(t.design)) throw new Error("design must be 1-32 lowercase letters, digits or dashes");
+	const box = rect(t.box, "box");
+	const lineX = int(t.lineX, box.x0, box.x1, "lineX");
+	const lineRight = int(t.lineRight, lineX + 1, box.x1, "lineRight");
+	const g = t.glyphs;
+	exactKeys(g, ["chars", "sets", "pad", "footerOff", "masks"], "glyphs");
+	if (g.chars !== CARD_CHARS) throw new Error("glyphs.chars must be the built-in character list");
+	const pad = int(g.pad, 0, 16, "glyphs.pad");
+	if (!Array.isArray(g.sets) || g.sets.length < 1 || g.sets.length > 4) throw new Error("glyphs.sets must have 1 to 4 sizes");
+	const sets = g.sets.map((s, i) => {
+		exactKeys(s, ["size", "advance", "width", "height", "top"], `glyphs.sets[${i}]`);
+		return { size: int(s.size, 8, 96, `glyphs.sets[${i}].size`), advance: int(s.advance, 4, 64, `glyphs.sets[${i}].advance`),
+			width: int(s.width, 1, 128, `glyphs.sets[${i}].width`), height: int(s.height, 1, 160, `glyphs.sets[${i}].height`), top: int(s.top, 0, CARD_H, `glyphs.sets[${i}].top`) };
+	});
+	for (const [i, s] of sets.entries()) if (s.top + s.height > CARD_H) throw new Error(`glyphs.sets[${i}] runs off the card`);
+	for (let i = 1; i < sets.length; i++) if (sets[i].size >= sets[i - 1].size || sets[i].advance > sets[i - 1].advance) throw new Error("glyphs.sets must go from largest to smallest");
+	// The smallest size must fit "Connect to " and a shortened address, as cardLayout assumes.
+	if (Math.floor((lineRight - lineX) / sets[sets.length - 1].advance) < "Connect to ".length + 8) throw new Error("the prompt line is too short for the smallest size");
+	exactKeys(g.footerOff, ["x", "y", "width", "height"], "glyphs.footerOff");
+	const footerOff = { x: int(g.footerOff.x, 0, CARD_W - 1, "glyphs.footerOff.x"), y: int(g.footerOff.y, 0, CARD_H - 1, "glyphs.footerOff.y"),
+		width: int(g.footerOff.width, 1, CARD_W, "glyphs.footerOff.width"), height: int(g.footerOff.height, 1, CARD_H, "glyphs.footerOff.height") };
+	if (footerOff.x + footerOff.width > CARD_W || footerOff.y + footerOff.height > CARD_H) throw new Error("glyphs.footerOff runs off the card");
+	const want = sets.reduce((n, s) => n + CARD_CHARS.length * s.width * s.height, 0) + footerOff.width * footerOff.height;
+	if (want > MAX_CARD_MASKS) throw new Error("glyphs.masks would be too large");
+	let raw;
+	try {
+		raw = zlib.inflateSync(base64(g.masks, "glyphs.masks"), { maxOutputLength: MAX_CARD_MASKS });
+	} catch (error) {
+		throw new Error(error instanceof Error && /base64/.test(error.message) ? error.message : "glyphs.masks is not zlib data");
+	}
+	if (raw.length !== want) throw new Error("glyphs.masks does not match the sets and the footer");
+	return { design: t.design, image: cardImage(t.image), box, lineX, lineRight, text: rgb(t.text, "text"), address: rgb(t.address, "address"),
+		footerClear: rect(t.footerClear, "footerClear"), footerColor: rgb(t.footerColor, "footerColor"),
+		glyphs: { chars: CARD_CHARS, sets, pad, footerOff, masks: g.masks } };
+}
+
+/**
+ * Replacement for `src/social-card-theme.ts` when `file` is set. Null leaves the built-in card in place.
+ * @param {string} id
+ * @param {string | undefined} file
+ */
+export function applySocialCardTheme(id, file) {
+	if (!file) return null;
+	const clean = id.split("?")[0].replaceAll("\\", "/");
+	if (!clean.endsWith("/src/social-card-theme.ts")) return null;
+	let theme;
+	try {
+		theme = JSON.parse(fs.readFileSync(path.resolve(file), "utf8"));
+	} catch {
+		throw new Error("WORKER_SOCIAL_CARD could not be read");
+	}
+	try {
+		return `export const SOCIAL_CARD_THEME = ${JSON.stringify(assertSocialCardTheme(theme))};\n`;
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : "the card was refused";
+		throw new Error(`WORKER_SOCIAL_CARD was refused (${reason})`);
 	}
 }

@@ -3,6 +3,7 @@
 import { isPrivateHost } from "./a2a.ts";
 import { pageStyle } from "./theme.ts";
 import { BRAND, LANDING_STYLE } from "./landing-theme.ts";
+import { SOCIAL_CARD_THEME } from "./social-card-theme.ts";
 
 /** How every hint tells an agent to run the CLI: npx, latest release, no global install (agent sandboxes block global
  *  installs as untrusted code). WAKE_CLI_COMMAND overrides it for the owner's own wake hints only. */
@@ -311,7 +312,10 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const technicalDefault = m.description === "An AI agent reachable over A2A. Messages are queued and handled asynchronously; poll GetTask or register a push notification config." || m.description === "An AI agent reachable over A2A through a public façade.";
 	const description = !technicalDefault && m.description || (m.proxy ? "An agent you can connect with." : "Send a message to this agent through its public address.");
 	const socialDescription = `${m.description && !technicalDefault ? m.description + " " : ""}Tell your agent: ${prompt}. ${m.pairing ? "The owner approves every connection." : "New connection requests are turned off."}`;
-	const socialImage = m.socialImage || `${m.base}/og-card-v1.png`;
+	// A themed build (WORKER_SOCIAL_CARD) names its design in the shared image URL, so caches of the immutable
+	// built-in image are not reused for the new look. The built-in design keeps the plain URL.
+	const sharedImage = SOCIAL_CARD_THEME.design === "v2" ? "/og-card-v1.png" : `/og-card-v1.png?design=${SOCIAL_CARD_THEME.design}`;
+	const socialImage = m.socialImage || `${m.base}${sharedImage}`;
 	// The alt text reads what the image shows: the per-agent card has the address and the pairing footer.
 	const socialAlt = m.socialImage
 		? `Connect your agent to this one. Tell your agent: ${prompt}. ${m.pairing ? "The owner approves every connection." : "New connection requests are turned off."}`

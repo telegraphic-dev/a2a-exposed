@@ -5,16 +5,16 @@
 // Only hostname characters are drawn; any other address keeps the shared card, so peer- or owner-chosen text never
 // reaches the image. A long address is drawn smaller, then shortened in the middle. Rendering costs tens of
 // milliseconds of CPU, so hosted.ts serves the response through cachedSocialCard (below) by its content-addressed URL.
-import { LANDING_SOCIAL_IMAGE } from "./landing-social-image.ts";
-import { FOOTER_OFF, GLYPH_CHARS, GLYPH_MASKS, GLYPH_PAD, GLYPH_SETS } from "./social-card-glyphs.ts";
+import { type GlyphSet, type Rect, type Rgb, SOCIAL_CARD_THEME as T } from "./social-card-theme.ts";
 
-/** Bump when the drawing changes, so cached cards and social-platform copies are replaced. */
-export const SOCIAL_CARD_DESIGN = "v2";
+/** Bump the theme's design when the drawing changes, so cached cards and social-platform copies are replaced. */
+export const SOCIAL_CARD_DESIGN = T.design;
 const W = 1200, H = 630, BPP = 3, STRIDE = W * BPP;
-const BOX = { x0: 96, y0: 334, x1: 1104, y1: 404, fill: [14, 21, 15] }; // prompt box interior, inside the rounded border
-const LINE_X = 117, LINE_RIGHT = 1088; // the shared card's prompt origin and the last usable column
-const FOOTER_CLEAR = { x0: 84, y0: 540, x1: 600, y1: 576, fill: [10, 15, 10] };
-const TEXT = [230, 237, 231], ADDRESS = [34, 197, 94], FOOTER = [118, 138, 123];
+const BOX = T.box; // prompt box interior, inside its border
+const LINE_X = T.lineX, LINE_RIGHT = T.lineRight; // the prompt origin and the last usable column
+const FOOTER_CLEAR = T.footerClear;
+const TEXT = T.text, ADDRESS = T.address, FOOTER = T.footerColor;
+const { chars: GLYPH_CHARS, sets: GLYPH_SETS, pad: GLYPH_PAD, footerOff: FOOTER_OFF, masks: GLYPH_MASKS } = T.glyphs;
 const PREFIX = "Connect to ";
 const HOST = /^[a-z0-9.:-]+$/;
 
@@ -23,7 +23,7 @@ export type CardText = { size: number; address: string };
 /** The prompt line layout: the largest size that fits, else the smallest with a middle ellipsis. Null if not drawable. */
 export function cardLayout(address: string): CardText | null {
 	if (!address || address.length > 253 || !HOST.test(address)) return null;
-	const room = (s: (typeof GLYPH_SETS)[number]) => Math.floor((LINE_RIGHT - LINE_X) / s.advance) - PREFIX.length;
+	const room = (s: GlyphSet) => Math.floor((LINE_RIGHT - LINE_X) / s.advance) - PREFIX.length;
 	for (const s of GLYPH_SETS) if (address.length <= room(s)) return { size: s.size, address };
 	const n = room(GLYPH_SETS[GLYPH_SETS.length - 1]) - 1;
 	const head = Math.ceil(n / 2), tail = n - head;
@@ -51,7 +51,7 @@ let glyphMasks: Promise<Uint8Array> | undefined;
 
 /** Unfiltered RGB rows of the shared card (8-bit, colour type 2, not interlaced). */
 async function decodeBase(): Promise<Uint8Array> {
-	const png = b64(LANDING_SOCIAL_IMAGE);
+	const png = b64(T.image);
 	const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
 	const idat: Uint8Array[] = [];
 	for (let i = 8; i < png.length;) {
@@ -84,12 +84,12 @@ function concat(parts: Uint8Array[]): Uint8Array {
 	return out;
 }
 
-function fill(px: Uint8Array, r: { x0: number; y0: number; x1: number; y1: number; fill: number[] }) {
+function fill(px: Uint8Array, r: Rect) {
 	for (let y = r.y0; y < r.y1; y++) for (let x = r.x0; x < r.x1; x++) px.set(r.fill, y * STRIDE + x * BPP);
 }
 
 /** Blend an alpha mask in one colour onto the pixels, clipped to the canvas. */
-function blend(px: Uint8Array, mask: Uint8Array, offset: number, w: number, h: number, x0: number, y0: number, rgb: number[]) {
+function blend(px: Uint8Array, mask: Uint8Array, offset: number, w: number, h: number, x0: number, y0: number, rgb: Rgb) {
 	for (let y = 0; y < h; y++) {
 		const cy = y0 + y;
 		if (cy < 0 || cy >= H) continue;
@@ -152,8 +152,9 @@ export function socialCardPng(address: string, pairing: boolean): Promise<Uint8A
 export async function renderSocialCard(address: string, pairing: boolean): Promise<Uint8Array | null> {
 	const layout = cardLayout(address);
 	if (!layout) return null;
-	basePixels ??= decodeBase();
-	glyphMasks ??= pipe(b64(GLYPH_MASKS), new DecompressionStream("deflate"));
+	// A failed decode is not kept, so the next request tries again instead of failing for the isolate's life.
+	basePixels ??= decodeBase().catch(e => { basePixels = undefined; throw e; });
+	glyphMasks ??= pipe(b64(GLYPH_MASKS), new DecompressionStream("deflate")).catch(e => { glyphMasks = undefined; throw e; });
 	const [base, masks] = await Promise.all([basePixels, glyphMasks]);
 	const px = base.slice();
 	fill(px, BOX);

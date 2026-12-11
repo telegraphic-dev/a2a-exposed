@@ -1,8 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { inflateSync } from "node:zlib";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { deflateSync, inflateSync } from "node:zlib";
 import { LANDING_SOCIAL_IMAGE } from "../src/landing-social-image.ts";
 import { cachedSocialCard, cardLayout, renderSocialCard, socialCardKey, SOCIAL_CARD_PATH } from "../src/social-card.ts";
+import { SOCIAL_CARD_THEME } from "../src/social-card-theme.ts";
+import { applySocialCardTheme, assertSocialCardTheme } from "../theme-build.mjs";
 
 import worker, { dispatch } from "../src/index.ts";
 import { hostedTenantContext, type WorkerBindings } from "../src/tenancy.ts";
@@ -95,6 +100,10 @@ test("self-hosted agents keep the shared card and do not serve per-agent cards",
 	const env: WorkerBindings = { DB: d1(new URL("../migrations/", import.meta.url)), PUBLIC_URL: BASE, AGENT_NAME: "Alice" };
 	const call = (r: Request) => worker.fetch(r, env, execution);
 	assert.equal(ogImage(await html(call)), BASE + "/og-card-v1.png");
+	// A themed build links /og-card-v1.png?design=<design>; the query does not change what is served.
+	const themed = await call(new Request(`${BASE}/og-card-v1.png?design=brand-1`));
+	assert.equal(themed.status, 200);
+	assert.deepEqual(new Uint8Array(await themed.arrayBuffer()), new Uint8Array(Buffer.from(SOCIAL_CARD_THEME.image, "base64")));
 	const key = await socialCardKey("alice.agents.example", true);
 	assert.equal((await call(new Request(`${BASE}/og-card-v2-${key}.png`))).status, 404);
 });
@@ -173,4 +182,85 @@ test("hosted edge cache stores one 200 per card path, ignores the query string, 
 	} finally {
 		(globalThis as { caches?: unknown }).caches = previous;
 	}
+});
+
+/** A theme file like the one `social-card-glyphs.py --theme` writes, from the built-in card with other colours. */
+function themeFile(change: (t: any) => void = () => {}): string {
+	const t = JSON.parse(JSON.stringify(SOCIAL_CARD_THEME));
+	t.design = "brand-1";
+	t.address = [200, 30, 40];
+	change(t);
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "social-card-"));
+	const file = path.join(dir, "card.json");
+	fs.writeFileSync(file, JSON.stringify(t));
+	return file;
+}
+
+test("the built-in card passes the WORKER_SOCIAL_CARD check unchanged", () => {
+	assert.deepEqual(JSON.parse(JSON.stringify(assertSocialCardTheme(JSON.parse(JSON.stringify(SOCIAL_CARD_THEME))))), JSON.parse(JSON.stringify(SOCIAL_CARD_THEME)));
+	assert.equal(applySocialCardTheme("/work/src/social-card-theme.ts", undefined), null);
+	assert.equal(applySocialCardTheme("/work/src/landing-theme.ts", themeFile()), null);
+});
+
+test("WORKER_SOCIAL_CARD refuses a card the Worker could not draw", () => {
+	const id = "/work/src/social-card-theme.ts";
+	const refused = (change: (t: any) => void, why: RegExp) => assert.throws(() => applySocialCardTheme(id, themeFile(change)), why);
+	assert.throws(() => applySocialCardTheme(id, "/nonexistent/card.json"), /WORKER_SOCIAL_CARD could not be read/);
+	refused(t => { t.extra = 1; }, /must have exactly/);
+	refused(t => { t.design = "Brand One"; }, /design must be/);
+	refused(t => { t.box.x1 = 1201; }, /box\.x1 must be a whole number/);
+	refused(t => { t.box.x0 = t.box.x1; }, /box is empty/);
+	refused(t => { t.address = [0, 0, 256]; }, /address\[2\]/);
+	refused(t => { t.lineX = t.box.x0 - 1; }, /lineX/);
+	refused(t => { t.lineRight = t.lineX + 100; }, /too short for the smallest size/);
+	refused(t => { t.glyphs.chars = "abc"; }, /glyphs\.chars/);
+	refused(t => { t.glyphs.sets[0].top = 600; }, /runs off the card/);
+	refused(t => { t.glyphs.footerOff.y = 620; }, /runs off the card/);
+	refused(t => { t.glyphs.sets = [...t.glyphs.sets].reverse(); }, /largest to smallest/);
+	refused(t => { t.glyphs.masks = deflateSync(Buffer.alloc(10)).toString("base64"); }, /does not match/);
+	refused(t => { t.glyphs.masks = "not base64!"; }, /not base64/);
+	refused(t => { t.image = Buffer.from("GIF89a").toString("base64"); }, /not a PNG/);
+	refused(t => {
+		const png = Buffer.from(t.image, "base64");
+		png.writeUInt32BE(1201, 16);
+		t.image = png.toString("base64");
+	}, /must be 1200×630/);
+	refused(t => {
+		const png = Buffer.from(t.image, "base64");
+		png[25] = 6; // RGBA
+		t.image = png.toString("base64");
+	}, /8-bit RGB/);
+	const base = Buffer.from(SOCIAL_CARD_THEME.image, "base64");
+	refused(t => { t.image = base.subarray(0, 33).toString("base64"); }, /broken chunk|no IEND/);
+	refused(t => { t.image = base.subarray(0, base.length - 12).toString("base64"); }, /no IEND/);
+	refused(t => { t.image = base.subarray(0, base.length - 40).toString("base64"); }, /broken chunk/);
+	refused(t => {
+		const png = Buffer.from(base);
+		png.fill(0x55, 41, 61); // inside the first IDAT
+		t.image = png.toString("base64");
+	}, /pixel data is broken/);
+	refused(t => {
+		// A valid zlib stream with the wrong number of scanlines.
+		const ihdr = base.subarray(0, 33), data = deflateSync(Buffer.alloc(10 * 3601));
+		const chunk = (type: string, body: Buffer) => {
+			const head = Buffer.alloc(8); head.writeUInt32BE(body.length); head.write(type, 4, "latin1");
+			return Buffer.concat([head, body, Buffer.alloc(4)]);
+		};
+		t.image = Buffer.concat([ihdr, chunk("IDAT", data), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+	}, /pixel data is broken/);
+});
+
+test("a WORKER_SOCIAL_CARD theme changes the drawing and the card URLs", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "social-card-src-"));
+	fs.copyFileSync(new URL("../src/social-card.ts", import.meta.url), path.join(dir, "social-card.ts"));
+	fs.writeFileSync(path.join(dir, "social-card-theme.ts"), applySocialCardTheme("/work/src/social-card-theme.ts", themeFile()) || "");
+	const themed = await import(path.join(dir, "social-card.ts"));
+	assert.equal(themed.SOCIAL_CARD_DESIGN, "brand-1");
+	assert.notEqual(await themed.socialCardKey("alice.agents.example", true), await socialCardKey("alice.agents.example", true));
+	const px = pixels((await themed.renderSocialCard("alice.agents.example", true))!);
+	assert.equal(changedOutside(px, [PROMPT_BOX]), 0);
+	let red = 0;
+	for (let y = 334; y < 404; y++) for (let x = 300; x < 1104; x++) { const o = y * STRIDE + x * 3; if (px[o] > 150 && px[o + 1] < 80) red++; }
+	assert.ok(red > 500, "the address is drawn in the theme's colour");
+	assert.equal(greenIn(px, [300, 334, 1104, 404]), 0);
 });
