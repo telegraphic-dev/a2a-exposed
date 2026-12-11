@@ -373,7 +373,50 @@ export function assertFavicon(svg) {
 	if (/\b(?:xlink:)?href\s*=/i.test(text)) throw new Error("the icon has a link");
 	if (/url\s*\(|@import|javascript:|data:/i.test(text)) throw new Error("the icon loads a resource");
 	if ((text.match(/<svg[\s>]/g) || []).length !== 1) throw new Error("the icon is not one SVG element");
+	assertWellFormedSvg(text.replace(/^<\?xml[^>]*\?>\s*/, ""));
 	return text;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XML_TAG = /<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[A-Za-z_:][\w.:-]*\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
+const XML_ATTR = /([A-Za-z_:][\w.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/g;
+const XML_TEXT = /^(?:[^<&]|&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)*$/;
+
+/**
+ * Walks the icon as XML: every tag closes in order, attributes are quoted and unique, text uses only the
+ * predefined entities, and the one root is `<svg>` in the SVG namespace (browsers draw nothing otherwise).
+ * Comments, doctypes and CDATA were refused before this runs.
+ * @param {string} xml the icon without its XML declaration
+ */
+function assertWellFormedSvg(xml) {
+	const open = [];
+	let i = 0, roots = 0;
+	while (i < xml.length) {
+		const lt = xml.indexOf("<", i);
+		const textEnd = lt < 0 ? xml.length : lt;
+		const between = xml.slice(i, textEnd);
+		if (!XML_TEXT.test(between) || (!open.length && between.trim())) throw new Error("the icon is not well-formed XML");
+		if (lt < 0) break;
+		XML_TAG.lastIndex = lt;
+		const tag = XML_TAG.exec(xml);
+		if (!tag) throw new Error("the icon is not well-formed XML");
+		const [whole, closing, name, attrs, selfClosing] = tag;
+		if (closing) {
+			if (attrs || selfClosing || open.pop() !== name) throw new Error("the icon is not well-formed XML");
+		} else {
+			const seen = new Map();
+			for (const [, key, dq, sq] of attrs.matchAll(XML_ATTR)) {
+				if (seen.has(key)) throw new Error("the icon is not well-formed XML");
+				seen.set(key, dq ?? sq);
+			}
+			if (!open.length) {
+				if (++roots > 1 || name !== "svg" || seen.get("xmlns") !== SVG_NS) throw new Error("the icon is not one SVG element");
+			}
+			if (!selfClosing) open.push(name);
+		}
+		i = lt + whole.length;
+	}
+	if (open.length || roots !== 1) throw new Error("the icon is not well-formed XML");
 }
 
 /**

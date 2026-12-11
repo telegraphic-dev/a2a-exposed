@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PAGE_STYLE, pageStyle } from "../src/theme.ts";
-import { landingHeaders, landingPage, pageHeaders, pageShell } from "../src/pairing.ts";
+import { faviconResponse, landingHeaders, landingPage, pageHeaders, pageShell } from "../src/pairing.ts";
 import { applyFavicon, applyLandingTheme, applyWorkerTheme, assertBrand, assertFavicon, assertInlineCss, cssForChecks, landingThemeModule } from "../theme-build.mjs";
 import { FAVICON_SVG } from "../src/favicon.ts";
 
@@ -136,6 +136,7 @@ const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path 
 
 test("pages link no icon and allow no images unless WORKER_FAVICON is set", () => {
 	assert.equal(FAVICON_SVG, "");
+	assert.equal(faviconResponse("GET"), null);
 	assert.equal(pageShell("Inbox", "n", "<p>x</p>").includes('rel="icon"'), false);
 	assert.doesNotMatch(pageHeaders("n")["content-security-policy"], /img-src/);
 	assert.doesNotMatch(landingHeaders("n")["content-security-policy"], /img-src/);
@@ -161,6 +162,14 @@ test("WORKER_FAVICON accepts a plain SVG drawing and refuses anything that could
 		[ICON.replace('fill="#A9BACF"', 'style="fill:url(#g)"'), /loads a resource/],
 		['<!DOCTYPE svg [<!ENTITY x "y">]>' + ICON, /not one SVG/],
 		[ICON.replace("<path", "<!-- c --><path"), /doctype, entity, comment/],
+		['<svg xmlns="http://www.w3.org/2000/svg"><path></svg>', /not well-formed/],
+		['<svg xmlns="http://www.w3.org/2000/svg"><g><path/></svg></g>', /not well-formed|not one SVG/],
+		['<svg xmlns="http://www.w3.org/2000/svg"><path d=M0/></svg>', /not well-formed/],
+		['<svg xmlns="http://www.w3.org/2000/svg"><path d="a" d="b"/></svg>', /not well-formed/],
+		['<svg xmlns="http://www.w3.org/2000/svg">&nbsp;</svg>', /not well-formed/],
+		['<svg xmlns="http://www.w3.org/2000/svg"/>x</svg>', /not well-formed/],
+		['<svg viewBox="0 0 8 8"><path d="M0 0h8"/></svg>', /not one SVG/],
+		['<svg xmlns="http://www.w3.org/1999/xhtml"><path d="M0 0h8"/></svg>', /not one SVG/],
 	];
 	for (const [svg, why] of bad) assert.throws(() => assertFavicon(svg), why, svg.slice(0, 60));
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "favicon-"));
@@ -186,4 +195,14 @@ test("with WORKER_FAVICON, pages link /favicon.svg and their CSP allows same-ori
 	for (const csp of [themed.pageHeaders("n")["content-security-policy"], themed.landingHeaders("n")["content-security-policy"]]) {
 		assert.match(csp, /^default-src 'none'; img-src 'self'; style-src 'nonce-n';/);
 	}
+	for (const method of ["GET", "HEAD"]) {
+		const res = themed.faviconResponse(method) as Response;
+		assert.equal(res.status, 200, method);
+		assert.equal(await res.text(), method === "GET" ? ICON : "", method);
+		assert.equal(res.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+		assert.equal(res.headers.get("cache-control"), "public, max-age=86400");
+		assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+		assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+	}
+	assert.equal(themed.faviconResponse("POST"), null);
 });

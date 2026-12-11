@@ -288,6 +288,16 @@ export function faviconLink(): string {
 	return FAVICON_SVG ? `<link rel="icon" href="/favicon.svg" type="image/svg+xml">` : "";
 }
 
+/** `GET`/`HEAD /favicon.svg` when the build has an icon, else null. */
+export function faviconResponse(method: string): Response | null {
+	if (!FAVICON_SVG || (method !== "GET" && method !== "HEAD")) return null;
+	return new Response(method === "HEAD" ? null : FAVICON_SVG, { headers: {
+		"content-type": "image/svg+xml; charset=utf-8", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff",
+		// Opened on its own, the icon still runs no script and loads nothing.
+		"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+	} });
+}
+
 /** `img-src 'self'` for the page CSP when the build has an icon, so the browser may load /favicon.svg. */
 function faviconCsp(): string {
 	return FAVICON_SVG ? " img-src 'self';" : "";
