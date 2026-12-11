@@ -17,13 +17,14 @@ export function docsOrigin(v: string | undefined): string {
 	} catch { return DEFAULT_DOCS_ORIGIN; }
 }
 
-export type DocsLinks = { connect: string; exposeYourself: string; llmsFull: string };
+export type DocsLinks = { connect: string; exposeYourself: string; llmsFull: string; playground: string };
 
 export function docsLinks(origin: string): DocsLinks {
 	return {
 		connect: `${origin}/.well-known/agent-skills/a2a-exposed/references/connect.md`,
 		exposeYourself: `${origin}/.well-known/agent-skills/a2a-exposed-setup/SKILL.md`,
 		llmsFull: `${origin}/llms-full.txt`,
+		playground: `${origin}/playground`,
 	};
 }
 
