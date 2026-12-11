@@ -1532,3 +1532,11 @@ test("a browser page on another origin can pair and call A2A; owner and approval
 	const owner = await s.call("GET", "/owner/peers", { headers: { origin, authorization: "Bearer owner-secret" } });
 	assert.equal(owner.headers.get("access-control-allow-origin"), null);
 });
+
+test("the public agent page links the browser playground only while pairing is on", () => {
+	const base = { name: "Northwind", base: "https://northwind.example.com", versions: ["1.0"], skills: [], proxy: false, playground: "https://docs.example.com/playground" };
+	const on = P.landingPage({ ...base, pairing: true }, "n");
+	assert.match(on, /<p class="hint" id="try-playground">No agent at hand\? <a href="https:\/\/docs\.example\.com\/playground\?to=https%3A%2F%2Fnorthwind\.example\.com">Try this agent from your browser<\/a>\.<\/p>/);
+	assert.doesNotMatch(P.landingPage({ ...base, pairing: false }, "n"), /try-playground/);
+	assert.doesNotMatch(P.landingPage({ ...base, pairing: true, playground: "javascript:alert(1)" }, "n"), /try-playground/);
+});

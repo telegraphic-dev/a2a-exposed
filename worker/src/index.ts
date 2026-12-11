@@ -4306,7 +4306,7 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 	const nonce = P.randomB64();
 	const links = D.docsLinks(model.docs);
 	const page = P.landingPage({ name: model.name, description: model.description, card,
-		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
+		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself, playground: links.playground,
 		socialImage: (await socialCardFor(ctx, model.pairing))?.url }, nonce);
 	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce), ...discovery } });
 }
