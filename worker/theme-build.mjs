@@ -249,15 +249,41 @@ function base64(value, name) {
 	return Buffer.from(value, "base64");
 }
 
-/** 1200×630, 8-bit RGB, not interlaced: the only PNG the per-agent card can decode. */
+/**
+ * 1200×630, 8-bit RGB, not interlaced: the only PNG the per-agent card can decode. The chunks must be whole and in
+ * order (IHDR first, IDAT, IEND last), and the IDAT data must inflate to exactly 630 scanlines with valid filters.
+ */
 function cardImage(value) {
 	if (typeof value === "string" && value.length > (MAX_CARD_IMAGE * 4) / 3 + 4) throw new Error("image is too large");
 	const png = base64(value, "image");
 	if (png.length > MAX_CARD_IMAGE) throw new Error("image is too large");
 	const sig = [137, 80, 78, 71, 13, 10, 26, 10];
 	if (png.length < 33 || sig.some((b, i) => png[i] !== b) || png.toString("latin1", 12, 16) !== "IHDR") throw new Error("image is not a PNG");
+	if (png.readUInt32BE(8) !== 13) throw new Error("image is not a PNG");
 	if (png.readUInt32BE(16) !== CARD_W || png.readUInt32BE(20) !== CARD_H) throw new Error("image must be 1200×630");
 	if (png[24] !== 8 || png[25] !== 2 || png[28] !== 0) throw new Error("image must be 8-bit RGB without interlacing");
+	const idat = [];
+	let end = false;
+	for (let i = 8; i < png.length;) {
+		if (end || i + 12 > png.length) throw new Error("image has a broken chunk");
+		const len = png.readUInt32BE(i);
+		const type = png.toString("latin1", i + 4, i + 8);
+		if (i + 12 + len > png.length) throw new Error("image has a broken chunk");
+		if (type === "IDAT") idat.push(png.subarray(i + 8, i + 8 + len));
+		if (type === "IEND") end = true;
+		i += 12 + len;
+	}
+	if (!end) throw new Error("image has no IEND chunk");
+	if (!idat.length) throw new Error("image has no pixel data");
+	const stride = CARD_W * 3 + 1;
+	let raw;
+	try {
+		raw = zlib.inflateSync(Buffer.concat(idat), { maxOutputLength: CARD_H * stride });
+	} catch {
+		throw new Error("image pixel data is broken");
+	}
+	if (raw.length !== CARD_H * stride) throw new Error("image pixel data is broken");
+	for (let y = 0; y < CARD_H; y++) if (raw[y * stride] > 4) throw new Error("image pixel data is broken");
 	return value;
 }
 

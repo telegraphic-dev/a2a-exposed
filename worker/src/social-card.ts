@@ -152,8 +152,9 @@ export function socialCardPng(address: string, pairing: boolean): Promise<Uint8A
 export async function renderSocialCard(address: string, pairing: boolean): Promise<Uint8Array | null> {
 	const layout = cardLayout(address);
 	if (!layout) return null;
-	basePixels ??= decodeBase();
-	glyphMasks ??= pipe(b64(GLYPH_MASKS), new DecompressionStream("deflate"));
+	// A failed decode is not kept, so the next request tries again instead of failing for the isolate's life.
+	basePixels ??= decodeBase().catch(e => { basePixels = undefined; throw e; });
+	glyphMasks ??= pipe(b64(GLYPH_MASKS), new DecompressionStream("deflate")).catch(e => { glyphMasks = undefined; throw e; });
 	const [base, masks] = await Promise.all([basePixels, glyphMasks]);
 	const px = base.slice();
 	fill(px, BOX);

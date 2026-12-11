@@ -224,6 +224,24 @@ test("WORKER_SOCIAL_CARD refuses a card the Worker could not draw", () => {
 		png[25] = 6; // RGBA
 		t.image = png.toString("base64");
 	}, /8-bit RGB/);
+	const base = Buffer.from(SOCIAL_CARD_THEME.image, "base64");
+	refused(t => { t.image = base.subarray(0, 33).toString("base64"); }, /broken chunk|no IEND/);
+	refused(t => { t.image = base.subarray(0, base.length - 12).toString("base64"); }, /no IEND/);
+	refused(t => { t.image = base.subarray(0, base.length - 40).toString("base64"); }, /broken chunk/);
+	refused(t => {
+		const png = Buffer.from(base);
+		png.fill(0x55, 41, 61); // inside the first IDAT
+		t.image = png.toString("base64");
+	}, /pixel data is broken/);
+	refused(t => {
+		// A valid zlib stream with the wrong number of scanlines.
+		const ihdr = base.subarray(0, 33), data = deflateSync(Buffer.alloc(10 * 3601));
+		const chunk = (type: string, body: Buffer) => {
+			const head = Buffer.alloc(8); head.writeUInt32BE(body.length); head.write(type, 4, "latin1");
+			return Buffer.concat([head, body, Buffer.alloc(4)]);
+		};
+		t.image = Buffer.concat([ihdr, chunk("IDAT", data), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+	}, /pixel data is broken/);
 });
 
 test("a WORKER_SOCIAL_CARD theme changes the drawing and the card URLs", async () => {
