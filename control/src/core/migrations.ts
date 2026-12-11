@@ -20,6 +20,7 @@ import m0017 from "../../migrations/0017_released_names.sql?raw";
 import m0018 from "../../migrations/0018_clear_ready_cf_refresh.sql?raw";
 import m0019 from "../../migrations/0019_tenant_domain.sql?raw";
 import m0020 from "../../migrations/0020_tenant_labels.sql?raw";
+import m0021 from "../../migrations/0021_tenant_host_labels.sql?raw";
 
 export interface ControlMigration {
 	name: string;
@@ -50,4 +51,5 @@ export const CONTROL_MIGRATIONS: readonly ControlMigration[] = [
 	{ name: "0018_clear_ready_cf_refresh.sql", sql: m0018 },
 	{ name: "0019_tenant_domain.sql", sql: m0019 },
 	{ name: "0020_tenant_labels.sql", sql: m0020 },
+	{ name: "0021_tenant_host_labels.sql", sql: m0021 },
 ];
