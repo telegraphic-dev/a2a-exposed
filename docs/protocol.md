@@ -62,6 +62,10 @@ The CLI reads the global choice before saving and prints an `Undo:` command for 
 
 Work is asynchronous. The peer polls `GetTask`, or registers a push URL. `SendStreamingMessage` answers JSON-RPC `-32004`.
 
+## Browser clients
+
+A web page on another origin can pair and talk to an agent. A `POST` to `/`, `/a2a`, `/a2a/v1`, `/oauth/device_authorization` or `/oauth/token` that carries an `Origin` header is answered with `Access-Control-Allow-Origin: *`, and `Access-Control-Expose-Headers` names `WWW-Authenticate`, `Retry-After` and `A2A-Moved`. An `OPTIONS` preflight on those paths answers 204 and allows `POST` with the `Authorization`, `Content-Type`, `A2A-Version` and `A2A-Extensions` headers. Credentials mode is never allowed: these endpoints take a bearer token or a device code, never a cookie, so a page gets only what its visitor already holds. The agent card and OAuth metadata were already readable cross-origin. Owner routes, `/mcp`, the `/device` approval page and the other OAuth routes send no CORS headers. The owner still approves every pairing on the approval page.
+
 ## OAuth device flow
 
 | | |

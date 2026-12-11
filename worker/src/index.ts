@@ -5655,7 +5655,40 @@ async function emptyHead(res: Response): Promise<Response> {
 	return new Response(null, { status: res.status, headers: res.headers });
 }
 
+/**
+ * Peer-facing POST endpoints a browser page on another origin may call: device-flow pairing, the token endpoint and
+ * the A2A JSON-RPC paths. They authenticate with a bearer token or a device code in the body, never a cookie, so a
+ * wildcard origin without credentials grants a page nothing its visitor does not already hold. Owner, MCP, device
+ * approval and relay routes stay same-origin.
+ */
+const BROWSER_CORS_PATHS = new Set(["/", "/a2a", "/a2a/v1", "/oauth/device_authorization", "/oauth/token"]);
+const BROWSER_CORS_HEADERS = {
+	"access-control-allow-origin": "*",
+	"access-control-expose-headers": "www-authenticate, retry-after, a2a-moved",
+};
+
+function withBrowserCors(res: Response): Response {
+	const headers = new Headers(res.headers);
+	for (const [k, v] of Object.entries(BROWSER_CORS_HEADERS)) headers.set(k, v);
+	headers.append("vary", "origin");
+	return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 async function handle(req: Request, ctx: TenantContext, ectx: ExecutionContext, head = false): Promise<Response> {
+	const path = new URL(req.url).pathname;
+	if (!BROWSER_CORS_PATHS.has(path) || !req.headers.has("origin") || (req.method !== "POST" && req.method !== "OPTIONS")) return route(req, ctx, ectx, head);
+	if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: {
+		...BROWSER_CORS_HEADERS,
+		"access-control-allow-methods": "POST",
+		"access-control-allow-headers": "authorization, content-type, a2a-version, a2a-extensions",
+		"access-control-max-age": "600",
+		"vary": "origin",
+	} });
+	const res = await route(req, ctx, ectx, head);
+	return res.status === 101 ? res : withBrowserCors(res);
+}
+
+async function route(req: Request, ctx: TenantContext, ectx: ExecutionContext, head = false): Promise<Response> {
 	if (req.method === "HEAD") return emptyHead(await handle(new Request(req.url, { method: "GET", headers: req.headers }), ctx, ectx, true));
 	const url = new URL(req.url);
 	const path = url.pathname;
