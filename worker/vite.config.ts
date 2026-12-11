@@ -1,6 +1,6 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig } from "vite";
-import { applyLandingTheme, applyWorkerTheme } from "./theme-build.mjs";
+import { applyLandingTheme, applySocialCardTheme, applyWorkerTheme } from "./theme-build.mjs";
 
 export default defineConfig({
 	environments: { ssr: { build: { sourcemap: true } } },
@@ -10,7 +10,8 @@ export default defineConfig({
 			enforce: "pre",
 			transform(_code, id) {
 				const next = applyWorkerTheme(id, process.env.WORKER_THEME)
-					?? applyLandingTheme(id, process.env.WORKER_LANDING_THEME, process.env.WORKER_BRAND);
+					?? applyLandingTheme(id, process.env.WORKER_LANDING_THEME, process.env.WORKER_BRAND)
+					?? applySocialCardTheme(id, process.env.WORKER_SOCIAL_CARD);
 				return next ? { code: next, map: null } : null;
 			},
 		},

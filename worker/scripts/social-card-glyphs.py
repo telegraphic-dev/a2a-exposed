@@ -5,11 +5,19 @@ Dev-only. Needs Pillow and the JetBrains Mono (SIL OFL 1.1) Latin WOFF2 files at
 
   python3 -I worker/scripts/social-card-glyphs.py <dir with jetbrains-mono-latin-{500,700}-normal.woff2>
 
+With --theme it writes a whole card theme for WORKER_SOCIAL_CARD instead (see docs/self-hosting.md):
+
+  python3 -I worker/scripts/social-card-glyphs.py --theme <card.config.json> <out.json>
+
+The config names a 1200x630 base PNG, the prompt font (monospaced), the footer font, and where they go; paths are
+relative to the config file. Fields: design, image, promptFont, sizes, centerY, box, lineX, lineRight, text,
+address, footer {font, size, tracking, x, y, height, text}, footerClear, footerColor.
+
 Sizes and positions match the shared card (`og-card-v1.png`): the prompt line is 700 at 30px with its origin
 at x=117, and the footer is 500 at 17px with 0.75px tracking at (89, 545). Only alpha masks are stored; the
 Worker colours them at render time.
 """
-import base64, os, sys, zlib
+import base64, io, json, os, sys, zlib
 from PIL import Image, ImageDraw, ImageFont
 
 # Hostname characters, the ellipsis for very long addresses, and the "Connect to " words.
@@ -20,7 +28,7 @@ CENTER_Y = 371.4  # x-height centre of the prompt line; fitted pixel-for-pixel t
 FOOTER_OFF = "New connection requests are turned off."
 
 
-def glyph_set(font_path, size):
+def glyph_set(font_path, size, center_y=CENTER_Y):
 	font = ImageFont.truetype(font_path, size)
 	adv = round(font.getlength("a"))
 	assert abs(font.getlength("a") - adv) < 1e-6, "advance must be an integer"
@@ -30,7 +38,7 @@ def glyph_set(font_path, size):
 	# Centre the x-height band ("x" ink) on CENTER_Y, like the shared card's line.
 	_, top, _, bottom = font.getbbox("x", anchor="ls")
 	baseline = PAD + ascent
-	top_y = round(CENTER_Y - (top + bottom) / 2 - baseline)  # canvas y where the cell's row 0 lands
+	top_y = round(center_y - (top + bottom) / 2 - baseline)  # canvas y where the cell's row 0 lands
 	masks = bytearray()
 	for ch in CHARS:
 		cell = Image.new("L", (width, height), 0)
@@ -39,20 +47,64 @@ def glyph_set(font_path, size):
 	return {"size": size, "advance": adv, "width": width, "height": height, "top": top_y, "masks": bytes(masks)}
 
 
-def footer_mask(font_path):
+def footer_mask(font_path, size=17, tracking=0.75, x=89, y=545, height=30, text=FOOTER_OFF, mono=True):
 	# Whole-pixel glyph positions with hinting matched the browser-rendered card more closely than supersampling.
-	font = ImageFont.truetype(font_path, 17)
-	adv = font.getlength("a") + 0.75
-	width = int(len(FOOTER_OFF) * adv) + 2 * PAD
-	height = 30
+	font = ImageFont.truetype(font_path, size)
+	if mono:
+		adv = font.getlength("a") + tracking
+		width = int(len(text) * adv) + 2 * PAD
+	else:
+		width = int(font.getlength(text) + tracking * len(text)) + 2 * PAD
 	img = Image.new("L", (width, height), 0)
 	draw = ImageDraw.Draw(img)
-	for i, ch in enumerate(FOOTER_OFF):
-		draw.text((PAD + i * adv, 0), ch, font=font, fill=255)
-	return {"x": 89 - PAD, "y": 545, "width": width, "height": height, "mask": img.tobytes()}
+	if mono:
+		for i, ch in enumerate(text):
+			draw.text((PAD + i * adv, 0), ch, font=font, fill=255)
+	else:
+		pos = PAD
+		for ch in text:
+			draw.text((pos, 0), ch, font=font, fill=255)
+			pos += font.getlength(ch) + tracking
+	return {"x": x - PAD, "y": y, "width": width, "height": height, "mask": img.tobytes()}
+
+
+def theme(config_path, out_path):
+	"""Whole social card theme for WORKER_SOCIAL_CARD; the Worker build checks it again."""
+	with open(config_path) as f:
+		c = json.load(f)
+	here = os.path.dirname(os.path.abspath(config_path))
+	rel = lambda p: os.path.join(here, p)
+	sets = [glyph_set(rel(c["promptFont"]), s, c["centerY"]) for s in c["sizes"]]
+	ft = c["footer"]
+	footer = footer_mask(rel(ft["font"]), ft["size"], ft.get("tracking", 0), ft["x"], ft["y"], ft["height"], ft.get("text", FOOTER_OFF), mono=False)
+	img = Image.open(rel(c["image"])).convert("RGB")
+	assert img.size == (1200, 630), "the base image must be 1200x630"
+	png = io.BytesIO()
+	img.save(png, "PNG", optimize=True)
+	blob = b"".join(s["masks"] for s in sets) + footer["mask"]
+	out = {
+		"design": c["design"],
+		"image": base64.b64encode(png.getvalue()).decode(),
+		"box": c["box"], "lineX": c["lineX"], "lineRight": c["lineRight"],
+		"text": c["text"], "address": c["address"],
+		"footerClear": c["footerClear"], "footerColor": c["footerColor"],
+		"glyphs": {
+			"chars": CHARS,
+			"sets": [{k: s[k] for k in ("size", "advance", "width", "height", "top")} for s in sets],
+			"pad": PAD,
+			"footerOff": {k: footer[k] for k in ("x", "y", "width", "height")},
+			"masks": base64.b64encode(zlib.compress(blob, 9)).decode(),
+		},
+	}
+	with open(out_path, "w") as f:
+		json.dump(out, f, ensure_ascii=False)
+		f.write("\n")
+	print(out_path, len(png.getvalue()), "byte image,", len(blob), "bytes of masks raw")
 
 
 def main():
+	if sys.argv[1] == "--theme":
+		return theme(sys.argv[2], sys.argv[3])
 	fonts = sys.argv[1]
 	bold = os.path.join(fonts, "jetbrains-mono-latin-700-normal.woff2")
 	medium = os.path.join(fonts, "jetbrains-mono-latin-500-normal.woff2")
