@@ -5,8 +5,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PAGE_STYLE, pageStyle } from "../src/theme.ts";
-import { landingPage, pageShell } from "../src/pairing.ts";
-import { applyLandingTheme, applyWorkerTheme, assertBrand, assertInlineCss, cssForChecks, landingThemeModule } from "../theme-build.mjs";
+import { landingHeaders, landingPage, pageHeaders, pageShell } from "../src/pairing.ts";
+import { applyFavicon, applyLandingTheme, applyWorkerTheme, assertBrand, assertFavicon, assertInlineCss, cssForChecks, landingThemeModule } from "../theme-build.mjs";
+import { FAVICON_SVG } from "../src/favicon.ts";
 
 test("the neutral theme is inlined once and loads nothing", () => {
 	assert.equal(pageStyle(), PAGE_STYLE);
@@ -129,4 +130,60 @@ test("a themed module exports the brand and the style", async () => {
 	const mod = await import(path.join(dir, "landing-theme.mjs"));
 	assert.equal(mod.BRAND, "String Phone");
 	assert.equal(mod.LANDING_STYLE, "body{color:#1c1f26}");
+});
+
+const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M9 24v28h25V24z" fill="#A9BACF" stroke="#1C1F26"/></svg>';
+
+test("pages link no icon and allow no images unless WORKER_FAVICON is set", () => {
+	assert.equal(FAVICON_SVG, "");
+	assert.equal(pageShell("Inbox", "n", "<p>x</p>").includes('rel="icon"'), false);
+	assert.doesNotMatch(pageHeaders("n")["content-security-policy"], /img-src/);
+	assert.doesNotMatch(landingHeaders("n")["content-security-policy"], /img-src/);
+	assert.equal(applyFavicon("/work/src/favicon.ts", undefined), null);
+});
+
+test("WORKER_FAVICON accepts a plain SVG drawing and refuses anything that could run or load", () => {
+	assert.equal(assertFavicon(`\uFEFF${ICON}\n`), ICON);
+	assert.equal(assertFavicon(`<?xml version="1.0" encoding="UTF-8"?>\n${ICON}`).endsWith("</svg>"), true);
+	const bad: [string, RegExp][] = [
+		["", /empty/],
+		["<div></div>", /not one SVG/],
+		[ICON + ICON, /not one SVG/],
+		["x".repeat(16385), /too large/],
+		[ICON.replace("<path", "<script>alert(1)</script><path"), /not allowed/],
+		[ICON.replace("<path", "<foreignObject></foreignObject><path"), /not allowed/],
+		[ICON.replace("<path", "<image href=\"https://example.com/a.png\"/><path"), /not allowed/],
+		[ICON.replace("<path", "<style>path{fill:red}</style><path"), /not allowed/],
+		[ICON.replace("<path", "<animate attributeName=\"x\"/><path"), /not allowed/],
+		[ICON.replace("<path ", '<path onload="alert(1)" '), /event handler/],
+		[ICON.replace("<path ", '<path xlink:href="#a" '), /link/],
+		[ICON.replace('fill="#A9BACF"', 'fill="url(https://example.com/x)"'), /loads a resource/],
+		[ICON.replace('fill="#A9BACF"', 'style="fill:url(#g)"'), /loads a resource/],
+		['<!DOCTYPE svg [<!ENTITY x "y">]>' + ICON, /not one SVG/],
+		[ICON.replace("<path", "<!-- c --><path"), /doctype, entity, comment/],
+	];
+	for (const [svg, why] of bad) assert.throws(() => assertFavicon(svg), why, svg.slice(0, 60));
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "favicon-"));
+	const file = path.join(dir, "favicon.svg");
+	fs.writeFileSync(file, ICON);
+	assert.match(applyFavicon("/work/src/favicon.ts", file) || "", /^export const FAVICON_SVG = "<svg /);
+	assert.equal(applyFavicon("/work/src/theme.ts", file), null);
+	assert.throws(() => applyFavicon("/work/src/favicon.ts", path.join(dir, "missing.svg")), /WORKER_FAVICON could not be read/);
+	fs.writeFileSync(file, "<svg><script/></svg>");
+	assert.throws(() => applyFavicon("/work/src/favicon.ts", file), /WORKER_FAVICON was refused/);
+});
+
+test("with WORKER_FAVICON, pages link /favicon.svg and their CSP allows same-origin images only", async () => {
+	const src = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "favicon-src-")), "src");
+	fs.cpSync(new URL("../src", import.meta.url), src, { recursive: true });
+	const dir = path.dirname(src);
+	fs.writeFileSync(path.join(dir, "favicon.svg"), ICON);
+	fs.writeFileSync(path.join(src, "favicon.ts"), applyFavicon(path.join(src, "favicon.ts"), path.join(dir, "favicon.svg")) || "");
+	const themed = await import(path.join(src, "pairing.ts"));
+	const link = '<link rel="icon" href="/favicon.svg" type="image/svg+xml">';
+	assert.ok(themed.pageShell("Inbox", "n", "<p>x</p>").includes(link));
+	assert.ok(themed.landingPage({ name: "Alice", base: "https://alice.example.com", versions: [], skills: [], pairing: true, proxy: false }, "n").includes(link));
+	for (const csp of [themed.pageHeaders("n")["content-security-policy"], themed.landingHeaders("n")["content-security-policy"]]) {
+		assert.match(csp, /^default-src 'none'; img-src 'self'; style-src 'nonce-n';/);
+	}
 });

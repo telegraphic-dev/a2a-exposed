@@ -6,6 +6,7 @@ import { OWNER_TRUST_OPTIONS, currentTrustFields, readPeerTrust, trustFields, va
 import * as PeerWake from "./peer-wake-policy.ts";
 import { messageEventTarget, messageEventIdentity, messageEventStatement, flushMessageEvents, taskReplyEventIdentity, taskReplyEventStatements } from "./message-events.ts";
 import { SOCIAL_CARD_THEME } from "./social-card-theme.ts";
+import { FAVICON_SVG } from "./favicon.ts";
 import { SOCIAL_CARD_PATH, cardLayout, socialCardKey, socialCardPng } from "./social-card.ts";
 import { LANDING_WEBMCP_SCRIPT } from "./landing-webmcp.ts";
 // a2a-exposed Worker: public A2A endpoint (JSON-RPC; A2A 1.0 primary, 0.3 compatible),
@@ -5713,6 +5714,11 @@ async function handle(req: Request, ctx: TenantContext, ectx: ExecutionContext, 
 		if (req.method === "GET" && path.startsWith("/.well-known/agent-skills/")) return skillsDoc(ctx, path);
 		if (req.method === "GET" && path === "/.well-known/ai-catalog.json") return await discoveryDoc(ctx, "ard");
 		if (req.method === "GET" && path === "/.well-known/api-catalog") return await discoveryDoc(ctx, "catalog");
+		if ((req.method === "GET" || req.method === "HEAD") && path === "/favicon.svg" && FAVICON_SVG) return new Response(req.method === "HEAD" ? null : FAVICON_SVG, { headers: {
+			"content-type": "image/svg+xml; charset=utf-8", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff",
+			// Opened on its own, the icon still runs no script and loads nothing.
+			"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+		} });
 		if (req.method === "GET" && path === "/og-card-v1.png") return new Response(Uint8Array.from(atob(SOCIAL_CARD_THEME.image), c => c.charCodeAt(0)), { headers: {
 			"content-type": "image/png", "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff",
 		} });

@@ -100,6 +100,7 @@ test("self-hosted agents keep the shared card and do not serve per-agent cards",
 	const env: WorkerBindings = { DB: d1(new URL("../migrations/", import.meta.url)), PUBLIC_URL: BASE, AGENT_NAME: "Alice" };
 	const call = (r: Request) => worker.fetch(r, env, execution);
 	assert.equal(ogImage(await html(call)), BASE + "/og-card-v1.png");
+	assert.notEqual((await call(new Request(`${BASE}/favicon.svg`))).status, 200, "no icon without WORKER_FAVICON");
 	// A themed build links /og-card-v1.png?design=<design>; the query does not change what is served.
 	const themed = await call(new Request(`${BASE}/og-card-v1.png?design=brand-1`));
 	assert.equal(themed.status, 200);
