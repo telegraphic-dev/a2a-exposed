@@ -99,10 +99,13 @@ test("tenant domains: list, host match and directory labels", () => {
 	assert.equal(tenantFromHost("abcd.example.org", domains), null);
 	assert.equal(tenantFromHost("example.net", domains), null);
 	assert.equal(directoryLabel("abcd", "example.com", domains), "abcd", "the first domain keeps the bare name");
-	assert.equal(directoryLabel("abcd", "example.net", domains), "abcd@example.net");
+	assert.equal(directoryLabel("abcd", "example.net", domains), "abcd.example.net", "another domain uses the host");
 	assert.deepEqual(parseDirectoryLabel("abcd"), { name: "abcd", domain: "" });
-	assert.deepEqual(parseDirectoryLabel("abcd@example.net"), { name: "abcd", domain: "example.net" });
+	assert.deepEqual(parseDirectoryLabel("abcd.example.net"), { name: "abcd", domain: "example.net" });
+	assert.deepEqual(parseDirectoryLabel("abcd.agents.example.com"), { name: "abcd", domain: "agents.example.com" }, "the first dot ends the name");
+	assert.deepEqual(parseDirectoryLabel("abcd@example.net"), { name: "abcd", domain: "example.net" }, "the unreleased form still reads");
+	assert.equal(parseDirectoryLabel("abcd."), null);
 	assert.equal(parseDirectoryLabel("abcd@"), null);
-	assert.equal(parseDirectoryLabel("ab@example.net"), null);
-	assert.equal(parseDirectoryLabel("abcd@bad_domain"), null);
+	assert.equal(parseDirectoryLabel("ab.example.net"), null);
+	assert.equal(parseDirectoryLabel("abcd.bad_domain"), null);
 });

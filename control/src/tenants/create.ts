@@ -9,7 +9,7 @@ import { sealWakeSecrets } from "./wake-secrets.ts";
 export interface CreatedTenant {
 	id: string;
 	name: string;
-	/** Name on the first tenant domain, `<name>@<domain>` on another one. Owner routes take this. */
+	/** Name on the first tenant domain, the host `<name>.<domain>` on another one. Owner routes take this. */
 	label: string;
 	status: string;
 	region: string;
@@ -240,7 +240,7 @@ export async function createTenant(
 
 /**
  * `domain` is the deployment's first tenant domain. An agent created on another domain uses that one, and its
- * `label` (`<name>@<domain>`) is what the owner routes take in place of the name.
+ * `label` (`<name>.<domain>` off the first domain) is what the owner routes take in place of the name.
  */
 export async function listTenants(db: Sql, accountId: string, domain?: string): Promise<{ id: string; name: string; label: string; domain: string; status: string; region: string; publicUrl: string | null; version: number; createdAt: string }[]> {
 	const listed = await db.prepare(
