@@ -612,18 +612,19 @@ function routeStatus(entry: DirectoryEntry): Response | null {
 export default {
 	async fetch(req: Request<unknown, IncomingRequestCfProperties>, env: WorkerBindings, ectx: ExecutionContext): Promise<Response> {
 		if (!hostedOn(env)) return worker.fetch(req, env, ectx);
-		const domains = parseGates(env).gates.tenantDomains;
+		const { tenantDomains: domains, browserPlayground, dataRegion } = parseGates(env).gates;
+		const earlyResponse = (response: Response) => browserPlayground ? browserCorsEarly(req, response) : response;
 		const hit = tenantFromHost(new URL(req.url).hostname, domains);
-		if (!hit || !env.TENANT_DIRECTORY) return browserCorsEarly(req, notFound());
+		if (!hit || !env.TENANT_DIRECTORY) return earlyResponse(notFound());
 		// The same name under another tenant domain is a different agent with its own directory key.
 		const name = directoryLabel(hit.name, hit.domain, domains);
 		const entry = await lookupDirectory(env.TENANT_DIRECTORY, name);
-		if (!entry) return browserCorsEarly(req, notFound());
+		if (!entry) return earlyResponse(notFound());
 		// Pin once, including for a suspended or deleted row, so a later DATA_REGION change cannot move the object.
-		const pinned = await pinDirectoryRegion(env.TENANT_DIRECTORY, name, entry, parseGates(env).gates.dataRegion);
-		if (!pinned) return browserCorsEarly(req, unavailable());
+		const pinned = await pinDirectoryRegion(env.TENANT_DIRECTORY, name, entry, dataRegion);
+		if (!pinned) return earlyResponse(unavailable());
 		const early = routeStatus(pinned);
-		if (early) return browserCorsEarly(req, early);
+		if (early) return earlyResponse(early);
 		const region = tenantRegion(pinned);
 		const ns = namespaceForRegion(env.TENANT_DO, region);
 		// The spike carried the tenant row on this header. Drop it so a client cannot supply config.

@@ -206,6 +206,8 @@ export interface FeatureGates {
 	 * Any other combination, including TENANCY=host alone, keeps the single-inbox path on env.DB.
 	 */
 	hostedStorage: boolean;
+	/** The hosted browser playground follows the staging rollout. */
+	browserPlayground: boolean;
 	quotas: boolean;
 	usageSink: "" | "d1";
 	wakeTargetPolicy: "" | "public-https";
@@ -377,6 +379,7 @@ export function parseGates(env: WorkerBindings): ParsedGates {
 		gates: {
 			tenancy,
 			hostedStorage: tenancy === "host" && !!env.TENANT_DO,
+			browserPlayground: env.SITE_ENV === "staging",
 			quotas: env.QUOTAS === "on",
 			usageSink: env.USAGE_SINK === "d1" ? "d1" : "",
 			wakeTargetPolicy: env.WAKE_TARGET_POLICY === "public-https" ? "public-https" : "",

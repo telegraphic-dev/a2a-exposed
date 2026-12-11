@@ -9,7 +9,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { VERSION } from "../src/version.ts";
-import worker from "../src/index.ts";
+import worker, { dispatch } from "../src/index.ts";
+import { hostedTenantContext } from "../src/tenancy.ts";
 import { sha256 } from "../src/a2a.ts";
 import { pairingOwnershipProof } from "../src/pairing-ownership.ts";
 import { sealWakeSecrets } from "../src/wake-secrets.ts";
@@ -126,6 +127,21 @@ test("gates unset: the hosted entry matches the self-host handler, including TEN
 	assert.match(again.token ?? "", /^a2aow_/);
 });
 
+test("the hosted production context keeps browser pairing and RPC same-origin", async () => {
+	const publicUrl = "https://agent.example.com";
+	const ctx = hostedTenantContext({ TENANCY: "host", SITE_ENV: "production" } as never, {
+		id: "production-fixture", db: d1(MIGRATIONS), publicUrl,
+		config: { DISCOVERY_DOCS_ORIGIN: "https://playground.example.net" },
+	});
+	const headers = { origin: "https://playground.example.net" };
+	const preflight = await dispatch(new Request(publicUrl + "/oauth/device_authorization", { method: "OPTIONS", headers }), ctx, ectx as never);
+	assert.notEqual(preflight.status, 204);
+	assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+	const landing = await dispatch(new Request(publicUrl, { headers: { accept: "text/html" } }), ctx, ectx as never);
+	assert.equal(landing.status, 200);
+	assert.doesNotMatch(await landing.text(), /try-playground/);
+});
+
 test("per-tenant SQLite: directory, config push, and isolation", async (t) => {
 	const mf = await start({
 		bindings: {
@@ -134,6 +150,8 @@ test("per-tenant SQLite: directory, config push, and isolation", async (t) => {
 			TENANT_SECRETS_KEY: "platform-secret",
 			OWNER_TOKEN: "platform-owner",
 			DATA_REGION: "",
+			SITE_ENV: "staging",
+			DISCOVERY_DOCS_ORIGIN: "https://playground.example.net",
 		},
 		kvNamespaces: { TENANT_DIRECTORY: "tenants" },
 		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
@@ -196,6 +214,11 @@ test("per-tenant SQLite: directory, config push, and isolation", async (t) => {
 
 	assert.deepEqual(await (await mf.dispatchFetch("https://alice.example.com/health")).json(),
 		{ ok: true, version: VERSION, publicUrl: "https://alice.example.com", mode: "inbox", mcp: true });
+	const aliceLanding = await mf.dispatchFetch("https://alice.example.com/", { headers: { accept: "text/html" } });
+	assert.match(await aliceLanding.text(), /https:\/\/playground\.example\.net\/playground\?to=https%3A%2F%2Falice\.example\.com/);
+	const alicePreflight = await mf.dispatchFetch("https://alice.example.com/a2a", { method: "OPTIONS", headers: browser });
+	assert.equal(alicePreflight.status, 204);
+	assert.equal(alicePreflight.headers.get("access-control-allow-origin"), "*");
 
 	const card = async (name: string, headers?: HeadersInit) => (await mf.dispatchFetch(`https://${name}.example.com/.well-known/agent-card.json`, { headers })).json() as Promise<{ name: string }>;
 	const aliceCard = await mf.dispatchFetch("https://alice.example.com/.well-known/agent-card.json");
