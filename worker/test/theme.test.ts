@@ -5,8 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PAGE_STYLE, pageStyle } from "../src/theme.ts";
-import { pageShell } from "../src/pairing.ts";
-import { applyWorkerTheme, assertInlineCss, cssForChecks } from "../theme-build.mjs";
+import { landingPage, pageShell } from "../src/pairing.ts";
+import { applyLandingTheme, applyWorkerTheme, assertBrand, assertInlineCss, cssForChecks, landingThemeModule } from "../theme-build.mjs";
 
 test("the neutral theme is inlined once and loads nothing", () => {
 	assert.equal(pageStyle(), PAGE_STYLE);
@@ -92,4 +92,41 @@ test("the resource check decodes escapes and keeps strings and comments closed",
 	assert.equal(/url\s*\(/i.test(cssForChecks("a{content:\"url(https://example.com/a.png)\"}")), false);
 	assert.match(cssForChecks("a{\"/*\";background:url(https://example.com/a.png)}"), /url\(https:\/\/example.com\/a.png\)/);
 	assert.match(cssForChecks("color:\\23 222"), /color:#222/);
+});
+
+test("the agent page keeps its own look unless WORKER_LANDING_THEME or WORKER_BRAND is set", async () => {
+	const { LANDING_STYLE, BRAND } = await import("../src/landing-theme.ts");
+	assert.equal(LANDING_STYLE, "");
+	assert.equal(BRAND, "");
+	const html = landingPage({ name: "Alice", base: "https://alice.example.com", versions: [], skills: [], pairing: true, proxy: false }, "n-1");
+	assert.match(html, /<a class="brand" href="https:\/\/a2a\.exposed">a2a\.exposed<span aria-hidden="true">_<\/span><\/a>/);
+	assert.equal((html.match(/<style/g) || []).length, 1);
+	assert.equal(applyLandingTheme("/work/src/landing-theme.ts", undefined, undefined), null);
+});
+
+test("WORKER_LANDING_THEME appends inline CSS and WORKER_BRAND names the header", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "landing-theme-"));
+	const file = path.join(dir, "landing.css");
+	fs.writeFileSync(file, ":root{--bg:#fdfcfa;color-scheme:light}");
+	const next = applyLandingTheme("/work/src/landing-theme.ts", file, "String Phone") || "";
+	assert.match(next, /export const LANDING_STYLE = ":root\{--bg:#fdfcfa;color-scheme:light\}";/);
+	assert.match(next, /export const BRAND = "String Phone";/);
+	assert.match(applyLandingTheme("/work/src/landing-theme.ts", undefined, "String Phone") || "", /LANDING_STYLE = "";/);
+	assert.match(applyLandingTheme("/work/src/landing-theme.ts", file, undefined) || "", /BRAND = "";/);
+	assert.equal(applyLandingTheme("/work/src/theme.ts", file, "String Phone"), null);
+	assert.equal(applyWorkerTheme("/work/src/landing-theme.ts", file), null);
+	fs.writeFileSync(file, "body{background:url(https://example.com/a.png)}");
+	assert.throws(() => applyLandingTheme("/work/src/landing-theme.ts", file, undefined), /WORKER_LANDING_THEME was refused/);
+	assert.throws(() => applyLandingTheme("/work/src/landing-theme.ts", path.join(dir, "missing.css"), undefined), /WORKER_LANDING_THEME could not be read/);
+	for (const bad of ["<b>x</b>", "a\nb", "x".repeat(41), "Tom & Jerry", '"quoted"'])
+		assert.throws(() => applyLandingTheme("/work/src/landing-theme.ts", undefined, bad), /WORKER_BRAND was refused/);
+	assert.equal(assertBrand("  String Phone "), "String Phone");
+});
+
+test("a themed module exports the brand and the style", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "landing-theme-"));
+	fs.writeFileSync(path.join(dir, "landing-theme.mjs"), landingThemeModule("body{color:#1c1f26}", "String Phone"));
+	const mod = await import(path.join(dir, "landing-theme.mjs"));
+	assert.equal(mod.BRAND, "String Phone");
+	assert.equal(mod.LANDING_STYLE, "body{color:#1c1f26}");
 });

@@ -138,6 +138,56 @@ export function themeModule(css) {
 	return `export const PAGE_STYLE = ${JSON.stringify(safe)};\nexport function pageStyle(): string {\n\treturn PAGE_STYLE;\n}\n`;
 }
 
+const MAX_BRAND = 40;
+
+/** Plain-text brand name for the agent page header: one line, printable, at most 40 characters. */
+export function assertBrand(value) {
+	const text = String(value).trim();
+	if (!text) throw new Error("the brand is empty");
+	if (text.length > MAX_BRAND) throw new Error("the brand is too long");
+	if (/[\u0000-\u001f\u007f<>&"'`]/.test(text)) throw new Error("the brand has a character that is not allowed");
+	return text;
+}
+
+/** Module source with the same exports as `src/landing-theme.ts`. */
+export function landingThemeModule(css, brand) {
+	const style = css === undefined ? "" : assertInlineCss(css);
+	const name = brand === undefined ? "" : assertBrand(brand);
+	return `export const LANDING_STYLE = ${JSON.stringify(style)};\nexport const BRAND = ${JSON.stringify(name)};\n`;
+}
+
+/**
+ * Replacement for `src/landing-theme.ts` when `file` or `brand` is set. Null leaves the empty module in place.
+ * @param {string} id
+ * @param {string | undefined} file
+ * @param {string | undefined} brand
+ */
+export function applyLandingTheme(id, file, brand) {
+	if (!file && !brand) return null;
+	const clean = id.split("?")[0].replaceAll("\\", "/");
+	if (!clean.endsWith("/src/landing-theme.ts")) return null;
+	let css;
+	if (file) {
+		try {
+			css = fs.readFileSync(path.resolve(file), "utf8");
+		} catch {
+			throw new Error("WORKER_LANDING_THEME could not be read");
+		}
+		try {
+			assertInlineCss(css);
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : "the theme was refused";
+			throw new Error(`WORKER_LANDING_THEME was refused (${reason})`);
+		}
+	}
+	try {
+		return landingThemeModule(css, brand || undefined);
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : "the brand was refused";
+		throw new Error(`WORKER_BRAND was refused (${reason})`);
+	}
+}
+
 /**
  * Replacement for `src/theme.ts` when `file` is set. Null leaves the neutral module in place.
  * @param {string} id
