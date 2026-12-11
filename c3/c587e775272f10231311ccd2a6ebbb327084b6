@@ -1,0 +1,19 @@
+worker/src/mcp-portable-skills-catalog.json
+  s_5c6c40be684c7d::t_f2c821df6eee8d 11,19,72,80,117,126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c3c587e775272f10231311ccd2a6ebbb327084b6",
+  "prompts": {},
+  "sessions": {
+    "s_5c6c40be684c7d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f22-7e3a-7920-9797-5daa8db8b10b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
