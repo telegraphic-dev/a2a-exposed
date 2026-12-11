@@ -3,6 +3,8 @@ import { safetyEmojiFromHex } from "./safety-emoji.ts";
 import { b64urlDecode, b64urlEncode, canonicalCardUrl } from "./address.ts";
 export const SEALED_URI = "https://a2a.exposed/ext/sealed/v1";
 export const SEALED_KEY_SETTING = "sealed_public_bundle";
+/** The only suite v1 accepts. A post-quantum suite needs a new extension URI and version (docs/quantum-readiness.md); never accept it here as v1. */
+export const SEALED_SUITE = "HPKE-X25519-SHA256-ChaCha20Poly1305";
 export function canonical(value: any): string {
  if (value === null || typeof value !== "object") return JSON.stringify(value);
  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
@@ -31,7 +33,7 @@ export async function requestSafetyCode(r: { sealed_requester?: unknown; sealed_
 export async function verifyPublicBundle(value: any, cardUrl?: string): Promise<any> {
  const bad = () => { throw Error("invalid sealed public bundle"); };
  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== "cardUrl,encryptionKey,identityKey,keyId,notBefore,signature,suite,v") bad();
- if (value.v !== 1 || value.suite !== "HPKE-X25519-SHA256-ChaCha20Poly1305" || canonicalCardUrl(value.cardUrl) !== value.cardUrl || cardUrl && value.cardUrl !== cardUrl) bad();
+ if (value.v !== 1 || value.suite !== SEALED_SUITE || canonicalCardUrl(value.cardUrl) !== value.cardUrl || cardUrl && value.cardUrl !== cardUrl) bad();
  for (const k of ["identityKey", "encryptionKey", "keyId", "signature"]) {
   const bytes = b64urlDecode(value[k]);
   if (!bytes || bytes.length !== (k === "signature" ? 64 : 32) || b64urlEncode(bytes) !== value[k]) bad();
@@ -59,7 +61,7 @@ export async function verifyMessage(message: any, requester: any, responder: any
  const part = message.parts[0];
  if (!exact(part, ["kind", "data", "metadata"]) || part.kind !== "data" || canonical(part.metadata) !== canonical({ [SEALED_URI]: { v: 1 } })) bad();
  const e = part.data;
- if (!exact(e, ["v", "suite", "header", "recipient", "sender", "signature"]) || e.v !== 1 || e.suite !== "HPKE-X25519-SHA256-ChaCha20Poly1305") bad();
+ if (!exact(e, ["v", "suite", "header", "recipient", "sender", "signature"]) || e.v !== 1 || e.suite !== SEALED_SUITE) bad();
  const h = e.header;
  if (!exact(h, ["from", "to", "contextId", "messageId", "taskId", "role", "state", "kind", "sentAt", "commitment"])) bad();
  const identity = (b: any) => ({ cardUrl: b.cardUrl, identityKey: b.identityKey, keyId: b.keyId });

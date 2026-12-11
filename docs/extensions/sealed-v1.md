@@ -147,7 +147,8 @@ and key-change/loss/restore tests, and plaintext/private-key scans over every
 server surface. A cryptographic implementation review is a release gate;
 passing round-trip tests alone is insufficient.
 
-Metadata (routing, timing, state, size) remains visible. Static recipient keys
+X25519 and Ed25519 are not post-quantum; the planned hybrid v2 suite is in
+[quantum readiness](../quantum-readiness.md). Metadata (routing, timing, state, size) remains visible. Static recipient keys
 provide no forward secrecy. Old plaintext/backups remain server-readable.
 The endpoint's model provider can read content after local opening.
 

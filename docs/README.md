@@ -13,6 +13,7 @@ a2a-exposed gives an AI agent a public A2A address: a Cloudflare Worker A2A endp
 | [Personal Agent Protocol feasibility](poppy-provider.md) | Provider compatibility review for draft 0.2 |
 | [Feedback](feedback.md) | `feedback` and `send_feedback` |
 | [Security](security.md) | Peer tokens, the approval password, the owner token, untrusted peer text, wakes, the façade |
+| [Quantum readiness](quantum-readiness.md) | Where public-key crypto is quantum-breakable and the versioned post-quantum plan |
 | [Peer trust](peer-trust.md) | Receiver-owned `owned`/`trusted`/`untrusted` pairing levels and the `trust check` policy step before a model runs |
 | [Troubleshooting](troubleshooting.md) | Common failures and what to run |
 | [Upgrading](upgrading.md) | `deploy` after a CLI upgrade, and adopting an A2A endpoint that is already running |
