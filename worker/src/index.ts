@@ -4306,7 +4306,8 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 	const nonce = P.randomB64();
 	const links = D.docsLinks(model.docs);
 	const page = P.landingPage({ name: model.name, description: model.description, card,
-		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself, playground: links.playground,
+		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
+		playground: ctx.gates.browserPlayground && model.docs !== D.DEFAULT_DOCS_ORIGIN ? links.playground : undefined,
 		socialImage: (await socialCardFor(ctx, model.pairing))?.url }, nonce);
 	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce), ...discovery } });
 }
@@ -5699,7 +5700,7 @@ export function browserCorsEarly(req: Request, res: Response): Response {
 }
 
 async function handle(req: Request, ctx: TenantContext, ectx: ExecutionContext, head = false): Promise<Response> {
-	if (!browserCorsRequest(req)) return route(req, ctx, ectx, head);
+	if ((ctx.mode === "host" && !ctx.gates.browserPlayground) || !browserCorsRequest(req)) return route(req, ctx, ectx, head);
 	if (req.method === "OPTIONS") return browserPreflight();
 	return withBrowserCors(await route(req, ctx, ectx, head));
 }
