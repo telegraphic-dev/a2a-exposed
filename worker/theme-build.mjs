@@ -1,6 +1,6 @@
 // Build-time check for WORKER_THEME. The Worker inlines the result in a nonce'd style block and
 // does not load a stylesheet, font, or image. Unsafe CSS is refused so the build stops.
-// Also checks WORKER_SOCIAL_CARD, the social card theme (see assertSocialCardTheme).
+// Also checks WORKER_SOCIAL_CARD, the social card theme (see assertSocialCardTheme), and WORKER_FAVICON (assertFavicon).
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -350,5 +350,94 @@ export function applySocialCardTheme(id, file) {
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : "the card was refused";
 		throw new Error(`WORKER_SOCIAL_CARD was refused (${reason})`);
+	}
+}
+
+// Page icon (WORKER_FAVICON): one small static SVG, served at /favicon.svg.
+const MAX_FAVICON = 16384;
+
+/**
+ * Checked SVG for `src/favicon.ts`: one `<svg>` root with drawing only. No script, event handler, link, external or
+ * embedded resource, entity, or CSS import, so the icon cannot run code or load anything even when opened directly.
+ * @param {string} svg
+ */
+export function assertFavicon(svg) {
+	if (typeof svg !== "string") throw new Error("the icon is not text");
+	const text = svg.replace(/^\uFEFF/, "").trim();
+	if (!text) throw new Error("the icon is empty");
+	if (text.length > MAX_FAVICON) throw new Error("the icon is too large");
+	if (!/^(?:<\?xml[^>]*\?>\s*)?<svg[\s>]/.test(text) || !/<\/svg>$/.test(text)) throw new Error("the icon is not one SVG element");
+	if (/<!|<\?(?!xml)/.test(text.replace(/^<\?xml[^>]*\?>/, ""))) throw new Error("the icon has a doctype, entity, comment or processing instruction");
+	if (/<\s*(script|foreignObject|image|use|a|iframe|object|embed|animate\w*|set|style|feImage)\b/i.test(text)) throw new Error("the icon has an element that is not allowed");
+	if (/\son\w+\s*=/i.test(text)) throw new Error("the icon has an event handler");
+	if (/\b(?:xlink:)?href\s*=/i.test(text)) throw new Error("the icon has a link");
+	if (/url\s*\(|@import|javascript:|data:/i.test(text)) throw new Error("the icon loads a resource");
+	if ((text.match(/<svg[\s>]/g) || []).length !== 1) throw new Error("the icon is not one SVG element");
+	assertWellFormedSvg(text.replace(/^<\?xml[^>]*\?>\s*/, ""));
+	return text;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XML_TAG = /<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[A-Za-z_:][\w.:-]*\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
+const XML_ATTR = /([A-Za-z_:][\w.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/g;
+const XML_TEXT = /^(?:[^<&]|&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)*$/;
+
+/**
+ * Walks the icon as XML: every tag closes in order, attributes are quoted and unique, text uses only the
+ * predefined entities, and the one root is `<svg>` in the SVG namespace (browsers draw nothing otherwise).
+ * Comments, doctypes and CDATA were refused before this runs.
+ * @param {string} xml the icon without its XML declaration
+ */
+function assertWellFormedSvg(xml) {
+	const open = [];
+	let i = 0, roots = 0;
+	while (i < xml.length) {
+		const lt = xml.indexOf("<", i);
+		const textEnd = lt < 0 ? xml.length : lt;
+		const between = xml.slice(i, textEnd);
+		if (!XML_TEXT.test(between) || (!open.length && between.trim())) throw new Error("the icon is not well-formed XML");
+		if (lt < 0) break;
+		XML_TAG.lastIndex = lt;
+		const tag = XML_TAG.exec(xml);
+		if (!tag) throw new Error("the icon is not well-formed XML");
+		const [whole, closing, name, attrs, selfClosing] = tag;
+		if (closing) {
+			if (attrs || selfClosing || open.pop() !== name) throw new Error("the icon is not well-formed XML");
+		} else {
+			const seen = new Map();
+			for (const [, key, dq, sq] of attrs.matchAll(XML_ATTR)) {
+				if (seen.has(key)) throw new Error("the icon is not well-formed XML");
+				seen.set(key, dq ?? sq);
+			}
+			if (!open.length) {
+				if (++roots > 1 || name !== "svg" || seen.get("xmlns") !== SVG_NS) throw new Error("the icon is not one SVG element");
+			}
+			if (!selfClosing) open.push(name);
+		}
+		i = lt + whole.length;
+	}
+	if (open.length || roots !== 1) throw new Error("the icon is not well-formed XML");
+}
+
+/**
+ * Replacement for `src/favicon.ts` when `file` is set. Null leaves pages without an icon.
+ * @param {string} id
+ * @param {string | undefined} file
+ */
+export function applyFavicon(id, file) {
+	if (!file) return null;
+	const clean = id.split("?")[0].replaceAll("\\", "/");
+	if (!clean.endsWith("/src/favicon.ts")) return null;
+	let svg;
+	try {
+		svg = fs.readFileSync(path.resolve(file), "utf8");
+	} catch {
+		throw new Error("WORKER_FAVICON could not be read");
+	}
+	try {
+		return `export const FAVICON_SVG = ${JSON.stringify(assertFavicon(svg))};\n`;
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : "the icon was refused";
+		throw new Error(`WORKER_FAVICON was refused (${reason})`);
 	}
 }

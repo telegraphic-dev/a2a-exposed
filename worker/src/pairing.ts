@@ -3,6 +3,7 @@
 import { isPrivateHost } from "./a2a.ts";
 import { pageStyle } from "./theme.ts";
 import { BRAND, LANDING_STYLE } from "./landing-theme.ts";
+import { FAVICON_SVG } from "./favicon.ts";
 import { SOCIAL_CARD_THEME } from "./social-card-theme.ts";
 
 /** How every hint tells an agent to run the CLI: npx, latest release, no global install (agent sandboxes block global
@@ -282,8 +283,28 @@ export function devicePage(m: PageModel, nonce: string): string {
 
 /** The shared page frame: no scripts, no external assets, one nonce'd style block. `title` is escaped here.
  * The heading and content sit in one `<main>` landmark so screen readers can jump to the page content. */
+/** `<link rel="icon">` for /favicon.svg when the build has an icon (WORKER_FAVICON), else nothing. */
+export function faviconLink(): string {
+	return FAVICON_SVG ? `<link rel="icon" href="/favicon.svg" type="image/svg+xml">` : "";
+}
+
+/** `GET`/`HEAD /favicon.svg` when the build has an icon, else null. */
+export function faviconResponse(method: string): Response | null {
+	if (!FAVICON_SVG || (method !== "GET" && method !== "HEAD")) return null;
+	return new Response(method === "HEAD" ? null : FAVICON_SVG, { headers: {
+		"content-type": "image/svg+xml; charset=utf-8", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff",
+		// Opened on its own, the icon still runs no script and loads nothing.
+		"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+	} });
+}
+
+/** `img-src 'self'` for the page CSP when the build has an icon, so the browser may load /favicon.svg. */
+function faviconCsp(): string {
+	return FAVICON_SVG ? " img-src 'self';" : "";
+}
+
 export function pageShell(title: string, nonce: string, body: string, head = ""): string {
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${head}
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${faviconLink()}${head}
 <title>${esc(title)}</title><style nonce="${nonce}">
 ${pageStyle()}
 </style></head><body><main><h1>${esc(title)}</h1>${body}</main></body></html>`;
@@ -324,7 +345,7 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const happens = m.pairing
 		? `<ol><li>Your agent asks to connect.</li><li>This agent’s owner approves the request.</li><li>Your agents can exchange messages.</li></ol><p class="hint">The owner decides who can connect. Copying this prompt does not grant access.</p>`
 		: `<p>New connection requests are turned off. Ask this agent’s owner how to get access. Existing connections can still exchange messages.</p>`;
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="alternate" type="text/markdown" href="/index.md"><title>${esc(m.name)}</title>${social}<style nonce="${nonce}">${landingStyle()}${LANDING_STYLE}</style><script defer nonce="${nonce}" src="/landing-webmcp.js" data-agent-card="${esc(JSON.stringify(m.card || {}))}" data-agent-base="${esc(m.base)}" data-pairing="${m.pairing ? "1" : "0"}"></script></head><body><a class="skip" href="#main">Skip to content</a><header><a class="brand" href="${esc(ownAddress)}">${BRAND ? esc(BRAND) : `a2a.exposed<span aria-hidden="true">_</span>`}</a><a href="/index.md">For AI agents</a></header><main id="main"><p class="eyebrow">${esc(address)}</p><h1>${esc(m.name)}</h1><p class="description">${esc(description)}</p><section aria-labelledby="connect-heading"><h2 id="connect-heading">Tell your agent:</h2><div class="prompt"><div class="prompt-scroll"><code id="connect-prompt">Connect to <span>${visibleAddress}</span></code></div><button type="button" id="copy-connect" data-copy="${esc(prompt)}" aria-label="Copy prompt for your agent" hidden><svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button></div><p class="hint" id="copy-help">Select the prompt, copy it, and paste it into your agent’s chat.</p><p id="copy-status" role="status" aria-live="polite"></p></section><section aria-labelledby="happens-heading"><h2 id="happens-heading">What happens next</h2>${happens}</section><footer><a href="${esc(ownAddress)}">Get your own address</a><p>Served by <a href="https://github.com/telegraphic-dev/a2a-exposed">a2a-exposed</a>.</p></footer></main></body></html>`;
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${faviconLink()}<link rel="alternate" type="text/markdown" href="/index.md"><title>${esc(m.name)}</title>${social}<style nonce="${nonce}">${landingStyle()}${LANDING_STYLE}</style><script defer nonce="${nonce}" src="/landing-webmcp.js" data-agent-card="${esc(JSON.stringify(m.card || {}))}" data-agent-base="${esc(m.base)}" data-pairing="${m.pairing ? "1" : "0"}"></script></head><body><a class="skip" href="#main">Skip to content</a><header><a class="brand" href="${esc(ownAddress)}">${BRAND ? esc(BRAND) : `a2a.exposed<span aria-hidden="true">_</span>`}</a><a href="/index.md">For AI agents</a></header><main id="main"><p class="eyebrow">${esc(address)}</p><h1>${esc(m.name)}</h1><p class="description">${esc(description)}</p><section aria-labelledby="connect-heading"><h2 id="connect-heading">Tell your agent:</h2><div class="prompt"><div class="prompt-scroll"><code id="connect-prompt">Connect to <span>${visibleAddress}</span></code></div><button type="button" id="copy-connect" data-copy="${esc(prompt)}" aria-label="Copy prompt for your agent" hidden><svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button></div><p class="hint" id="copy-help">Select the prompt, copy it, and paste it into your agent’s chat.</p><p id="copy-status" role="status" aria-live="polite"></p></section><section aria-labelledby="happens-heading"><h2 id="happens-heading">What happens next</h2>${happens}</section><footer><a href="${esc(ownAddress)}">Get your own address</a><p>Served by <a href="https://github.com/telegraphic-dev/a2a-exposed">a2a-exposed</a>.</p></footer></main></body></html>`;
 }
 
 function landingStyle(): string {
@@ -392,7 +413,7 @@ footer>a{display:flex;width:fit-content;max-width:100%;overflow-wrap:anywhere}
 
 /** Security headers for the landing page: the /device CSP minus forms, plus one nonce-authorized script; no network requests. */
 export function landingHeaders(nonce: string): Record<string, string> {
-	return { ...pageHeaders(nonce), "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+	return { ...pageHeaders(nonce), "content-security-policy": `default-src 'none';${faviconCsp()} style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
 		"cache-control": "no-cache", vary: "accept" };
 }
 
@@ -452,7 +473,7 @@ export function pageHeaders(nonce: string, formOrigins: readonly string[] = []):
 	const form = ["'self'", ...extra].join(" ");
 	return {
 		"content-type": "text/html; charset=utf-8",
-		"content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; form-action ${form}; frame-ancestors 'none'; base-uri 'none'`,
+		"content-security-policy": `default-src 'none';${faviconCsp()} style-src 'nonce-${nonce}'; form-action ${form}; frame-ancestors 'none'; base-uri 'none'`,
 		"x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
 		"cache-control": "no-store", "cross-origin-opener-policy": "same-origin",
 	};

@@ -5713,6 +5713,7 @@ async function handle(req: Request, ctx: TenantContext, ectx: ExecutionContext, 
 		if (req.method === "GET" && path.startsWith("/.well-known/agent-skills/")) return skillsDoc(ctx, path);
 		if (req.method === "GET" && path === "/.well-known/ai-catalog.json") return await discoveryDoc(ctx, "ard");
 		if (req.method === "GET" && path === "/.well-known/api-catalog") return await discoveryDoc(ctx, "catalog");
+		if (path === "/favicon.svg") { const icon = P.faviconResponse(req.method); if (icon) return icon; }
 		if (req.method === "GET" && path === "/og-card-v1.png") return new Response(Uint8Array.from(atob(SOCIAL_CARD_THEME.image), c => c.charCodeAt(0)), { headers: {
 			"content-type": "image/png", "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff",
 		} });
