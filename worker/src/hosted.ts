@@ -16,7 +16,7 @@ import { recordPairingOwnership, type PairingOwnershipAttestation } from "./pair
 import { relayFetch } from "./relay-routing.ts";
 import { httpRelayObject, httpRelayProfiles } from "./http-relay-routing.ts";
 import { DurableObject } from "cloudflare:workers";
-import worker, { cronFlush, dispatch, nextCronAt, onWakeWrite, runOwnerRpc } from "./index.ts";
+import worker, { browserCorsEarly, cronFlush, dispatch, nextCronAt, onWakeWrite, runOwnerRpc } from "./index.ts";
 import { accountIdOf, type OwnerRpcRequest, type OwnerRpcResult } from "./owner-rpc.ts";
 import { doSqlD1, migrateDo, type SqlStorageLike, type TxRunner } from "./storage.ts";
 import { MIGRATIONS } from "./migrations.ts";
@@ -614,16 +614,16 @@ export default {
 		if (!hostedOn(env)) return worker.fetch(req, env, ectx);
 		const domains = parseGates(env).gates.tenantDomains;
 		const hit = tenantFromHost(new URL(req.url).hostname, domains);
-		if (!hit || !env.TENANT_DIRECTORY) return notFound();
+		if (!hit || !env.TENANT_DIRECTORY) return browserCorsEarly(req, notFound());
 		// The same name under another tenant domain is a different agent with its own directory key.
 		const name = directoryLabel(hit.name, hit.domain, domains);
 		const entry = await lookupDirectory(env.TENANT_DIRECTORY, name);
-		if (!entry) return notFound();
+		if (!entry) return browserCorsEarly(req, notFound());
 		// Pin once, including for a suspended or deleted row, so a later DATA_REGION change cannot move the object.
 		const pinned = await pinDirectoryRegion(env.TENANT_DIRECTORY, name, entry, parseGates(env).gates.dataRegion);
-		if (!pinned) return unavailable();
+		if (!pinned) return browserCorsEarly(req, unavailable());
 		const early = routeStatus(pinned);
-		if (early) return early;
+		if (early) return browserCorsEarly(req, early);
 		const region = tenantRegion(pinned);
 		const ns = namespaceForRegion(env.TENANT_DO, region);
 		// The spike carried the tenant row on this header. Drop it so a client cannot supply config.

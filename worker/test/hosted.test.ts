@@ -158,6 +158,16 @@ test("per-tenant SQLite: directory, config push, and isolation", async (t) => {
 	await kv.put("tenant:paused", JSON.stringify({ id: "id-paused", status: "suspended", region: "", version: 1 }));
 	assert.equal((await mf.dispatchFetch("https://paused.example.com/health")).status, 403);
 	assert.deepEqual(await mf.listDurableObjectIds("TenantStore"), before, "suspended is answered from the directory");
+	// A browser client on another origin reads the early status instead of a CORS error; other paths stay same-origin.
+	const browser = { origin: "https://playground.example.net" };
+	const pausedRpc = await mf.dispatchFetch("https://paused.example.com/", { method: "POST", headers: { ...browser, "content-type": "application/json" }, body: "{}" });
+	assert.equal(pausedRpc.status, 403);
+	assert.equal(pausedRpc.headers.get("access-control-allow-origin"), "*");
+	const pausedPre = await mf.dispatchFetch("https://paused.example.com/oauth/token", { method: "OPTIONS", headers: { ...browser, "access-control-request-method": "POST" } });
+	assert.equal(pausedPre.status, 204);
+	assert.equal(pausedPre.headers.get("access-control-allow-methods"), "POST");
+	assert.equal((await mf.dispatchFetch("https://nope.example.com/a2a", { method: "POST", headers: browser, body: "{}" })).headers.get("access-control-allow-origin"), "*");
+	assert.equal((await mf.dispatchFetch("https://paused.example.com/health", { headers: browser })).headers.get("access-control-allow-origin"), null);
 
 	await kv.put("tenant:dave", JSON.stringify({ id: "id-dave", status: "active", region: "", version: 1 }));
 	assert.equal((await mf.dispatchFetch("https://dave.example.com/health")).status, 404);

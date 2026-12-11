@@ -1486,3 +1486,57 @@ test("F5 regression: concurrent wrong approval passwords on /device cannot race 
 	const locked = responses.filter((r) => r.status === 429).length;
 	assert.equal(locked, n - P.LIMITS.wrongPerCode, `expected ${n - P.LIMITS.wrongPerCode} 429 responses, got ${responses.map((r) => r.status).join(",")}`);
 });
+
+test("a browser page on another origin can pair and call A2A; owner and approval routes stay same-origin", async (t) => {
+	const s = setup(); t.after(s.restore);
+	const origin = "https://playground.example.net";
+	const pre = (path: string) => s.call("OPTIONS", path, { headers: { origin, "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type, a2a-version" } });
+	for (const path of ["/", "/a2a", "/a2a/v1", "/oauth/device_authorization", "/oauth/token"]) {
+		const p = await pre(path);
+		assert.equal(p.status, 204, path);
+		assert.equal(p.headers.get("access-control-allow-origin"), "*");
+		assert.equal(p.headers.get("access-control-allow-methods"), "POST");
+		assert.match(p.headers.get("access-control-allow-headers")!, /authorization/);
+		assert.equal(p.headers.get("access-control-allow-credentials"), null, "no credentials mode");
+	}
+	for (const path of ["/owner/peers", "/device", "/mcp", "/oauth/authorize", "/oauth/register", "/oauth/revoke"]) {
+		const p = await pre(path);
+		assert.notEqual(p.status, 204, path);
+		assert.equal(p.headers.get("access-control-allow-origin"), null, path);
+	}
+	const anon = await s.call("POST", "/", { json: { jsonrpc: "2.0", id: 1, method: "SendMessage", params: {} }, headers: { origin } });
+	assert.equal(anon.status, 401);
+	assert.equal(anon.headers.get("access-control-allow-origin"), "*");
+	assert.match(anon.headers.get("access-control-expose-headers")!, /www-authenticate/);
+	assert.match(anon.headers.get("access-control-expose-headers")!, /a2a-extensions/);
+	const d = await s.call("POST", "/oauth/device_authorization", { form: { client_name: "Browser playground" }, headers: { origin } });
+	assert.equal(d.status, 200, d.text);
+	assert.equal(d.headers.get("access-control-allow-origin"), "*");
+	const pending = await s.call("POST", "/oauth/token", { form: { grant_type: GRANT, device_code: d.data.device_code }, headers: { origin } });
+	assert.equal(pending.data.error, "authorization_pending");
+	assert.equal(pending.headers.get("access-control-allow-origin"), "*");
+	assert.equal((await s.owner("POST", `/owner/pairing/${d.data.user_code}/approve`)).status, 200);
+	const tok = await s.call("POST", "/oauth/token", { form: { grant_type: GRANT, device_code: d.data.device_code }, headers: { origin } });
+	assert.match(tok.data.access_token, /^a2aow_/);
+	const sent = await s.call("POST", "/", { json: { jsonrpc: "2.0", id: 2, method: "SendMessage", params: { message: { messageId: "m-1", role: "ROLE_USER", parts: [{ text: "hello from a browser" }] } } },
+		headers: { origin, authorization: `Bearer ${tok.data.access_token}`, "a2a-version": "1.0" } });
+	assert.equal(sent.status, 200, sent.text);
+	assert.equal(sent.headers.get("access-control-allow-origin"), "*");
+	const taskId = sent.data.result.task.id;
+	const got = await s.call("POST", "/a2a/v1", { json: { jsonrpc: "2.0", id: 3, method: "GetTask", params: { id: taskId } },
+		headers: { origin, authorization: `Bearer ${tok.data.access_token}`, "a2a-version": "1.0" } });
+	assert.equal(got.data.result.id, taskId);
+	assert.equal(got.headers.get("access-control-allow-origin"), "*");
+	const same = await s.call("POST", "/", { json: { jsonrpc: "2.0", id: 4, method: "GetTask", params: { id: taskId } }, headers: { authorization: `Bearer ${tok.data.access_token}` } });
+	assert.equal(same.headers.get("access-control-allow-origin"), null, "no Origin, no CORS headers");
+	const owner = await s.call("GET", "/owner/peers", { headers: { origin, authorization: "Bearer owner-secret" } });
+	assert.equal(owner.headers.get("access-control-allow-origin"), null);
+});
+
+test("the public agent page links the browser playground only while pairing is on", () => {
+	const base = { name: "Northwind", base: "https://northwind.example.com", versions: ["1.0"], skills: [], proxy: false, playground: "https://docs.example.com/playground" };
+	const on = P.landingPage({ ...base, pairing: true }, "n");
+	assert.match(on, /<p class="hint" id="try-playground">No agent at hand\? <a href="https:\/\/docs\.example\.com\/playground\?to=https%3A%2F%2Fnorthwind\.example\.com">Try this agent from your browser<\/a>\.<\/p>/);
+	assert.doesNotMatch(P.landingPage({ ...base, pairing: false }, "n"), /try-playground/);
+	assert.doesNotMatch(P.landingPage({ ...base, pairing: true, playground: "javascript:alert(1)" }, "n"), /try-playground/);
+});
