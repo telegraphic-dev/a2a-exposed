@@ -1508,6 +1508,7 @@ test("a browser page on another origin can pair and call A2A; owner and approval
 	assert.equal(anon.status, 401);
 	assert.equal(anon.headers.get("access-control-allow-origin"), "*");
 	assert.match(anon.headers.get("access-control-expose-headers")!, /www-authenticate/);
+	assert.match(anon.headers.get("access-control-expose-headers")!, /a2a-extensions/);
 	const d = await s.call("POST", "/oauth/device_authorization", { form: { client_name: "Browser playground" }, headers: { origin } });
 	assert.equal(d.status, 200, d.text);
 	assert.equal(d.headers.get("access-control-allow-origin"), "*");

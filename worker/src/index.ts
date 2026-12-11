@@ -5664,28 +5664,44 @@ async function emptyHead(res: Response): Promise<Response> {
 const BROWSER_CORS_PATHS = new Set(["/", "/a2a", "/a2a/v1", "/oauth/device_authorization", "/oauth/token"]);
 const BROWSER_CORS_HEADERS = {
 	"access-control-allow-origin": "*",
-	"access-control-expose-headers": "www-authenticate, retry-after, a2a-moved",
+	"access-control-expose-headers": "www-authenticate, retry-after, a2a-moved, a2a-extensions",
 };
 
-function withBrowserCors(res: Response): Response {
-	const headers = new Headers(res.headers);
-	for (const [k, v] of Object.entries(BROWSER_CORS_HEADERS)) headers.set(k, v);
-	headers.append("vary", "origin");
-	return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+function browserCorsRequest(req: Request): boolean {
+	return BROWSER_CORS_PATHS.has(new URL(req.url).pathname) && req.headers.has("origin") && (req.method === "POST" || req.method === "OPTIONS");
 }
 
-async function handle(req: Request, ctx: TenantContext, ectx: ExecutionContext, head = false): Promise<Response> {
-	const path = new URL(req.url).pathname;
-	if (!BROWSER_CORS_PATHS.has(path) || !req.headers.has("origin") || (req.method !== "POST" && req.method !== "OPTIONS")) return route(req, ctx, ectx, head);
-	if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: {
+function browserPreflight(): Response {
+	return new Response(null, { status: 204, headers: {
 		...BROWSER_CORS_HEADERS,
 		"access-control-allow-methods": "POST",
 		"access-control-allow-headers": "authorization, content-type, a2a-version, a2a-extensions",
 		"access-control-max-age": "600",
 		"vary": "origin",
 	} });
-	const res = await route(req, ctx, ectx, head);
-	return res.status === 101 ? res : withBrowserCors(res);
+}
+
+function withBrowserCors(res: Response): Response {
+	if (res.status === 101) return res;
+	const headers = new Headers(res.headers);
+	for (const [k, v] of Object.entries(BROWSER_CORS_HEADERS)) headers.set(k, v);
+	headers.append("vary", "origin");
+	return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+/**
+ * For a response the hosted entrypoint returns before the tenant runs (unknown, suspended or deleted agent): a browser
+ * client on those paths still reads the status instead of a CORS error. Other requests pass through unchanged.
+ */
+export function browserCorsEarly(req: Request, res: Response): Response {
+	if (!browserCorsRequest(req)) return res;
+	return req.method === "OPTIONS" ? browserPreflight() : withBrowserCors(res);
+}
+
+async function handle(req: Request, ctx: TenantContext, ectx: ExecutionContext, head = false): Promise<Response> {
+	if (!browserCorsRequest(req)) return route(req, ctx, ectx, head);
+	if (req.method === "OPTIONS") return browserPreflight();
+	return withBrowserCors(await route(req, ctx, ectx, head));
 }
 
 async function route(req: Request, ctx: TenantContext, ectx: ExecutionContext, head = false): Promise<Response> {
