@@ -10,7 +10,7 @@ SHA-256, HKDF, PBKDF2) need no change.
 | Use | Algorithm | Where | Risk |
 | --- | --- | --- | --- |
 | Sealed message encryption | HPKE DHKEM X25519 | `encryption/index.mjs` | Harvest now, decrypt later: recorded ciphertext could be opened once X25519 falls. Highest priority. |
-| Sealed key bundles, envelopes, assignment receipts, ledgers | Ed25519 | `encryption/*.mjs`, `worker/src/sealed-keys.ts` | Forgery only once a quantum computer exists; past signatures stay valid evidence. |
+| Sealed key bundles, envelopes, assignment receipts, ledgers | Ed25519 | `encryption/*.mjs`, `worker/src/sealed-keys.ts` | Forgery only once a quantum computer exists. After that, a forged record can claim any past time, so old signatures only prove what was independently preserved before then. |
 | Approval sign-in ID tokens | RS256 | `worker/src/approval-oidc.ts` | Decided by the identity provider. Follow its migration. |
 | Feedback issue requests | GitHub App RSA key | `control/` | Decided by GitHub. Follow its migration. |
 
@@ -38,8 +38,10 @@ a new extension URI applies here.
 
 1. **Sealed v2 (`https://a2a.exposed/ext/sealed/v2`).** One new suite:
    hybrid X-Wing (X25519 + ML-KEM-768) KEM, HKDF-SHA256, ChaCha20-Poly1305.
-   Bundles carry a hybrid signature: Ed25519 and ML-DSA-65 over the same
-   domain-separated canonical body, and both must verify. Key IDs and safety
+   Bundles and every envelope carry a hybrid signature: Ed25519 and ML-DSA-65
+   over the same canonical body under new v2 domain strings
+   (`a2a-exposed sealed key v2`, `a2a-exposed sealed envelope v2`), and both
+   must verify. Upgrading a bundle alone does not protect messages. Key IDs and safety
    codes cover both public keys. Ed25519 stays so that a flaw in a young
    post-quantum implementation does not by itself allow forgery.
 2. **Rollout.** Clients publish a v2 bundle next to v1. A pairing upgrades only
