@@ -100,6 +100,10 @@ test("self-hosted agents keep the shared card and do not serve per-agent cards",
 	const env: WorkerBindings = { DB: d1(new URL("../migrations/", import.meta.url)), PUBLIC_URL: BASE, AGENT_NAME: "Alice" };
 	const call = (r: Request) => worker.fetch(r, env, execution);
 	assert.equal(ogImage(await html(call)), BASE + "/og-card-v1.png");
+	// A themed build links /og-card-v1.png?design=<design>; the query does not change what is served.
+	const themed = await call(new Request(`${BASE}/og-card-v1.png?design=brand-1`));
+	assert.equal(themed.status, 200);
+	assert.deepEqual(new Uint8Array(await themed.arrayBuffer()), new Uint8Array(Buffer.from(SOCIAL_CARD_THEME.image, "base64")));
 	const key = await socialCardKey("alice.agents.example", true);
 	assert.equal((await call(new Request(`${BASE}/og-card-v2-${key}.png`))).status, 404);
 });
@@ -210,6 +214,8 @@ test("WORKER_SOCIAL_CARD refuses a card the Worker could not draw", () => {
 	refused(t => { t.lineX = t.box.x0 - 1; }, /lineX/);
 	refused(t => { t.lineRight = t.lineX + 100; }, /too short for the smallest size/);
 	refused(t => { t.glyphs.chars = "abc"; }, /glyphs\.chars/);
+	refused(t => { t.glyphs.sets[0].top = 600; }, /runs off the card/);
+	refused(t => { t.glyphs.footerOff.y = 620; }, /runs off the card/);
 	refused(t => { t.glyphs.sets = [...t.glyphs.sets].reverse(); }, /largest to smallest/);
 	refused(t => { t.glyphs.masks = deflateSync(Buffer.alloc(10)).toString("base64"); }, /does not match/);
 	refused(t => { t.glyphs.masks = "not base64!"; }, /not base64/);

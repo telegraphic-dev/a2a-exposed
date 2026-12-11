@@ -308,12 +308,14 @@ export function assertSocialCardTheme(theme) {
 		return { size: int(s.size, 8, 96, `glyphs.sets[${i}].size`), advance: int(s.advance, 4, 64, `glyphs.sets[${i}].advance`),
 			width: int(s.width, 1, 128, `glyphs.sets[${i}].width`), height: int(s.height, 1, 160, `glyphs.sets[${i}].height`), top: int(s.top, 0, CARD_H, `glyphs.sets[${i}].top`) };
 	});
+	for (const [i, s] of sets.entries()) if (s.top + s.height > CARD_H) throw new Error(`glyphs.sets[${i}] runs off the card`);
 	for (let i = 1; i < sets.length; i++) if (sets[i].size >= sets[i - 1].size || sets[i].advance > sets[i - 1].advance) throw new Error("glyphs.sets must go from largest to smallest");
 	// The smallest size must fit "Connect to " and a shortened address, as cardLayout assumes.
 	if (Math.floor((lineRight - lineX) / sets[sets.length - 1].advance) < "Connect to ".length + 8) throw new Error("the prompt line is too short for the smallest size");
 	exactKeys(g.footerOff, ["x", "y", "width", "height"], "glyphs.footerOff");
 	const footerOff = { x: int(g.footerOff.x, 0, CARD_W - 1, "glyphs.footerOff.x"), y: int(g.footerOff.y, 0, CARD_H - 1, "glyphs.footerOff.y"),
 		width: int(g.footerOff.width, 1, CARD_W, "glyphs.footerOff.width"), height: int(g.footerOff.height, 1, CARD_H, "glyphs.footerOff.height") };
+	if (footerOff.x + footerOff.width > CARD_W || footerOff.y + footerOff.height > CARD_H) throw new Error("glyphs.footerOff runs off the card");
 	const want = sets.reduce((n, s) => n + CARD_CHARS.length * s.width * s.height, 0) + footerOff.width * footerOff.height;
 	if (want > MAX_CARD_MASKS) throw new Error("glyphs.masks would be too large");
 	let raw;

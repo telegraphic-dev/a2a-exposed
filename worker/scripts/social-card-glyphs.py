@@ -5,13 +5,25 @@ Dev-only. Needs Pillow and the JetBrains Mono (SIL OFL 1.1) Latin WOFF2 files at
 
   python3 -I worker/scripts/social-card-glyphs.py <dir with jetbrains-mono-latin-{500,700}-normal.woff2>
 
-With --theme it writes a whole card theme for WORKER_SOCIAL_CARD instead (see docs/self-hosting.md):
+With --theme it writes a whole card theme for WORKER_SOCIAL_CARD instead (see docs/protocol.md, social preview):
 
   python3 -I worker/scripts/social-card-glyphs.py --theme <card.config.json> <out.json>
 
 The config names a 1200x630 base PNG, the prompt font (monospaced), the footer font, and where they go; paths are
 relative to the config file. Fields: design, image, promptFont, sizes, centerY, box, lineX, lineRight, text,
-address, footer {font, size, tracking, x, y, height, text}, footerClear, footerColor.
+address, footer {font, size, tracking, x, y, height, text}, footerClear, footerColor. Rectangles are
+{x0, y0, x1, y1, fill: [r, g, b]} in pixels (x1 and y1 exclusive); colours are [r, g, b]. Example:
+
+  {"design": "brand-1", "image": "base.png",
+   "promptFont": "fonts/jetbrains-mono-latin-700-normal.woff2", "sizes": [30, 25, 20], "centerY": 381,
+   "box": {"x0": 100, "y0": 340, "x1": 1100, "y1": 422, "fill": [255, 255, 255]}, "lineX": 117, "lineRight": 1088,
+   "text": [28, 31, 38], "address": [47, 85, 132],
+   "footer": {"font": "fonts/atkinson-hyperlegible-latin-400-normal.woff2", "size": 20, "tracking": 0,
+              "x": 88, "y": 530, "height": 32, "text": "New connection requests are turned off."},
+   "footerClear": {"x0": 84, "y0": 526, "x1": 548, "y1": 564, "fill": [253, 252, 250]}, "footerColor": [92, 98, 108]}
+
+Then build with WORKER_SOCIAL_CARD=<out.json> npx cf build in worker/. The box must be one flat colour in the
+base image, and "Connect to " plus a shortened address must fit between lineX and lineRight at the smallest size.
 
 Sizes and positions match the shared card (`og-card-v1.png`): the prompt line is 700 at 30px with its origin
 at x=117, and the footer is 500 at 17px with 0.75px tracking at (89, 545). Only alpha masks are stored; the
