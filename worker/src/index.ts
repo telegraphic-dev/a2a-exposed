@@ -424,7 +424,7 @@ async function attemptWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 			const result = await response.json() as { status?: number; error?: string };
 			const outcome = relayTestOutcome(response, result);
 			const { status } = outcome;
-			if (status && status < 300) { await armBusy(ctx, ectx, delivered, Date.now()); await recordDelivered(ctx, delivered); }
+			if (status && status < 300) { await armBusy(ctx, ectx, delivered, Date.now(), true); await recordDelivered(ctx, delivered); }
 			else await clearBusy(ctx, payload);
 			// A missing acknowledgment is uncertain: never retry the serialized request.
 			return { ...outcome, info: status ? `local HTTP ${status}` : result.error === "connector_offline" ? "connector offline" : "relay delivery unconfirmed" };
@@ -455,7 +455,7 @@ async function attemptWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
    location: r.headers.get("location") || "",
 		});
 		log("wake_sent", { preset: preset(ctx), contextId: ev.contextId, taskId: ev.taskId, status: r.status, ...(catchUp ? { catchUp: true } : {}), ...(hint ? { hint } : {}) });
-		if (r.ok) { await armBusy(ctx, ectx, delivered, Date.now()); await recordDelivered(ctx, delivered); }
+		if (r.ok) { await armBusy(ctx, ectx, delivered, Date.now(), true); await recordDelivered(ctx, delivered); }
 		else if (r.status === 429 || r.status === 503) {
 			// Retry-After owns the next POST. Drop the busy window so the retry is not held behind it.
 			await clearBusy(ctx, payload);
@@ -490,8 +490,10 @@ async function loadWake(ctx: TenantContext, contextId: string, peer: string): Pr
 	return ctx.DB.prepare("SELECT * FROM wakes WHERE context_id = ? AND peer = ''").bind(contextId).first();
 }
 
-/** The busy window starts at this send and does not move when later events are absorbed. */
-async function armBusy(ctx: TenantContext, ectx: object, payload: Json, now: number): Promise<void> {
+/** The busy window starts at this send and does not move when later events are absorbed.
+ *  `refresh`: the send succeeded. It moves a window armed before the send, and leaves alone a window that a
+ *  reply already ended while the receiver was still answering the request. */
+async function armBusy(ctx: TenantContext, ectx: object, payload: Json, now: number, refresh = false): Promise<void> {
 	const wait = busyMs(ctx);
 	if (wait <= 0 || !busyScheduled(ctx, ectx) || !messageWake(String(payload?.kind || "")) || !wakeHooked(ctx)) return;
 	const from = typeof payload.from === "string" ? payload.from : "";
@@ -499,7 +501,7 @@ async function armBusy(ctx: TenantContext, ectx: object, payload: Json, now: num
 	const row = await loadWake(ctx, contextId, from);
 	if (!row) return;
 	const peer = typeof row.peer === "string" ? row.peer : "";
-	await ctx.DB.prepare("UPDATE wakes SET busy_until_ms = ? WHERE context_id = ? AND peer = ?")
+	await ctx.DB.prepare(`UPDATE wakes SET busy_until_ms = ? WHERE context_id = ? AND peer = ?${refresh ? " AND busy_until_ms IS NOT NULL" : ""}`)
 		.bind(now + wait, contextId, peer).run();
 }
 

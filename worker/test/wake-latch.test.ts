@@ -281,8 +281,10 @@ test("a reply with nothing held ends the busy window", async (t) => {
 	Date.now = () => realNow() + offset;
 	const sent: any[] = [];
 	const origFetch = globalThis.fetch;
+	let receiver: ((body: any) => Promise<void>) | null = null;
 	globalThis.fetch = (async (_url: unknown, init: any) => {
 		if (init?.body) sent.push(JSON.parse(String(init.body)));
+		if (receiver && init?.body) await receiver(JSON.parse(String(init.body)));
 		return new Response("ok", { status: 200 });
 	}) as typeof fetch;
 	t.after(() => { globalThis.fetch = origFetch; Date.now = realNow; });
@@ -364,4 +366,16 @@ test("a reply with nothing held ends the busy window", async (t) => {
 	await call("POST", `/owner/tasks/${adaTask}/reply`, { text: "answer ada" });
 	assert.equal(busyOf("ada"), null, "ada's window ends");
 	assert.equal(busyOf("bob"), bobUntil, "bob's window stays");
+
+	// A receiver that answers before it returns the webhook response: the successful send does not re-arm the window.
+	receiver = async (body) => {
+		receiver = null;
+		await call("POST", `/owner/tasks/${body.taskId}/reply`, { text: "answered in the request" });
+	};
+	await msg("ctx-sync", "quick question");
+	assert.equal(bodies("ctx-sync").length, 1);
+	assert.equal(row("ctx-sync").busy_until_ms, null, "the reply inside the request keeps the window ended");
+	offset += 5_000;
+	await msg("ctx-sync", "next question");
+	assert.equal(bodies("ctx-sync").length, 2, "the next turn wakes after the debounce");
 });
