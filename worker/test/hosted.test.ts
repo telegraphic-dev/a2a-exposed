@@ -127,19 +127,39 @@ test("gates unset: the hosted entry matches the self-host handler, including TEN
 	assert.match(again.token ?? "", /^a2aow_/);
 });
 
-test("the hosted production context keeps browser pairing and RPC same-origin", async () => {
+test("the hosted production context answers browser pairing and links the playground", async () => {
 	const publicUrl = "https://agent.example.com";
 	const ctx = hostedTenantContext({ TENANCY: "host", SITE_ENV: "production" } as never, {
 		id: "production-fixture", db: d1(MIGRATIONS), publicUrl,
 		config: { DISCOVERY_DOCS_ORIGIN: "https://playground.example.net" },
 	});
-	const headers = { origin: "https://playground.example.net" };
+	const headers = { origin: "https://playground.example.net", "access-control-request-method": "POST", "access-control-request-headers": "content-type,a2a-version" };
 	const preflight = await dispatch(new Request(publicUrl + "/oauth/device_authorization", { method: "OPTIONS", headers }), ctx, ectx as never);
-	assert.notEqual(preflight.status, 204);
-	assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+	assert.equal(preflight.status, 204);
+	assert.ok(preflight.headers.get("access-control-allow-origin"));
 	const landing = await dispatch(new Request(publicUrl, { headers: { accept: "text/html" } }), ctx, ectx as never);
 	assert.equal(landing.status, 200);
-	assert.doesNotMatch(await landing.text(), /try-playground/);
+	assert.match(await landing.text(), /https:\/\/playground\.example\.net\/playground\?to=https%3A%2F%2Fagent\.example\.com/);
+	// The production docs origin is the default one; its agents link the playground there too.
+	const defaultDocs = hostedTenantContext({ TENANCY: "host", SITE_ENV: "production" } as never, { id: "production-default-docs", db: d1(MIGRATIONS), publicUrl });
+	const page = await (await dispatch(new Request(publicUrl, { headers: { accept: "text/html" } }), defaultDocs, ectx as never)).text();
+	assert.match(page, /id="try-playground"[^\n]*href="https:\/\/a2a\.exposed\/playground\?to=https%3A%2F%2Fagent\.example\.com"/);
+});
+
+test("a hosted context without SITE_ENV keeps browser pairing and RPC same-origin", async () => {
+	const publicUrl = "https://agent.example.com";
+	for (const SITE_ENV of [undefined, "", "preview", "Production"]) {
+		const ctx = hostedTenantContext({ TENANCY: "host", SITE_ENV } as never, {
+			id: "unset-fixture", db: d1(MIGRATIONS), publicUrl,
+			config: { DISCOVERY_DOCS_ORIGIN: "https://playground.example.net" },
+		});
+		const headers = { origin: "https://playground.example.net" };
+		const preflight = await dispatch(new Request(publicUrl + "/oauth/device_authorization", { method: "OPTIONS", headers }), ctx, ectx as never);
+		assert.notEqual(preflight.status, 204, String(SITE_ENV));
+		assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+		const landing = await dispatch(new Request(publicUrl, { headers: { accept: "text/html" } }), ctx, ectx as never);
+		assert.doesNotMatch(await landing.text(), /try-playground/);
+	}
 });
 
 test("per-tenant SQLite: directory, config push, and isolation", async (t) => {
