@@ -206,3 +206,10 @@ test("with WORKER_FAVICON, pages link /favicon.svg and their CSP allows same-ori
 	}
 	assert.equal(themed.faviconResponse("POST"), null);
 });
+
+test("WORKER_BRAND also names the agent page footer credit and links it home", async () => {
+	const { servedBy } = await import("../src/pairing.ts");
+	assert.equal(servedBy("String Phone", "https://stringphone.dev"), `<p>Served by <a href="https://stringphone.dev">String Phone</a>.</p>`);
+	assert.equal(servedBy("<b>", "https://x.test/\"q"), `<p>Served by <a href="https://x.test/&quot;q">&lt;b&gt;</a>.</p>`);
+	assert.match(servedBy("", "https://stringphone.dev"), /github\.com\/telegraphic-dev\/a2a-exposed">a2a-exposed</);
+});
