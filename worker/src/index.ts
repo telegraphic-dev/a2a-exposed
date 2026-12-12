@@ -2733,6 +2733,14 @@ async function ackPendingWakes(ctx: TenantContext, seen: { taskId: string; conte
 	}
 }
 
+/** The owner answered in this conversation and nothing else is held for it. The busy cool-down only guards a
+ *  run that is still working, so it ends here and the next message wakes after the usual debounce. A progress
+ *  reply (state working) keeps the window: that run is not done. A wake that still holds other tasks keeps it too. */
+async function endBusyAfterReply(ctx: TenantContext, contextId: string): Promise<void> {
+	await ctx.DB.prepare("UPDATE wakes SET busy_until_ms = NULL WHERE context_id = ? AND busy_until_ms IS NOT NULL AND pending_json IS NULL")
+		.bind(contextId).run();
+}
+
 function ownerTaskView(t: Json): Json {
 	const { _push, _peer, _protocol, _createdAt, _wakeReceipt, _sealedReply, _peerTrust, _messageTrust, _peerIntent, ...rest } = t;
 	if (_messageTrust && Array.isArray(rest.history)) rest.history = rest.history.map((message: Json) => message.role === "user"
@@ -2960,7 +2968,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
   if (seg[2] === "sealed-reply" && !seg[3] && m === "POST") {
    if (trusted || ctx.A2A_SEALED_ENABLED !== "1") return json({error: "not found"}, 404);
    const response = await storeSealedReply(ctx, t, await body());
-   if (response.ok) await ackPendingWakes(ctx, [{taskId:t.id,contextId:t.contextId}]);
+   if (response.ok) { await ackPendingWakes(ctx, [{taskId:t.id,contextId:t.contextId}]); await endBusyAfterReply(ctx, t.contextId); }
    return response;
   }
 		if (seg[2] === "working" && m === "POST") {
@@ -3042,6 +3050,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 				histStmt(ctx, t.contextId, { dir: "out", peer: t._peer, taskId: t.id, role: "agent", state, text: b.text,
 					...(ownerWait || forced ? { data: { ...(ownerWait ? { ownerWait } : {}), ...(forced ? { forced: true, previousState, state } : {}) } } : {}), ...(forced ? { event: "forced" } : {}) })]);
 			await ackPendingWakes(ctx, [{ taskId: t.id, contextId: t.contextId }]);
+			if (state !== "working") await endBusyAfterReply(ctx, t.contextId);
 			let delivery: ReplyDelivery;
 			try { delivery = await withDeadline(18000, (signal) => deliverReplyMessage(ctx, ectx, t, msg, state, b.text, signal)); }
 			catch {
