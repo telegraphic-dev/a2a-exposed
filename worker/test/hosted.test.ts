@@ -140,6 +140,10 @@ test("the hosted production context answers browser pairing and links the playgr
 	const landing = await dispatch(new Request(publicUrl, { headers: { accept: "text/html" } }), ctx, ectx as never);
 	assert.equal(landing.status, 200);
 	assert.match(await landing.text(), /https:\/\/playground\.example\.net\/playground\?to=https%3A%2F%2Fagent\.example\.com/);
+	// The production docs origin is the default one; its agents link the playground there too.
+	const defaultDocs = hostedTenantContext({ TENANCY: "host", SITE_ENV: "production" } as never, { id: "production-default-docs", db: d1(MIGRATIONS), publicUrl });
+	const page = await (await dispatch(new Request(publicUrl, { headers: { accept: "text/html" } }), defaultDocs, ectx as never)).text();
+	assert.match(page, /id="try-playground"[^\n]*href="https:\/\/a2a\.exposed\/playground\?to=https%3A%2F%2Fagent\.example\.com"/);
 });
 
 test("a hosted context without SITE_ENV keeps browser pairing and RPC same-origin", async () => {
