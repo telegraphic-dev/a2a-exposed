@@ -345,4 +345,23 @@ test("a reply with nothing held ends the busy window", async (t) => {
 	await msg("ctx-progress", "follow-up");
 	assert.equal(bodies("ctx-progress").length, 1, "the follow-up waits for the cool-down");
 	assert.equal(JSON.parse(row("ctx-progress").pending_json!).busy, 1);
+
+	// Another peer in the same context keeps its own window.
+	const bobToken = (await call("POST", "/owner/peers", { label: "bob" })).token as string;
+	const send = async (peerToken: string, text: string) => {
+		const data = await call("POST", "/", {
+			jsonrpc: "2.0", id: 1, method: "message/send",
+			params: { message: { kind: "message", role: "user", messageId: crypto.randomUUID(), contextId: "ctx-shared", parts: [{ kind: "text", text }] } },
+		}, `Bearer ${peerToken}`);
+		return (data?.result?.id || data?.result?.task?.id) as string;
+	};
+	const adaTask = await send(token, "from ada");
+	await send(bobToken, "from bob");
+	const busyOf = (peer: string) => (env.DB.db.prepare("SELECT busy_until_ms FROM wakes WHERE context_id = 'ctx-shared' AND peer = ?")
+		.get(peer) as { busy_until_ms: number | null }).busy_until_ms;
+	const bobUntil = busyOf("bob");
+	assert.ok(bobUntil);
+	await call("POST", `/owner/tasks/${adaTask}/reply`, { text: "answer ada" });
+	assert.equal(busyOf("ada"), null, "ada's window ends");
+	assert.equal(busyOf("bob"), bobUntil, "bob's window stays");
 });
