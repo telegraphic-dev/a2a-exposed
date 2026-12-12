@@ -2757,8 +2757,10 @@ function ownerTaskView(t: Json): Json {
 }
 
 /** Commit one terminal encrypted snapshot against the exact latest inbound message and active token. */
-async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Promise<Response> {
- const error = (status: number, error: string) => json({error}, status);
+/** `stored` is true only when this call saved the reply; an identical retry answers ok with stored false. */
+async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Promise<{ response: Response; stored: boolean }> {
+ const out = (response: Response, stored = false) => ({ response, stored });
+ const error = (status: number, error: string) => out(json({error}, status));
  if (!input || typeof input !== "object" || Object.keys(input).sort().join(",") !== "envelope,requestMessageId"
   || typeof input.requestMessageId !== "string" || !A.ID_RE.test(input.requestMessageId)) return error(400, "requestMessageId and a sealed envelope are required");
  const h = input.envelope?.header;
@@ -2780,12 +2782,13 @@ async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Pr
   AND EXISTS(SELECT 1 FROM peers WHERE label=tasks.peer AND token_hash=? AND sealed_requester=? AND sealed_responder=? AND revoked_at IS NULL)`)
   .bind(stored, A.nowIso(), JSON.stringify({state:"completed",timestamp:A.nowIso()}), task.id, task._peer, source.seq,
    peer.token_hash, peer.sealed_requester, peer.sealed_responder).run();
- if (!changed(result)) {
+ const fresh = changed(result) === 1;
+ if (!fresh) {
   const current: Json = await ctx.DB.prepare("SELECT sealed_reply_json FROM tasks WHERE id=?").bind(task.id).first();
   if (!current?.sealed_reply_json || SealedKeys.canonical(JSON.parse(current.sealed_reply_json)) !== SealedKeys.canonical(JSON.parse(stored)))
    return error(409, "The task changed or already has a reply");
  }
- return json({taskId:task.id, contextId:task.contextId, messageId:h.messageId, encrypted:true, delivery:"poll-only"});
+ return out(json({taskId:task.id, contextId:task.contextId, messageId:h.messageId, encrypted:true, delivery:"poll-only"}), fresh);
 }
 
 async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionContext, path: string, url: URL, trusted = false, head = false, deferAck = false): Promise<Response> {
@@ -2972,8 +2975,10 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 		if (!seg[2] && m === "GET") return json(ownerTaskView(t));
   if (seg[2] === "sealed-reply" && !seg[3] && m === "POST") {
    if (trusted || ctx.A2A_SEALED_ENABLED !== "1") return json({error: "not found"}, 404);
-   const response = await storeSealedReply(ctx, t, await body());
-   if (response.ok) { await ackPendingWakes(ctx, [{taskId:t.id,contextId:t.contextId}]); await endBusyAfterReply(ctx, t.contextId, t._peer); }
+   const { response, stored } = await storeSealedReply(ctx, t, await body());
+   if (response.ok) await ackPendingWakes(ctx, [{taskId:t.id,contextId:t.contextId}]);
+   // An identical retry of an earlier reply does not end a later run's window.
+   if (stored) await endBusyAfterReply(ctx, t.contextId, t._peer);
    return response;
   }
 		if (seg[2] === "working" && m === "POST") {
