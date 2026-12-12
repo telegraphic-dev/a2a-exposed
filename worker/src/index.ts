@@ -424,7 +424,7 @@ async function attemptWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 			const result = await response.json() as { status?: number; error?: string };
 			const outcome = relayTestOutcome(response, result);
 			const { status } = outcome;
-			if (status && status < 300) { await armBusy(ctx, ectx, delivered, Date.now()); await recordDelivered(ctx, delivered); }
+			if (status && status < 300) { await armBusy(ctx, ectx, delivered, Date.now(), true); await recordDelivered(ctx, delivered); }
 			else await clearBusy(ctx, payload);
 			// A missing acknowledgment is uncertain: never retry the serialized request.
 			return { ...outcome, info: status ? `local HTTP ${status}` : result.error === "connector_offline" ? "connector offline" : "relay delivery unconfirmed" };
@@ -455,7 +455,7 @@ async function attemptWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
    location: r.headers.get("location") || "",
 		});
 		log("wake_sent", { preset: preset(ctx), contextId: ev.contextId, taskId: ev.taskId, status: r.status, ...(catchUp ? { catchUp: true } : {}), ...(hint ? { hint } : {}) });
-		if (r.ok) { await armBusy(ctx, ectx, delivered, Date.now()); await recordDelivered(ctx, delivered); }
+		if (r.ok) { await armBusy(ctx, ectx, delivered, Date.now(), true); await recordDelivered(ctx, delivered); }
 		else if (r.status === 429 || r.status === 503) {
 			// Retry-After owns the next POST. Drop the busy window so the retry is not held behind it.
 			await clearBusy(ctx, payload);
@@ -490,8 +490,10 @@ async function loadWake(ctx: TenantContext, contextId: string, peer: string): Pr
 	return ctx.DB.prepare("SELECT * FROM wakes WHERE context_id = ? AND peer = ''").bind(contextId).first();
 }
 
-/** The busy window starts at this send and does not move when later events are absorbed. */
-async function armBusy(ctx: TenantContext, ectx: object, payload: Json, now: number): Promise<void> {
+/** The busy window starts at this send and does not move when later events are absorbed.
+ *  `refresh`: the send succeeded. It moves a window armed before the send, and leaves alone a window that a
+ *  reply already ended while the receiver was still answering the request. */
+async function armBusy(ctx: TenantContext, ectx: object, payload: Json, now: number, refresh = false): Promise<void> {
 	const wait = busyMs(ctx);
 	if (wait <= 0 || !busyScheduled(ctx, ectx) || !messageWake(String(payload?.kind || "")) || !wakeHooked(ctx)) return;
 	const from = typeof payload.from === "string" ? payload.from : "";
@@ -499,7 +501,7 @@ async function armBusy(ctx: TenantContext, ectx: object, payload: Json, now: num
 	const row = await loadWake(ctx, contextId, from);
 	if (!row) return;
 	const peer = typeof row.peer === "string" ? row.peer : "";
-	await ctx.DB.prepare("UPDATE wakes SET busy_until_ms = ? WHERE context_id = ? AND peer = ?")
+	await ctx.DB.prepare(`UPDATE wakes SET busy_until_ms = ? WHERE context_id = ? AND peer = ?${refresh ? " AND busy_until_ms IS NOT NULL" : ""}`)
 		.bind(now + wait, contextId, peer).run();
 }
 
@@ -2733,6 +2735,17 @@ async function ackPendingWakes(ctx: TenantContext, seen: { taskId: string; conte
 	}
 }
 
+/** The owner answered in this conversation and nothing else is held for it. The busy cool-down only guards a
+ *  run that is still working, so it ends here and the next message wakes after the usual debounce. A progress
+ *  reply (state working) keeps the window: that run is not done. A wake that still holds other tasks keeps it too. */
+async function endBusyAfterReply(ctx: TenantContext, contextId: string, from: string): Promise<void> {
+	// Only this peer's row: another peer in the same context keeps its own window.
+	const row = await loadWake(ctx, contextId, typeof from === "string" ? from : "");
+	if (!row) return;
+	await ctx.DB.prepare("UPDATE wakes SET busy_until_ms = NULL WHERE context_id = ? AND peer = ? AND busy_until_ms IS NOT NULL AND pending_json IS NULL")
+		.bind(contextId, typeof row.peer === "string" ? row.peer : "").run();
+}
+
 function ownerTaskView(t: Json): Json {
 	const { _push, _peer, _protocol, _createdAt, _wakeReceipt, _sealedReply, _peerTrust, _messageTrust, _peerIntent, ...rest } = t;
 	if (_messageTrust && Array.isArray(rest.history)) rest.history = rest.history.map((message: Json) => message.role === "user"
@@ -2744,8 +2757,10 @@ function ownerTaskView(t: Json): Json {
 }
 
 /** Commit one terminal encrypted snapshot against the exact latest inbound message and active token. */
-async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Promise<Response> {
- const error = (status: number, error: string) => json({error}, status);
+/** `stored` is true only when this call saved the reply; an identical retry answers ok with stored false. */
+async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Promise<{ response: Response; stored: boolean }> {
+ const out = (response: Response, stored = false) => ({ response, stored });
+ const error = (status: number, error: string) => out(json({error}, status));
  if (!input || typeof input !== "object" || Object.keys(input).sort().join(",") !== "envelope,requestMessageId"
   || typeof input.requestMessageId !== "string" || !A.ID_RE.test(input.requestMessageId)) return error(400, "requestMessageId and a sealed envelope are required");
  const h = input.envelope?.header;
@@ -2767,12 +2782,13 @@ async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Pr
   AND EXISTS(SELECT 1 FROM peers WHERE label=tasks.peer AND token_hash=? AND sealed_requester=? AND sealed_responder=? AND revoked_at IS NULL)`)
   .bind(stored, A.nowIso(), JSON.stringify({state:"completed",timestamp:A.nowIso()}), task.id, task._peer, source.seq,
    peer.token_hash, peer.sealed_requester, peer.sealed_responder).run();
- if (!changed(result)) {
+ const fresh = changed(result) === 1;
+ if (!fresh) {
   const current: Json = await ctx.DB.prepare("SELECT sealed_reply_json FROM tasks WHERE id=?").bind(task.id).first();
   if (!current?.sealed_reply_json || SealedKeys.canonical(JSON.parse(current.sealed_reply_json)) !== SealedKeys.canonical(JSON.parse(stored)))
    return error(409, "The task changed or already has a reply");
  }
- return json({taskId:task.id, contextId:task.contextId, messageId:h.messageId, encrypted:true, delivery:"poll-only"});
+ return out(json({taskId:task.id, contextId:task.contextId, messageId:h.messageId, encrypted:true, delivery:"poll-only"}), fresh);
 }
 
 async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionContext, path: string, url: URL, trusted = false, head = false, deferAck = false): Promise<Response> {
@@ -2959,8 +2975,10 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 		if (!seg[2] && m === "GET") return json(ownerTaskView(t));
   if (seg[2] === "sealed-reply" && !seg[3] && m === "POST") {
    if (trusted || ctx.A2A_SEALED_ENABLED !== "1") return json({error: "not found"}, 404);
-   const response = await storeSealedReply(ctx, t, await body());
+   const { response, stored } = await storeSealedReply(ctx, t, await body());
    if (response.ok) await ackPendingWakes(ctx, [{taskId:t.id,contextId:t.contextId}]);
+   // An identical retry of an earlier reply does not end a later run's window.
+   if (stored) await endBusyAfterReply(ctx, t.contextId, t._peer);
    return response;
   }
 		if (seg[2] === "working" && m === "POST") {
@@ -3042,6 +3060,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 				histStmt(ctx, t.contextId, { dir: "out", peer: t._peer, taskId: t.id, role: "agent", state, text: b.text,
 					...(ownerWait || forced ? { data: { ...(ownerWait ? { ownerWait } : {}), ...(forced ? { forced: true, previousState, state } : {}) } } : {}), ...(forced ? { event: "forced" } : {}) })]);
 			await ackPendingWakes(ctx, [{ taskId: t.id, contextId: t.contextId }]);
+			if (state !== "working") await endBusyAfterReply(ctx, t.contextId, t._peer);
 			let delivery: ReplyDelivery;
 			try { delivery = await withDeadline(18000, (signal) => deliverReplyMessage(ctx, ectx, t, msg, state, b.text, signal)); }
 			catch {

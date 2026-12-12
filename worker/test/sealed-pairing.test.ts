@@ -330,7 +330,12 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   const savedReply=records.filter(r=>r.path===submission.path).map(r=>JSON.parse(r.body))
    .find(r=>r.envelope.header.messageId===JSON.parse(replyPoll.out).signedReply.messageId);
   assert.ok(savedReply);
+  // An identical retry answers 200 but does not end a busy window that a later run holds.
+  const heldUntil=Date.now()+300000;
+  await envs.bob.DB.prepare("INSERT INTO wakes (context_id, peer, last_sent_ms, busy_until_ms) VALUES (?,?,?,?) ON CONFLICT(context_id, peer) DO UPDATE SET busy_until_ms=excluded.busy_until_ms, pending_json=NULL")
+   .bind(mcpContext,p.peer,Date.now(),heldUntil).run();
   assert.equal((await owner("bob",submission.path,"POST",savedReply)).status,200);
+  assert.equal((await envs.bob.DB.prepare("SELECT busy_until_ms FROM wakes WHERE context_id=? AND peer=?").bind(mcpContext,p.peer).first()).busy_until_ms,heldUntil);
   const originalBinding=await envs.bob.DB.prepare("SELECT sealed_pairing_binding FROM messages WHERE task_id=? AND message_id=?").bind(taskId,requestId).first();
   await envs.bob.DB.prepare("UPDATE messages SET sealed_pairing_binding=NULL WHERE task_id=? AND message_id=?").bind(taskId,requestId).run();
   assert.equal((await owner("bob",submission.path,"POST",savedReply)).status,409);
