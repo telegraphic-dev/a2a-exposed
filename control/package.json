@@ -16,13 +16,13 @@
 		"node": ">=22.18"
 	},
 	"dependencies": {
-		"hono": "4.13.23"
+		"hono": "5.0.2"
 	},
 	"devDependencies": {
-		"@cloudflare/vite-plugin": "2.0.1",
-		"@cloudflare/vitest-plugin": "^1.11.1",
+		"@cloudflare/vite-plugin": "2.0.3",
+		"@cloudflare/vitest-plugin": "^1.11.3",
 		"@msw/cloudflare": "^0.2.0",
-		"cf": "1.0.0",
+		"cf": "1.1.0",
 		"esbuild": "^0.28.1",
 		"msw": "^3.0.10",
 		"typescript": "^7.0.2",
