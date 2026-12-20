@@ -47,7 +47,17 @@ export const wakeNet: { connect: null | WakeConnect; deliver: null | CheckedDeli
 export const edgeFetch: EdgeFetch = (url, init) => (wakeNet.edge ?? fetch)(url, { ...init, redirect: "manual" });
 
 /** Marks a response that came from the socket-policy retry, so callers can log the transport. */
-export type EgressTransport = "fetch_fallback";
+export type EgressTransport = "fetch_fallback" | "egress_relay";
+
+/**
+ * HTTPS through an operator-run relay outside Workers (EGRESS_RELAY_URL, see egress-relay.ts). The relay connects to
+ * `target.ip` with TLS for `target.hostname` and never resolves the name, so the request stays on the checked address.
+ * The returned body is at most `maxBodyBytes` and detached from the network.
+ */
+export type PinnedRelay = (url: string, init: RequestInit, target: { ip: string; hostname: string }, limit: RelayLimit) => Promise<Response>;
+
+/** Response body cap. `truncate` keeps the first `maxBodyBytes` (an error hint) instead of failing on a longer body. */
+export type RelayLimit = { maxBodyBytes: number; truncate?: boolean };
 
 /** The Workers socket error for a disallowed address (Cloudflare IPs, localhost, private networks). */
 const SOCKET_POLICY_REFUSAL = /proxy request failed, cannot connect to the specified address/i;
@@ -95,6 +105,26 @@ export async function edgeRetryAllowed(hostname: string, attempts: SocketAttempt
 	let ips: string[] | null;
 	try { ips = await lookup(hostname, signal); } catch { return false; }
 	return !!ips?.length && ips.every((ip) => isPublicIp(ip) && isCloudflareIp(ip));
+}
+
+/**
+ * True only when the single pinned socket dialled `ip`, the Workers socket policy refused it, and `ip` is in Cloudflare's
+ * published ranges. The relay then dials that same checked address, so no second lookup is needed or used.
+ */
+export async function relayRetryAllowed(ip: string, attempts: SocketAttempt[], thrown: unknown): Promise<boolean> {
+	if (attempts.length !== 1) return false;
+	const attempt = attempts[0]!;
+	if (attempt.ip !== ip) return false;
+	if (attempt.settled) await Promise.race([attempt.settled, new Promise((r) => setTimeout(r, 0))]);
+	return (attempt.refused || isSocketPolicyRefusal(thrown)) && isCloudflareIp(ip);
+}
+
+/** The relay retry inside the request's one deadline. Not eligible: the original socket error is rethrown. */
+async function relayRetry(url: string, init: RequestInit, target: { ip: string; hostname: string }, attempts: SocketAttempt[], thrown: unknown,
+	deadline: number, relay: PinnedRelay, limit: RelayLimit, outer?: AbortSignal | null): Promise<Response> {
+	if (Date.now() >= deadline || outer?.aborted) throw outer?.aborted ? thrown : deadlineError();
+	if (!(await relayRetryAllowed(target.ip, attempts, thrown))) throw thrown;
+	return await relay(url, { ...init, signal: remainingSignal(deadline, outer) }, target, limit);
 }
 
 function remainingSignal(deadline: number, outer?: AbortSignal | null): AbortSignal {
@@ -153,6 +183,8 @@ export type WakeDeps = {
 	timeoutMs?: number;
 	/** Set only when the edge egress gate is on. Used for a host served only from Cloudflare addresses. */
 	edge?: EdgeFetch;
+	/** Set only when an egress relay is configured. Takes the place of `edge`: the pinned request never falls back to fetch. */
+	relay?: PinnedRelay;
 	/** Peer calls: response body cap in bytes (default 1 MiB). A longer body throws. */
 	maxBodyBytes?: number;
 	/** Deliver a URL on this host in-process. Used for a wake aimed at this inbox. */
@@ -399,7 +431,7 @@ export async function getPinnedMetadata(url: string, target: { ip: string; hostn
 export async function fetchCheckedPeer(
 	url: string,
 	init: RequestInit,
-	deps: Pick<WakeDeps, "lookup" | "connect" | "deliver" | "edge" | "timeoutMs" | "maxBodyBytes"> = {},
+	deps: Pick<WakeDeps, "lookup" | "connect" | "deliver" | "edge" | "relay" | "timeoutMs" | "maxBodyBytes"> = {},
 ): Promise<{ response: Response; transport?: EgressTransport } | { refused: string }> {
 	init.signal?.throwIfAborted();
 	const maxBodyBytes = deps.maxBodyBytes ?? PEER_RESPONSE_BYTES;
@@ -419,9 +451,14 @@ export async function fetchCheckedPeer(
 		try {
 			response = await deliverPinnedPeer(url, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts), timeoutMs, maxBodyBytes);
 		} catch (e) {
-			if (!deps.edge) throw e;
-			response = await cappedResponse(await edgeRetry(url, nextInit, checked.hostname, attempts, e, deadline, deps.edge, deps.lookup, init.signal), maxBodyBytes);
-			transport = "fetch_fallback";
+			if (deps.relay) {
+				response = await relayRetry(url, nextInit, target, attempts, e, deadline, deps.relay, { maxBodyBytes }, init.signal);
+				transport = "egress_relay";
+			} else {
+				if (!deps.edge) throw e;
+				response = await cappedResponse(await edgeRetry(url, nextInit, checked.hostname, attempts, e, deadline, deps.edge, deps.lookup, init.signal), maxBodyBytes);
+				transport = "fetch_fallback";
+			}
 		}
 	}
 	if (response.status >= 300 && response.status < 400) {
@@ -489,10 +526,15 @@ export async function fetchCheckedWake(
 			try {
 				res = await deliverPinned(current, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts), left);
 			} catch (e) {
-				if (init.signal?.aborted || !deps.edge) throw e;
+				if (init.signal?.aborted || !(deps.relay || deps.edge)) throw e;
 				remainingMs();
-				res = await responseForCaller(await edgeRetry(current, nextInit, checked.hostname, attempts, e, deadline, deps.edge, deps.lookup));
-				transport = "fetch_fallback";
+				if (deps.relay) {
+					res = await responseForCaller(await relayRetry(current, nextInit, target, attempts, e, deadline, deps.relay, { maxBodyBytes: HINT_BYTES, truncate: true }, init.signal));
+					transport = "egress_relay";
+				} else {
+					res = await responseForCaller(await edgeRetry(current, nextInit, checked.hostname, attempts, e, deadline, deps.edge!, deps.lookup));
+					transport = "fetch_fallback";
+				}
 			}
 		}
 		const location = res.headers.get("location");
