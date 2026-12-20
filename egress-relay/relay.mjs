@@ -142,11 +142,16 @@ function forward(env, opts) {
 			};
 			// A wake only needs to know a 2xx arrived: answer at the headers, like the Worker's own pinned path.
 			if (successHeadersOnly && res.statusCode >= 200 && res.statusCode < 300) { finish(); out.destroy(); return; }
-			const decoder = encoding === "gzip" || encoding === "x-gzip" ? zlib.createGunzip() : encoding === "deflate" ? zlib.createInflate()
+			// HEAD and bodyless statuses can carry Content-Encoding with no body: nothing to decode.
+			const bodyless = method === "HEAD" || res.statusCode === 204 || res.statusCode === 304 || res.statusCode < 200;
+			const decoder = bodyless ? null : encoding === "gzip" || encoding === "x-gzip" ? zlib.createGunzip() : encoding === "deflate" ? zlib.createInflate()
 				: encoding === "br" ? zlib.createBrotliDecompress() : encoding === "identity" ? null : undefined;
 			if (decoder === undefined) { out.destroy(); done(reject, new RelayError(502, "transport")); return; }
 			const stream = decoder ? res.pipe(decoder) : res;
-			if (decoder) decoder.on("error", () => { out.destroy(); done(reject, new RelayError(502, "transport")); });
+			let rawBytes = 0;
+			if (decoder) res.on("data", (c) => { rawBytes += c.byteLength; });
+			// An empty body labelled as compressed is an empty body, not a decoding failure.
+			if (decoder) decoder.on("error", () => { if (rawBytes === 0) { finish(); return; } out.destroy(); done(reject, new RelayError(502, "transport")); });
 			stream.on("data", (c) => {
 				if (settled) return;
 				if (size + c.byteLength > maxBodyBytes) {

@@ -153,6 +153,8 @@ before(async () => {
 			seen.push({ host: req.headers.host ?? "", sni: (req.socket as any).servername ?? "", method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization ?? "", body });
 			if (req.url === "/redirect") { res.writeHead(302, { location: "http://169.254.169.254/latest" }); res.end(); return; }
 			if (req.url === "/gzip") { res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }); res.end(gzipSync(JSON.stringify({ zipped: true }))); return; }
+			if (req.url === "/gzip-empty") { res.writeHead(200, { "content-encoding": "gzip", "x-meta": "kept" }); res.end(); return; }
+			if (req.url === "/gzip-304") { res.writeHead(304, { "content-encoding": "gzip", etag: '"e1"' }); res.end(); return; }
 			if (req.url === "/reset") { res.writeHead(205); res.end(); return; }
 			if (req.url === "/no-content") { res.writeHead(204); res.end(); return; }
 			if (req.url === "/big") { res.writeHead(200); res.end("x".repeat(5000)); return; }
@@ -217,6 +219,20 @@ test("end to end: identity is requested, and a compressed answer is decoded anyw
 	assert.deepEqual(encodings, ["identity"]);
 	assert.equal(res.headers.get("content-encoding"), null);
 	assert.deepEqual(await res.json(), { zipped: true });
+});
+
+test("end to end: HEAD, 304 and empty bodies labelled gzip keep their status and headers", async () => {
+	const relay = egressRelay({ url: relayBase, key: KEY });
+	const head = await relay(`https://push.test:${targetPort}/gzip`, { method: "HEAD" }, pinned, { maxBodyBytes: 1024 });
+	assert.equal(head.status, 200);
+	assert.equal(head.headers.get("content-type"), "application/json");
+	const notModified = await relay(`https://push.test:${targetPort}/gzip-304`, { method: "GET" }, pinned, { maxBodyBytes: 1024 });
+	assert.equal(notModified.status, 304);
+	assert.equal(notModified.headers.get("etag"), '"e1"');
+	const empty = await relay(`https://push.test:${targetPort}/gzip-empty`, { method: "GET" }, pinned, { maxBodyBytes: 1024 });
+	assert.equal(empty.status, 200);
+	assert.equal(empty.headers.get("x-meta"), "kept");
+	assert.equal((await empty.arrayBuffer()).byteLength, 0);
 });
 
 test("end to end: a wake 2xx returns at the headers, even while the body is held open", async () => {
