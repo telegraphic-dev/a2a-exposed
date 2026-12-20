@@ -140,6 +140,8 @@ before(async () => {
 		req.on("end", () => {
 			seen.push({ host: req.headers.host ?? "", sni: (req.socket as any).servername ?? "", method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization ?? "", body });
 			if (req.url === "/redirect") { res.writeHead(302, { location: "http://169.254.169.254/latest" }); res.end(); return; }
+			if (req.url === "/reset") { res.writeHead(205); res.end(); return; }
+			if (req.url === "/no-content") { res.writeHead(204); res.end(); return; }
 			if (req.url === "/big") { res.writeHead(200); res.end("x".repeat(5000)); return; }
 			res.writeHead(200, { "content-type": "application/json", "x-target": "yes" });
 			res.end(JSON.stringify({ received: true }));
@@ -184,6 +186,15 @@ test("end to end: redirects are returned, not followed, and the Worker refuses t
 	const lookup: AddressLookup = async () => ["104.21.0.10"];
 	const viaRelay: PinnedRelay = (url, init, _t, limit) => relay(url.replace("https://worker.example", `https://push.test:${targetPort}`), init, pinned, limit);
 	assert.deepEqual(await fetchCheckedPeer("https://worker.example/redirect", { method: "POST", body: "{}" }, { lookup, connect: refusingConnect().connect, relay: viaRelay }), { refused: "redirects are not allowed" });
+});
+
+test("end to end: null-body acknowledgements (204, 205) are successful responses", async () => {
+	const relay = egressRelay({ url: relayBase, key: KEY });
+	for (const [path, status] of [["/reset", 205], ["/no-content", 204]] as const) {
+		const res = await relay(`https://push.test:${targetPort}${path}`, { method: "POST", body: "{}" }, pinned, { maxBodyBytes: 1024 });
+		assert.equal(res.status, status);
+		assert.equal(res.body, null);
+	}
 });
 
 test("end to end: body limits fail, or truncate for a wake hint", async () => {

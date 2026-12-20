@@ -153,6 +153,8 @@ export function egressRelay(config: EgressRelayConfig, timeoutMs = 15_000): Pinn
 		const bytes = fromBase64(parsed.body);
 		if (bytes.byteLength > maxBodyBytes) throw new EgressRelayError("response_limit");
 		const status = parsed.status!;
-		return new Response(status === 204 || status === 304 || status < 200 ? null : bytes, { status: status < 200 ? 502 : status, headers: out });
+		if (status < 200) throw new EgressRelayError("bad_response");
+		// Null-body statuses: the Response constructor refuses any body, even an empty one.
+		return new Response(status === 204 || status === 205 || status === 304 ? null : bytes, { status, headers: out });
 	};
 }
