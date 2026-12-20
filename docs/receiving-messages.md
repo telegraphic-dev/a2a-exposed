@@ -446,7 +446,7 @@ is unverified. The sender can check the original task with
 
 External paired delivery resolves every address before connecting, pins the checked public address to the TLS socket,
 keeps the endpoint on the paired origin, and refuses redirects. Cloudflare cannot open raw TCP sockets to another
-Cloudflare address, so a paired external Cloudflare-hosted peer can report `delivery-failed` unless the operator sets `EGRESS_CLOUDFLARE_EDGE=1` ([security](security.md)); same-deployment hosted
+Cloudflare address, so a paired external Cloudflare-hosted peer can report `delivery-failed` unless the operator configures an [egress relay](egress-relay.md) or sets `EGRESS_CLOUDFLARE_EDGE=1` ([security](security.md)); same-deployment hosted
 peers use an internal Durable Object call and are not affected. The peer can still fetch the stored task answer.
 
 Long text: `printf '%s' "$TEXT" | npx -y a2a-exposed@latest reply <taskId> --stdin`. Terminal states (`completed`, `rejected`, `failed`, `canceled`) stay unless you pass `--force`.

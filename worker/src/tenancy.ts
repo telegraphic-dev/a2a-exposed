@@ -12,6 +12,7 @@
 
 import * as A from "./a2a.ts";
 import { tenantSecretsMaterials } from "./wake-secrets.ts";
+import { relayConfig, type EgressRelayConfig } from "./egress-relay.ts";
 
 /** Subset of D1 used by the handlers. A Durable Object adapter satisfies the same shape. */
 export interface SqlDb {
@@ -134,6 +135,10 @@ export interface WorkerBindings extends ConfigFields {
 	WAKE_TARGET_POLICY?: string;
 	/** Exactly "1": a socket-policy refusal of a checked Cloudflare address is retried once with the platform fetch (docs/security.md). */
 	EGRESS_CLOUDFLARE_EDGE?: string;
+	/** https URL of a pinned egress relay (docs/egress-relay.md). With EGRESS_RELAY_KEY, it replaces the EGRESS_CLOUDFLARE_EDGE retry. */
+	EGRESS_RELAY_URL?: string;
+	/** Secret. Shared HMAC key for EGRESS_RELAY_URL, at least 32 characters. */
+	EGRESS_RELAY_KEY?: string;
 	/** https URL. Parsed and unused by this Worker. */
 	SIGNUP_URL?: string;
 	/** https origin, no path. Posts go there when this deploy sets the URL. */
@@ -213,6 +218,8 @@ export interface FeatureGates {
 	wakeTargetPolicy: "" | "public-https";
 	/** Checked wake, peer, and client-metadata requests retry a socket-policy refusal of a Cloudflare address with fetch. */
 	cloudflareEdgeEgress: boolean;
+	/** EGRESS_RELAY_URL and a valid EGRESS_RELAY_KEY are set: that retry goes through the pinned relay instead, never fetch. */
+	egressRelay: boolean;
 	signupUrl: string;
 	branding: "" | "hosted";
 	/** https origin that accepts POST /api/feedback, or "". Ignored unless mode is host. */
@@ -245,6 +252,8 @@ export interface HostedOverlay {
 export interface ParsedGates {
 	gates: FeatureGates;
 	secretsKey?: string;
+	/** Relay URL and key. Kept off `gates` because the key is a secret. */
+	egressRelay?: EgressRelayConfig;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -374,8 +383,10 @@ export function parseGates(env: WorkerBindings): ParsedGates {
 	const regionRaw = (env.DATA_REGION || "").trim().toLowerCase();
 	const dataRegion: DataRegion = regionRaw === "eu" || regionRaw === "fedramp" ? regionRaw : "";
 	const parsedMethods = recognizedMethods(csv(env.APPROVAL_METHODS));
+	const relay = relayConfig(env.EGRESS_RELAY_URL, env.EGRESS_RELAY_KEY);
 	return {
 		secretsKey: (env.TENANT_SECRETS_KEY || "").trim() || undefined,
+		...(relay ? { egressRelay: relay } : {}),
 		gates: {
 			tenancy,
 			hostedStorage: tenancy === "host" && !!env.TENANT_DO,
@@ -384,6 +395,7 @@ export function parseGates(env: WorkerBindings): ParsedGates {
 			usageSink: env.USAGE_SINK === "d1" ? "d1" : "",
 			wakeTargetPolicy: env.WAKE_TARGET_POLICY === "public-https" ? "public-https" : "",
 			cloudflareEdgeEgress: env.EGRESS_CLOUDFLARE_EDGE === "1",
+			egressRelay: !!relay,
 			signupUrl: httpsUrl(env.SIGNUP_URL),
 			branding: env.BRANDING === "hosted" ? "hosted" : "",
 			feedbackUrl: httpsOriginOnly(env.FEEDBACK_URL),
@@ -501,6 +513,8 @@ export class TenantContext implements ConfigFields {
 	/** Hosted only: lowercase hex SHA-256 of the owner token (the same hash peer tokens use, not PBKDF2). */
 	readonly #ownerTokenHash?: string;
 	readonly #secretsKey?: string;
+	/** Egress relay URL and HMAC key. Never logged and never copied onto `gates`. */
+	readonly #egressRelay?: EgressRelayConfig;
 	/** OpenID Connect client secret. Never logged and never copied onto `gates`. */
 	readonly #approvalClientSecret?: string;
 	/** Service binding for the issuer. Not a secret. Absent on a self-host deploy. */
@@ -514,7 +528,7 @@ export class TenantContext implements ConfigFields {
 	constructor(init: {
 		pairingTrustEnabled?: boolean; stagingWakeRouting?: boolean; configVersion?: number; id: string; mode: TenancyMode; status: string; db: SqlDb; publicUrl: string;
 		gates: FeatureGates; limits: Record<string, unknown>; approval: Record<string, unknown>;
-		config: ConfigFields; ownerToken?: string; ownerTokenHash?: string; secretsKey?: string;
+		config: ConfigFields; ownerToken?: string; ownerTokenHash?: string; secretsKey?: string; egressRelay?: EgressRelayConfig;
 		approvalClientSecret?: string; controlService?: ControlFetcher; messageEventIngressOrigin?: string; taskReplyEventsEnabled?: boolean;
 		tenantDirectory?: KvNamespace; tenantNamespace?: DoNamespace; relayNamespace?: DoNamespace; relayRegion?: DataRegion; httpRelayNamespace?: DoNamespace; httpRelayRegion?: DataRegion;
 	}) {
@@ -535,6 +549,7 @@ export class TenantContext implements ConfigFields {
 		this.#ownerToken = init.ownerToken;
 		this.#ownerTokenHash = init.ownerTokenHash;
 		this.#secretsKey = init.secretsKey;
+		this.#egressRelay = init.egressRelay;
 		this.#approvalClientSecret = init.approvalClientSecret;
 		this.#controlService = init.controlService;
 		this.#tenantDirectory = init.tenantDirectory;
@@ -544,6 +559,11 @@ export class TenantContext implements ConfigFields {
 		this.relayNamespace = init.relayNamespace;
 		this.relayRegion = init.relayRegion;
 		Object.assign(this, init.config);
+	}
+
+	/** Egress relay settings, or undefined when this deploy has none. Callers must not log the key. */
+	egressRelay(): EgressRelayConfig | undefined {
+		return this.#egressRelay;
 	}
 
 	/** OpenID Connect client secret, or "" when unset. Callers must not log the return value. */
@@ -624,13 +644,13 @@ export class TenantContext implements ConfigFields {
 
 /** Self-host context from Worker bindings. `req` rewrites PUBLIC_URL the way the fetch handler always has. */
 export function resolveTenant(env: WorkerBindings, req?: Request): TenantContext {
-	const { gates } = parseGates(env);
+	const { gates, egressRelay } = parseGates(env);
 	const publicUrl = req ? A.publicOrigin(env.PUBLIC_URL, req.url) : (env.PUBLIC_URL || "");
 	return new TenantContext({
 		pairingTrustEnabled: env.PAIRING_TRUST_ENABLED === "1",
 		stagingWakeRouting: env.WAKE_ROUTING_ENV === "staging", id: "", mode: "single", status: "active", db: env.DB, publicUrl, gates,
 		limits: {}, approval: {}, config: pickConfig(env, CONFIG_KEYS),
-		ownerToken: env.OWNER_TOKEN, secretsKey: undefined,
+		ownerToken: env.OWNER_TOKEN, secretsKey: undefined, egressRelay,
 		httpRelayNamespace: env.HTTP_RELAY_ENABLED === "1" ? env.HTTP_RELAY : undefined,
 		relayNamespace: env.WAKE_RELAY_ENABLED === "1" ? env.WAKE_RELAY : undefined,
 		approvalClientSecret: (env.APPROVAL_OIDC_CLIENT_SECRET || "").trim(),
@@ -677,7 +697,7 @@ export function hostedTenantContext(env: WorkerBindings, overlay: HostedOverlay)
 		stagingWakeRouting: env.WAKE_ROUTING_ENV === "staging", httpRelayRegion: overlay.httpRelayRegion, relayRegion: overlay.relayRegion, configVersion: overlay.configVersion, id: overlay.id, mode: "host", status: overlay.status || "active", db: overlay.db,
 		publicUrl: overlay.publicUrl, gates: { ...parsed.gates, approvalOidc: approval.gate },
 		limits: overlay.limits || {}, approval: approval.publicRecord,
-		config, ownerTokenHash: hash || undefined, secretsKey: parsed.secretsKey,
+		config, ownerTokenHash: hash || undefined, secretsKey: parsed.secretsKey, egressRelay: parsed.egressRelay,
 		approvalClientSecret: approval.clientSecret,
 		controlService: env.CONTROL_SERVICE, messageEventIngressOrigin: env.MESSAGE_EVENT_INGRESS_ORIGIN,
 		taskReplyEventsEnabled: env.SITE_ENV === "staging" ||

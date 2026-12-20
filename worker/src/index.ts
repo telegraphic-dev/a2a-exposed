@@ -24,7 +24,8 @@ import { routeHttpRelay, httpRelayFetch, httpRelayEnrollment, isHttpRelayProfile
 import { relayFetch, relayTestOutcome, type RelayTestError } from "./relay-routing.ts";
 import { renderWake, relayWakeTestInput, mausbotConfigProblem, presetAuthProblem, redact, cloudflareErrorHint, wakeUrlIsTunnelHost, defaultBusySeconds, defaultDebounceSeconds, defaultMaxPerHour, type WakeConfig, type WakeEvent } from "./wake.ts";
 import { decideRoute, readRouteFields, routingMode, statusText, type Intent, type RouteDecision } from "./wake-route.ts";
-import { edgeFetch, edgeRetryAllowed, fetchCheckedPeer, fetchCheckedWake, getPinnedMetadata, lookupAddresses, MetadataTooLarge, type SocketAttempt } from "./wake-target.ts";
+import { edgeFetch, edgeRetryAllowed, fetchCheckedPeer, fetchCheckedWake, getPinnedMetadata, lookupAddresses, MetadataTooLarge, relayRetryAllowed, type EdgeFetch, type PinnedRelay, type SocketAttempt } from "./wake-target.ts";
+import { egressRelay, EgressRelayError } from "./egress-relay.ts";
 import { withDeadline } from "./deadline.ts";
 import * as Addr from "./address.ts";
 import * as P from "./pairing.ts";
@@ -436,7 +437,7 @@ async function attemptWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 			const checked = await fetchCheckedWake(req.url, { method: "POST", headers: req.headers, body: req.body }, {
 				localHost: (() => { try { return new URL(ctx.PUBLIC_URL).host; } catch { return ""; } })(),
 				local: (url, init) => wakeUncheckedFetch(ctx, ectx, url, init),
-				...(ctx.gates.cloudflareEdgeEgress ? { edge: edgeFetch } : {}),
+				...egressDeps(ctx),
 			});
 			if ("refused" in checked) {
 				log("wake_refused", { preset: preset(ctx), contextId: ev.contextId, reason: checked.refused });
@@ -900,7 +901,7 @@ const cardFailures = new Map<string, { at: number; status: number | null; error:
 async function checkedPolicyFetch(ctx: TenantContext, url: string, init: RequestInit, opts: { timeoutMs?: number; maxBodyBytes?: number } = {}): Promise<Response> {
 	if (ctx.mode !== "host") return fetch(url, init);
 	const checked = await fetchCheckedPeer(url, { ...init, redirect: "manual" }, {
-		...(ctx.gates.cloudflareEdgeEgress ? { edge: edgeFetch } : {}),
+		...egressDeps(ctx),
 		...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
 		...(opts.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : {}),
 	});
@@ -1747,6 +1748,18 @@ async function proxyRpc(req: Request, ctx: TenantContext, c: { rq: Json; rid: Js
 	return new Response(text, { status: r.status >= 200 && r.status < 300 ? r.status : 200, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
 
+/**
+ * How a checked request reaches a host whose pinned socket the Workers socket policy refused (a Cloudflare address).
+ * A configured egress relay keeps the checked address (no DNS rebinding) and is never followed by a fetch fallback.
+ * Otherwise EGRESS_CLOUDFLARE_EDGE=1 allows the narrower platform-fetch retry. Neither: the refusal stands.
+ */
+function egressDeps(ctx: TenantContext): { relay?: PinnedRelay; edge?: EdgeFetch } {
+	const relay = ctx.egressRelay();
+	// The relay call itself is bounded by what is left of each caller's deadline (RelayLimit.timeoutMs).
+	if (relay) return { relay: egressRelay(relay) };
+	return ctx.gates.cloudflareEdgeEgress ? { edge: edgeFetch } : {};
+}
+
 // ------------------------------------------------------------------ push delivery (to peers) and receipt (from peers)
 async function sendPush(ctx: TenantContext, ectx: ExecutionContext, task: Json, cfg: Json, signal?: AbortSignal): Promise<[boolean, string]> {
 	const [ok, why] = A.pushUrlAllowed(cfg.url);
@@ -1826,7 +1839,7 @@ async function checkedPeerFetch(ctx: TenantContext, ectx: ExecutionContext, base
 			if (e instanceof ToolError) throw e;
 		}
 	}
-	const checked = await fetchCheckedPeer(target.href, { ...init, redirect: "manual" }, ctx.gates.cloudflareEdgeEgress ? { edge: edgeFetch } : {});
+	const checked = await fetchCheckedPeer(target.href, { ...init, redirect: "manual" }, egressDeps(ctx));
 	if ("refused" in checked) throw new ToolError(`peer endpoint refused: ${checked.refused}`);
 	if (checked.transport) log("peer_transport", { host: target.host, transport: checked.transport, reason: "socket_policy_refusal" });
 	return checked.response;
@@ -4521,8 +4534,10 @@ class TooLarge extends Error {}
 /** The socket-policy retry for client metadata (EGRESS_CLOUDFLARE_EDGE=1, see edgeRetryAllowed). Same request as
  *  pinnedGet: GET, no credentials, no redirects, the caller's deadline; the caller applies the status and size checks. */
 async function edgeGet(url: string, signal: AbortSignal): Promise<Response> {
-	return await edgeFetch(url, { method: "GET", headers: { accept: "application/json", "user-agent": "a2a-exposed (client metadata)" }, signal });
+	return await edgeFetch(url, { method: "GET", headers: CIMD_HEADERS, signal });
 }
+
+const CIMD_HEADERS = { accept: "application/json", "user-agent": "a2a-exposed (client metadata)" };
 
 /** DNS-rebinding guard, step 2: GET an https URL over a TCP connection to the already-checked IP (TLS with SNI and
  *  certificate verification for the URL's host), HTTP/1.1, no redirects, no credentials, at most `max` body bytes. Throws
@@ -4573,18 +4588,25 @@ async function resolveClient(ctx: TenantContext, id: string, ip?: string, head =
 	catch (e) {
 		if (e instanceof TooLarge) return { error: `The client's metadata document is larger than ${M.CIMD.maxBytes} bytes.` };
 		const host = new URL(id).hostname;
-		const retry = ctx.gates.cloudflareEdgeEgress && !signal.aborted &&
-			await edgeRetryAllowed(host, [attempt], e, (h) => lookupAddresses(h, signal, true));
+		const relay = ctx.egressRelay();
+		const retry = !signal.aborted && (relay
+			? await relayRetryAllowed(dns.ip, [attempt], e)
+			: ctx.gates.cloudflareEdgeEgress && await edgeRetryAllowed(host, [attempt], e, (h) => lookupAddresses(h, signal, true)));
 		if (!retry) {
 			log("mcp_cimd_failed", { host: new URL(id).host, reason: "unreachable" });
 			return { error: "The client's metadata document could not be fetched." };
 		}
-		try { res = await edgeGet(id, signal); }
-		catch {
-			log("mcp_cimd_failed", { host: new URL(id).host, reason: "unreachable", transport: "fetch_fallback" });
+		const transport = relay ? "egress_relay" : "fetch_fallback";
+		try {
+			res = relay
+				? await egressRelay(relay, M.CIMD.timeoutMs)(id, { method: "GET", headers: CIMD_HEADERS, signal }, { ip: dns.ip, hostname: host }, { maxBodyBytes: M.CIMD.maxBytes })
+				: await edgeGet(id, signal);
+		} catch (err) {
+			if (err instanceof EgressRelayError && err.code === "response_limit") return { error: `The client's metadata document is larger than ${M.CIMD.maxBytes} bytes.` };
+			log("mcp_cimd_failed", { host: new URL(id).host, reason: "unreachable", transport });
 			return { error: "The client's metadata document could not be fetched." };
 		}
-		log("mcp_cimd_transport", { host: new URL(id).host, transport: "fetch_fallback", reason: "socket_policy_refusal" });
+		log("mcp_cimd_transport", { host: new URL(id).host, transport, reason: "socket_policy_refusal" });
 	}
 	if (res.status !== 200) {
 		await res.body?.cancel().catch(() => {});

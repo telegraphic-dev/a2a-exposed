@@ -84,6 +84,8 @@ const plain: Record<string, string> = {
 	WAKE_TARGET_POLICY: v("WAKE_TARGET_POLICY"),
 	// Exactly 1: a pinned socket that the Workers socket policy refuses for a checked Cloudflare address is retried once with the platform fetch.
 	EGRESS_CLOUDFLARE_EDGE: e.EGRESS_CLOUDFLARE_EDGE === "1" ? "1" : "",
+	// https URL of a pinned egress relay (docs/egress-relay.md). Needs the EGRESS_RELAY_KEY secret; then it replaces the retry above.
+	EGRESS_RELAY_URL: v("EGRESS_RELAY_URL"),
 	SIGNUP_URL: v("SIGNUP_URL"),
 	BRANDING: v("BRANDING"),
 	FEEDBACK_URL: v("FEEDBACK_URL"),
@@ -143,7 +145,8 @@ const SECRETS = ["OWNER_TOKEN", "WAKE_WEBHOOK_URL", "WAKE_WEBHOOK_KEY", "WAKE_HM
 	...(v("TENANCY") === "host" ? ["TENANT_SECRETS_KEY"] : []),
 	...(v("TENANCY") === "host" || v("APPROVAL_OIDC_ISSUER") ? ["APPROVAL_OIDC_CLIENT_SECRET"] : []),
 	...(v("EVENT_URL") ? ["EVENT_SECRET"] : []),
-	...(v("MESSAGE_EVENT_URL") ? ["MESSAGE_EVENT_SECRET"] : [])];
+	...(v("MESSAGE_EVENT_URL") ? ["MESSAGE_EVENT_SECRET"] : []),
+	...(v("EGRESS_RELAY_URL") ? ["EGRESS_RELAY_KEY"] : [])];
 
 export default defineConfig((ctx) => ({
 	...(v("CLOUDFLARE_ACCOUNT_ID") ? { accountId: v("CLOUDFLARE_ACCOUNT_ID") } : {}),
