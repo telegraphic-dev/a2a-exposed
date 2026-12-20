@@ -113,7 +113,9 @@ function forward(env, opts) {
 	const family = net.isIP(ip);
 	return new Promise((resolve, reject) => {
 		let settled = false;
-		const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(timer); fn(v); } };
+		let decoding = null;
+		// Settling early (limit, truncation, timeout) also stops a decoder, so a small compressed body cannot keep it expanding.
+		const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(timer); decoding?.destroy(); fn(v); } };
 		const out = https.request({
 			host: hostname,
 			port: url.port ? Number(url.port) : 443,
@@ -147,6 +149,7 @@ function forward(env, opts) {
 			const decoder = bodyless ? null : encoding === "gzip" || encoding === "x-gzip" ? zlib.createGunzip() : encoding === "deflate" ? zlib.createInflate()
 				: encoding === "br" ? zlib.createBrotliDecompress() : encoding === "identity" ? null : undefined;
 			if (decoder === undefined) { out.destroy(); done(reject, new RelayError(502, "transport")); return; }
+			decoding = decoder;
 			const stream = decoder ? res.pipe(decoder) : res;
 			let rawBytes = 0;
 			if (decoder) res.on("data", (c) => { rawBytes += c.byteLength; });

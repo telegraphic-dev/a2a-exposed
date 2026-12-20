@@ -153,6 +153,7 @@ before(async () => {
 			seen.push({ host: req.headers.host ?? "", sni: (req.socket as any).servername ?? "", method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization ?? "", body });
 			if (req.url === "/redirect") { res.writeHead(302, { location: "http://169.254.169.254/latest" }); res.end(); return; }
 			if (req.url === "/gzip") { res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }); res.end(gzipSync(JSON.stringify({ zipped: true }))); return; }
+			if (req.url === "/bomb") { res.writeHead(200, { "content-encoding": "gzip" }); res.end(gzipSync(Buffer.alloc(64 << 20))); return; }
 			if (req.url === "/gzip-empty") { res.writeHead(200, { "content-encoding": "gzip", "x-meta": "kept" }); res.end(); return; }
 			if (req.url === "/gzip-304") { res.writeHead(304, { "content-encoding": "gzip", etag: '"e1"' }); res.end(); return; }
 			if (req.url === "/reset") { res.writeHead(205); res.end(); return; }
@@ -233,6 +234,15 @@ test("end to end: HEAD, 304 and empty bodies labelled gzip keep their status and
 	assert.equal(empty.status, 200);
 	assert.equal(empty.headers.get("x-meta"), "kept");
 	assert.equal((await empty.arrayBuffer()).byteLength, 0);
+});
+
+test("end to end: a compressed body that expands past the limit stops at the limit", async () => {
+	const relay = egressRelay({ url: relayBase, key: KEY });
+	const started = Date.now();
+	await assert.rejects(relay(`https://push.test:${targetPort}/bomb`, { method: "GET" }, pinned, { maxBodyBytes: 4096 }), (e: unknown) => e instanceof EgressRelayError && e.code === "response_limit");
+	const hint = await relay(`https://push.test:${targetPort}/bomb`, { method: "GET" }, pinned, { maxBodyBytes: 4096, truncate: true });
+	assert.equal((await hint.arrayBuffer()).byteLength, 4096);
+	assert.ok(Date.now() - started < 5000);
 });
 
 test("end to end: a wake 2xx returns at the headers, even while the body is held open", async () => {
