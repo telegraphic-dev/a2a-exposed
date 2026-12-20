@@ -56,8 +56,12 @@ export type EgressTransport = "fetch_fallback" | "egress_relay";
  */
 export type PinnedRelay = (url: string, init: RequestInit, target: { ip: string; hostname: string }, limit: RelayLimit) => Promise<Response>;
 
-/** Response body cap. `truncate` keeps the first `maxBodyBytes` (an error hint) instead of failing on a longer body. */
-export type RelayLimit = { maxBodyBytes: number; truncate?: boolean };
+/**
+ * Response limits. `truncate` keeps the first `maxBodyBytes` (an error hint) instead of failing on a longer body.
+ * `successHeadersOnly` answers a 2xx as soon as its headers arrive, with no body (wake delivery). `timeoutMs` is what is
+ * left of the caller's deadline.
+ */
+export type RelayLimit = { maxBodyBytes: number; truncate?: boolean; successHeadersOnly?: boolean; timeoutMs?: number };
 
 /** The Workers socket error for a disallowed address (Cloudflare IPs, localhost, private networks). */
 const SOCKET_POLICY_REFUSAL = /proxy request failed, cannot connect to the specified address/i;
@@ -124,7 +128,7 @@ async function relayRetry(url: string, init: RequestInit, target: { ip: string; 
 	deadline: number, relay: PinnedRelay, limit: RelayLimit, outer?: AbortSignal | null): Promise<Response> {
 	if (Date.now() >= deadline || outer?.aborted) throw outer?.aborted ? thrown : deadlineError();
 	if (!(await relayRetryAllowed(target.ip, attempts, thrown))) throw thrown;
-	return await relay(url, { ...init, signal: remainingSignal(deadline, outer) }, target, limit);
+	return await relay(url, { ...init, signal: remainingSignal(deadline, outer) }, target, { ...limit, timeoutMs: Math.max(1, deadline - Date.now()) });
 }
 
 function remainingSignal(deadline: number, outer?: AbortSignal | null): AbortSignal {
@@ -529,7 +533,7 @@ export async function fetchCheckedWake(
 				if (init.signal?.aborted || !(deps.relay || deps.edge)) throw e;
 				remainingMs();
 				if (deps.relay) {
-					res = await responseForCaller(await relayRetry(current, nextInit, target, attempts, e, deadline, deps.relay, { maxBodyBytes: HINT_BYTES, truncate: true }, init.signal));
+					res = await responseForCaller(await relayRetry(current, nextInit, target, attempts, e, deadline, deps.relay, { maxBodyBytes: HINT_BYTES, truncate: true, successHeadersOnly: true }, init.signal));
 					transport = "egress_relay";
 				} else {
 					res = await responseForCaller(await edgeRetry(current, nextInit, checked.hostname, attempts, e, deadline, deps.edge!, deps.lookup));

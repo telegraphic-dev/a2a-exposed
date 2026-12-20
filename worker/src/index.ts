@@ -1755,6 +1755,7 @@ async function proxyRpc(req: Request, ctx: TenantContext, c: { rq: Json; rid: Js
  */
 function egressDeps(ctx: TenantContext): { relay?: PinnedRelay; edge?: EdgeFetch } {
 	const relay = ctx.egressRelay();
+	// The relay call itself is bounded by what is left of each caller's deadline (RelayLimit.timeoutMs).
 	if (relay) return { relay: egressRelay(relay) };
 	return ctx.gates.cloudflareEdgeEgress ? { edge: edgeFetch } : {};
 }

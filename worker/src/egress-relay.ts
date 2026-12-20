@@ -98,8 +98,9 @@ async function readCapped(res: Response, max: number): Promise<string> {
  * A `PinnedRelay` for `config`: one signed POST to the relay per request. The response is the target's status, headers
  * and body (at most `maxBodyBytes`; with `truncate`, a longer body is cut there instead of failing), detached from the network. A relay or target failure throws `EgressRelayError`.
  */
-export function egressRelay(config: EgressRelayConfig, timeoutMs = 15_000): PinnedRelay {
-	return async (url, init, target, { maxBodyBytes, truncate = false }) => {
+export function egressRelay(config: EgressRelayConfig, defaultTimeoutMs = 15_000): PinnedRelay {
+	return async (url, init, target, { maxBodyBytes, truncate = false, successHeadersOnly = false, timeoutMs: left }) => {
+		const timeoutMs = left ?? defaultTimeoutMs;
 		init.signal?.throwIfAborted();
 		const body = init.body == null ? null : new Uint8Array(await new Response(init.body).arrayBuffer());
 		const headers: [string, string][] = [];
@@ -116,6 +117,7 @@ export function egressRelay(config: EgressRelayConfig, timeoutMs = 15_000): Pinn
 			timeoutMs,
 			maxBodyBytes,
 			truncate,
+			successHeadersOnly,
 		}));
 		const ts = String(Math.floor((relayNet.now ?? Date.now)() / 1000));
 		let res: Response;

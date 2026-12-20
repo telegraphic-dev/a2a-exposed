@@ -9,6 +9,7 @@
 //
 // Node 22 or later, no dependencies. Run: EGRESS_RELAY_KEY=... node egress-relay/relay.mjs
 import http from "node:http";
+import zlib from "node:zlib";
 import https from "node:https";
 import net from "node:net";
 import { createHmac, createHash, timingSafeEqual } from "node:crypto";
@@ -21,7 +22,8 @@ export const MAX_SKEW_S = 60;
 export const MAX_REQUEST_BYTES = 12 << 20;
 /** Upper bound for the envelope's maxBodyBytes (the Worker's largest checked response cap). */
 export const MAX_RESPONSE_BYTES = 8 << 20;
-export const MAX_TIMEOUT_MS = 30_000;
+/** The longest caller deadline in the Worker is the hosted upstream call (90 s). */
+export const MAX_TIMEOUT_MS = 120_000;
 /** Smallest accepted key: 32 bytes of entropy written as 64 hex characters or 43+ base64url characters. */
 export const MIN_KEY_LENGTH = 32;
 
@@ -97,14 +99,14 @@ function parseEnvelope(raw) {
 	const body = e.body ? Buffer.from(e.body, "base64") : null;
 	const timeoutMs = Number.isSafeInteger(e.timeoutMs) && e.timeoutMs > 0 ? Math.min(e.timeoutMs, MAX_TIMEOUT_MS) : 15_000;
 	const maxBodyBytes = Number.isSafeInteger(e.maxBodyBytes) && e.maxBodyBytes >= 0 ? Math.min(e.maxBodyBytes, MAX_RESPONSE_BYTES) : 1 << 20;
-	return { url, ip: e.ip, method, headers, body, timeoutMs, maxBodyBytes, truncate: e.truncate === true };
+	return { url, ip: e.ip, method, headers, body, timeoutMs, maxBodyBytes, truncate: e.truncate === true, successHeadersOnly: e.successHeadersOnly === true };
 }
 
 const TLS_CODE = /^(ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|HOSTNAME_MISMATCH|ERR_CERT)/;
 
 /** One HTTPS request to `ip`. SNI, certificate name and Host are the URL's hostname; the name is never resolved. */
 function forward(env, opts) {
-	const { url, ip, method, headers, body, timeoutMs, maxBodyBytes, truncate } = opts;
+	const { url, ip, method, headers, body, timeoutMs, maxBodyBytes, truncate, successHeadersOnly } = opts;
 	const hostname = url.hostname.replace(/^\[|\]$/g, "");
 	const literal = net.isIP(hostname) !== 0;
 	if (literal && hostname !== ip) return Promise.reject(new RelayError(400, "refused"));
@@ -117,7 +119,9 @@ function forward(env, opts) {
 			port: url.port ? Number(url.port) : 443,
 			path: url.pathname + url.search,
 			method,
-			headers: Object.fromEntries([...headers, ["host", url.host], ...(body ? [["content-length", String(body.byteLength)]] : [])]),
+			// Identity encoding: the Worker hands the bytes on as-is. A target that compresses anyway is decoded below.
+			headers: Object.fromEntries([...headers.filter(([n]) => n !== "accept-encoding"), ["accept-encoding", "identity"], ["host", url.host],
+				...(body ? [["content-length", String(body.byteLength)]] : [])]),
 			agent: false,
 			...(literal ? {} : { servername: hostname }),
 			// The checked address, never a fresh DNS answer.
@@ -127,15 +131,23 @@ function forward(env, opts) {
 		}, (res) => {
 			const chunks = [];
 			let size = 0;
+			const encoding = String(res.headers["content-encoding"] || "identity").trim().toLowerCase();
 			const finish = () => {
 				const pairs = [];
 				for (let i = 0; i < res.rawHeaders.length; i += 2) {
 					const name = res.rawHeaders[i].toLowerCase();
-					if (!HOP_BY_HOP.has(name)) pairs.push([name, res.rawHeaders[i + 1]]);
+					if (!HOP_BY_HOP.has(name) && name !== "content-encoding") pairs.push([name, res.rawHeaders[i + 1]]);
 				}
 				done(resolve, { status: res.statusCode, headers: pairs, body: Buffer.concat(chunks) });
 			};
-			res.on("data", (c) => {
+			// A wake only needs to know a 2xx arrived: answer at the headers, like the Worker's own pinned path.
+			if (successHeadersOnly && res.statusCode >= 200 && res.statusCode < 300) { finish(); out.destroy(); return; }
+			const decoder = encoding === "gzip" || encoding === "x-gzip" ? zlib.createGunzip() : encoding === "deflate" ? zlib.createInflate()
+				: encoding === "br" ? zlib.createBrotliDecompress() : encoding === "identity" ? null : undefined;
+			if (decoder === undefined) { out.destroy(); done(reject, new RelayError(502, "transport")); return; }
+			const stream = decoder ? res.pipe(decoder) : res;
+			if (decoder) decoder.on("error", () => { out.destroy(); done(reject, new RelayError(502, "transport")); });
+			stream.on("data", (c) => {
 				if (settled) return;
 				if (size + c.byteLength > maxBodyBytes) {
 					if (truncate) { chunks.push(c.subarray(0, maxBodyBytes - size)); size = maxBodyBytes; finish(); }
@@ -146,7 +158,7 @@ function forward(env, opts) {
 				size += c.byteLength;
 				chunks.push(c);
 			});
-			res.on("end", finish);
+			stream.on("end", finish);
 			res.on("error", () => done(reject, new RelayError(502, "transport")));
 		});
 		const timer = setTimeout(() => { out.destroy(); done(reject, new RelayError(504, "timeout")); }, timeoutMs);
@@ -177,10 +189,16 @@ export function createRelay({ key, allowAddress = isPublicAddress, ca, now = Dat
 		try {
 			if (req.method === "GET" && req.url === "/healthz") return reply(200, { ok: true, v: RELAY_VERSION });
 			if (req.method !== "POST" || req.url !== "/v1/forward") throw new RelayError(404, "not_found");
-			const raw = await readBody(req, MAX_REQUEST_BYTES);
+			// Cheap header checks before the body is read, so an unsigned upload is refused without buffering it.
 			const ts = String(req.headers["x-egress-timestamp"] || "");
 			const sig = String(req.headers["x-egress-signature"] || "");
-			if (!/^\d{1,12}$/.test(ts) || Math.abs(now() / 1000 - Number(ts)) > MAX_SKEW_S) throw new RelayError(401, "unauthorized");
+			if (!/^\d{1,12}$/.test(ts) || Math.abs(now() / 1000 - Number(ts)) > MAX_SKEW_S || !/^v1=[0-9a-f]{64}$/.test(sig)) {
+				req.resume();
+				throw new RelayError(401, "unauthorized");
+			}
+			const declared = Number(req.headers["content-length"]);
+			if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) { req.resume(); throw new RelayError(413, "request_limit"); }
+			const raw = await readBody(req, MAX_REQUEST_BYTES);
 			const want = Buffer.from(signature(key, ts, raw));
 			const got = Buffer.from(sig);
 			if (got.length !== want.length || !timingSafeEqual(got, want)) throw new RelayError(401, "unauthorized");

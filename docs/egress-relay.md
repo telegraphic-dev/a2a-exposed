@@ -11,9 +11,12 @@ Checked outbound requests (push notifications to peers, paired-peer calls, wakes
 ## What the relay does
 
 - Accepts only `POST /v1/forward` signed with the shared key: `x-egress-timestamp` (Unix seconds, at most 60 seconds off) and `x-egress-signature: v1=<hex HMAC-SHA256 of "<timestamp>\n<sha256 hex of the body>">`. A repeated signature is refused. Each request carries a random nonce.
-- Reads a JSON envelope: the https URL, the checked IP, method, headers, base64 body, timeout (at most 30 seconds) and body limit (at most 8 MiB).
+- Reads a JSON envelope: the https URL, the checked IP, method, headers, base64 body, timeout (what is left of the Worker's deadline, at most 120 seconds) and body limit (at most 8 MiB).
 - Refuses an IP that is not public unicast (private, loopback, link-local and metadata, CGNAT, multicast, documentation, benchmarking, Teredo, 6to4). An IP-literal URL must be that IP.
 - Connects to that IP only. TLS SNI, certificate verification and the `Host` header use the URL's hostname. The name is never resolved.
+- Asks for `accept-encoding: identity` and decodes a gzip, deflate or Brotli answer anyway, within the body limit.
+- For a wake, answers a 2xx as soon as its headers arrive, like the Worker's own pinned path. Other answers keep a 4 KiB hint.
+- Refuses a request with a missing or malformed signature, a stale timestamp or an oversized `content-length` before reading its body.
 - Never follows a redirect. A 3xx is returned to the Worker, which refuses it under its own rules.
 - Returns the status, headers and body as JSON, or a fixed error code (`unauthorized`, `refused`, `tls`, `connect`, `timeout`, `response_limit`, `bad_request`). Error text from the target is never returned.
 - Logs one JSON line per request with the target host, status or error code, and duration. No headers, bodies or credentials.

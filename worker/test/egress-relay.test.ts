@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import type { AddressInfo } from "node:net";
 import { parseGates, resolveTenant } from "../src/tenancy.ts";
 import { egressRelay, EgressRelayError, relayConfig, relayNet, relaySignature, relayUrl } from "../src/egress-relay.ts";
@@ -83,7 +84,15 @@ test("peer/push: the relay gets the checked address, the DNS answer is read once
 	assert.deepEqual(await r.response.json(), { ok: true });
 	assert.deepEqual(sock.dials, ["104.21.0.10"]);
 	assert.deepEqual(d.asked, ["worker.example"], "no second lookup that a rebinding answer could change");
-	assert.deepEqual(rec.calls, [{ url: "https://worker.example/push", ip: "104.21.0.10", hostname: "worker.example", limit: { maxBodyBytes: 1 << 20 }, authorization: "Bearer push", signal: true }]);
+	assert.equal(rec.calls.length, 1);
+	const { limit, ...call } = rec.calls[0]!;
+	assert.deepEqual(call, { url: "https://worker.example/push", ip: "104.21.0.10", hostname: "worker.example", authorization: "Bearer push", signal: true });
+	assert.equal(limit.maxBodyBytes, 1 << 20);
+	assert.ok(limit.timeoutMs! > 0 && limit.timeoutMs! <= 15_000, "the relay gets what is left of the caller's deadline");
+
+	const slow = relayRecorder(() => new Response(null, { status: 204 }));
+	await fetchCheckedPeer("https://worker.example/a2a", { method: "POST", body: "{}" }, { lookup: dns({ "worker.example": [["104.21.0.10"]] }).lookup, connect: refusingConnect().connect, relay: slow.relay, timeoutMs: 90_000 });
+	assert.ok(slow.calls[0]!.limit.timeoutMs! > 60_000, "a 90 s upstream deadline reaches the relay");
 });
 
 test("peer/push: no relay for other socket errors or non-Cloudflare addresses; redirects from the relay are refused", async () => {
@@ -107,7 +116,7 @@ test("wake: relay keeps only an error hint, and a redirect hop is checked and pi
 	assert.ok("response" in r, JSON.stringify(r));
 	assert.equal(r.response.status, 202);
 	assert.equal(r.transport, "egress_relay");
-	assert.deepEqual(rec.calls.map((c) => [c.url, c.ip, c.limit.truncate]), [["https://worker.example/wake", "104.21.0.10", true], ["https://worker.example/wake2", "104.21.0.11", true]]);
+	assert.deepEqual(rec.calls.map((c) => [c.url, c.ip, c.limit.truncate, c.limit.successHeadersOnly]), [["https://worker.example/wake", "104.21.0.10", true, true], ["https://worker.example/wake2", "104.21.0.11", true, true]]);
 	const cross = relayRecorder(() => new Response(null, { status: 307, headers: { location: "https://plain.example/x" } }));
 	assert.deepEqual(await fetchCheckedWake("https://worker.example/wake", { method: "POST", body: "{}" }, { lookup: dns({ "worker.example": [["104.21.0.10"]], "plain.example": [["1.2.3.4"]] }).lookup, connect: refusingConnect().connect, relay: cross.relay }), { refused: "cross-origin redirect" });
 });
@@ -126,6 +135,7 @@ test("signatures match between the Worker and the relay", async () => {
 // ------------------------------------------------------------------ end to end: Worker client -> relay -> HTTPS target
 let dir = "", cert = "", target: https.Server, relayServer: http.Server, targetPort = 0, relayBase = "";
 const seen: { host: string; sni: string; method: string; url: string; auth: string; body: string }[] = [];
+const encodings: string[] = [];
 const relayLog: any[] = [];
 let allow = (_ip: string) => true;
 
@@ -136,10 +146,13 @@ before(async () => {
 	cert = readFileSync(join(dir, "cert.pem"), "utf8");
 	target = https.createServer({ key: readFileSync(join(dir, "key.pem")), cert }, (req, res) => {
 		let body = "";
+		encodings.push(String(req.headers["accept-encoding"] ?? ""));
+		if (req.url === "/held") { res.writeHead(202); res.write("ok"); setTimeout(() => res.end(), 3000); return; }
 		req.on("data", (c) => { body += c; });
 		req.on("end", () => {
 			seen.push({ host: req.headers.host ?? "", sni: (req.socket as any).servername ?? "", method: req.method ?? "", url: req.url ?? "", auth: req.headers.authorization ?? "", body });
 			if (req.url === "/redirect") { res.writeHead(302, { location: "http://169.254.169.254/latest" }); res.end(); return; }
+			if (req.url === "/gzip") { res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }); res.end(gzipSync(JSON.stringify({ zipped: true }))); return; }
 			if (req.url === "/reset") { res.writeHead(205); res.end(); return; }
 			if (req.url === "/no-content") { res.writeHead(204); res.end(); return; }
 			if (req.url === "/big") { res.writeHead(200); res.end("x".repeat(5000)); return; }
@@ -195,6 +208,30 @@ test("end to end: null-body acknowledgements (204, 205) are successful responses
 		assert.equal(res.status, status);
 		assert.equal(res.body, null);
 	}
+});
+
+test("end to end: identity is requested, and a compressed answer is decoded anyway", async () => {
+	encodings.length = 0;
+	const relay = egressRelay({ url: relayBase, key: KEY });
+	const res = await relay(`https://push.test:${targetPort}/gzip`, { method: "GET", headers: { "accept-encoding": "gzip" } }, pinned, { maxBodyBytes: 1024 });
+	assert.deepEqual(encodings, ["identity"]);
+	assert.equal(res.headers.get("content-encoding"), null);
+	assert.deepEqual(await res.json(), { zipped: true });
+});
+
+test("end to end: a wake 2xx returns at the headers, even while the body is held open", async () => {
+	const relay = egressRelay({ url: relayBase, key: KEY });
+	const started = Date.now();
+	const res = await relay(`https://push.test:${targetPort}/held`, { method: "POST", body: "{}" }, pinned, { maxBodyBytes: 4096, truncate: true, successHeadersOnly: true, timeoutMs: 2000 });
+	assert.equal(res.status, 202);
+	assert.ok(Date.now() - started < 1500, "did not wait for the body");
+});
+
+test("end to end: an unsigned request is refused before its body is read", async () => {
+	const res = await fetch(new URL("v1/forward", relayBase), { method: "POST", body: "x".repeat(1024) });
+	assert.equal(res.status, 401);
+	const bad = await fetch(new URL("v1/forward", relayBase), { method: "POST", headers: { "x-egress-timestamp": String(Math.floor(Date.now() / 1000)), "x-egress-signature": "v1=zz" }, body: "{}" });
+	assert.equal(bad.status, 401);
 });
 
 test("end to end: body limits fail, or truncate for a wake hint", async () => {
