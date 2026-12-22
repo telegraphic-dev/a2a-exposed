@@ -173,10 +173,21 @@ function failure(status, body, { command, hostname }, phase = "requests") {
 		{ reason, field, phase: code === "provision_failed" && provisionPhase ? provisionPhase : phase, status: code === "provision_failed" && Number.isInteger(body?.status) && body.status >= 100 && body.status <= 599 ? body.status : status, hostname: hostname || null });
 }
 
-export function savedLinkSession(origin, session = C.controlSession(), command = "finish") {
-	if (controlOrigin(session.origin) !== origin || !session.token)
-		throw linkError("login_required", `sign in to this service first: run login --control-url <service-origin>, then rerun hosted link ${command}; environment sessions require both CONTROL_URL and CONTROL_TOKEN`, { phase: "validation" });
-	return session.token;
+/** Scopes that let a hosted setup grant approve its own secure link request. */
+export const LINK_SETUP_SCOPES = ["secure-link:create", "wake:write", "wake:test"];
+
+/** The saved hosted setup grant, when it holds every scope a secure link needs. */
+export function linkSetupSession(env = process.env, saved = C.fileConfig()) {
+	const source = env.HOSTED_SETUP_URL || env.HOSTED_SETUP_TOKEN ? env : saved;
+	const scopes = String(source.HOSTED_SETUP_SCOPES || "").split(/\s+/);
+	if (!LINK_SETUP_SCOPES.every((scope) => scopes.includes(scope))) return { origin: "", token: "" };
+	return { origin: controlOrigin(source.HOSTED_SETUP_URL) || "", token: source.HOSTED_SETUP_TOKEN || "" };
+}
+
+export function savedLinkSession(origin, session = C.controlSession(), command = "finish", setup = linkSetupSession()) {
+	if (controlOrigin(session.origin) === origin && session.token) return session.token;
+	if (setup.origin === origin && /^a2asg_[a-f0-9]{64}$/.test(setup.token)) return setup.token;
+	throw linkError("login_required", `sign in to this service first: run login --control-url <service-origin>, or approve hosted setup access with login --machine NAME --scopes "${LINK_SETUP_SCOPES.join(" ")}", then rerun hosted link ${command}; environment sessions require both CONTROL_URL and CONTROL_TOKEN`, { phase: "validation" });
 }
 
 const CREATE_FIELDS = ["hostname", "origin", "path", "preset"];
@@ -248,11 +259,13 @@ async function setupLink(o, {
 	try { approval = new URL(setup.approve_url); } catch { throw linkError("invalid_response", "invalid approval response", { phase: "requests" }); }
 	if (approval.origin !== origin || approval.username || approval.password || typeof setup.request_id !== "string" || !setup.request_id || typeof setup.user_code !== "string" || !/^[A-Za-z0-9-]{4,32}$/.test(setup.user_code))
 		throw linkError("invalid_response", "invalid approval response", { phase: "requests" });
-	write(`${setup.approve_url}\n${setup.user_code}`);
+	// Hosted setup access approves the request itself; the owner opens no link.
+	const preapproved = setup.approved === true;
+	write(preapproved ? "Approved by hosted setup access." : `${setup.approve_url}\n${setup.user_code}`);
 	const deadline = now() + Math.min(600, Math.max(1, Number(setup.expires_in) || 600)) * 1000;
 	let interval = Math.min(60, Math.max(5, Number(setup.interval) || 5)), authorized;
 	for (let poll = 0; poll < 120 && now() < deadline; poll++) {
-		await sleep(Math.min(interval * 1000, deadline - now()));
+		if (!(preapproved && poll === 0)) await sleep(Math.min(interval * 1000, deadline - now()));
 		if (now() >= deadline) break;
 		const token = await request("token", { request_id: setup.request_id, verifier });
 		if (token.response.status === 428 && token.body.error === "authorization_pending") continue;

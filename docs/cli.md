@@ -345,6 +345,14 @@ Deploy-time Worker settings for a manual `cf deploy` are listed in `worker/deplo
 
 Worker dependency installs save npm output in `<config dir>/npm-install.log` (mode 600) and print that path only on failure. Inspect the log locally and redact secrets before sharing it.
 
+`hosted link create` and `hosted link finish` sign in with the saved account
+session. Without one, they use hosted setup access approved with
+`login --machine NAME --scopes "secure-link:create wake:write wake:test"` when
+the service advertises `secure_link_create: true`. That access approves the
+request itself, so no approval link is printed and the owner gets a notification
+email. If the Cloudflare account is not connected yet, the command prints the
+approval link instead, where the owner connects it and approves.
+
 In the staging secure-link integration, an expired approval request requires a
 new request with the same command: `hosted link create` or `hosted link finish`.
 An expired grant after approval requires `hosted link finish` for fresh approval.
