@@ -89,6 +89,8 @@ const ERRORS = {
 	not_found: "That agent or request was not found. Check --agent on the website, then run finish again.",
 	cloudflare_unavailable: "Cloudflare could not be reached. Reconnect Cloudflare in Wake settings on the website, then run finish again.",
 	unavailable: "The service is temporarily unavailable; retry later with fresh approval.",
+	ambiguous_agent: "More than one of your agents has this name. Pass --agent with the full agent address (name.domain) from hosted list --json, then run finish again.",
+	insufficient_scope: "Hosted setup access lacks secure-link permissions. Approve them with login --machine NAME --scopes \"secure-link:create wake:write wake:test\", then run finish again.",
 };
 
 // Fixed local guidance only: wake results must never expose server text.
@@ -230,7 +232,7 @@ async function setupLink(o, {
 	validateSecretSource(o);
 	const context = { command: create ? "create" : "finish", hostname: create?.hostname };
 	const agent = o.agent;
-	if (typeof agent !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(agent)) throw linkError("agent", "--agent must be an agent name (letters, digits, underscores or hyphens); select it with hosted list --json", { field: "agent", phase: "validation" });
+	if (typeof agent !== "string" || agent.length > 286 || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)?$/.test(agent)) throw linkError("agent", "--agent must be an agent name (letters, digits, underscores or hyphens), or its full address name.domain; select it with hosted list --json", { field: "agent", phase: "validation" });
 	if (typeof o.preset !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(o.preset)) throw linkError("preset", presetNext, { field: "preset", reason: o.preset === undefined || o.preset === "" ? "required" : "preset_invalid", phase: "validation" });
 	const origin = controlOrigin(o["control-url"]);
 	if (!origin) throw linkError("control_url", "--control-url must be an https origin with no path", { field: "control-url", phase: "validation" });

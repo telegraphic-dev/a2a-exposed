@@ -792,3 +792,22 @@ test("a config with only hosted setup access selects its service for link comman
 	assert.equal(out.phase, "requests");
 	assert.equal(result.stdout.includes("ab".repeat(32)), false);
 });
+
+test("an agent's full address is accepted, and a shared name or missing scope gets fixed local guidance", async () => {
+	let sent;
+	await assert.rejects(finishLink({ ...o, agent: "example.other.example" }, {
+		fetchImpl: async (_url, init) => { sent = JSON.parse(init.body); return Response.json({ error: "ambiguous_agent", message: "server text" }, { status: 409 }); },
+		sleep: async () => {}, now: () => 0, write: () => {}, sessionToken: () => sensitive[3],
+	}), (e) => e.result.code === "ambiguous_agent");
+	assert.equal(sent.agent, "example.other.example");
+	for (const [error, pattern] of [["ambiguous_agent", /full agent address \(name\.domain\).*run finish again/], ["insufficient_scope", /secure-link:create wake:write wake:test/]]) {
+		const h = harness({ requests: () => Response.json({ error, message: "server text" }, { status: error === "ambiguous_agent" ? 409 : 403 }) });
+		await assert.rejects(createLink({ ...o, ...plan }, h.deps), (e) => {
+			assert.equal(e.result.code, error);
+			assert.match(e.result.next, pattern.source.includes("run finish") ? /run create again/ : pattern);
+			assert.equal(e.result.next.includes("server text"), false);
+			return true;
+		});
+	}
+	await assert.rejects(finishLink({ ...o, agent: "example..bad" }, harness().deps), /--agent must be/);
+});
