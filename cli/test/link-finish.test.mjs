@@ -14,7 +14,7 @@ const link = { agent: "example", hostname: "wake.example.com", origin: "http://1
 const o = { preset: "hermes", agent: "example", "control-url": "https://control.example", "secret-env": "TEST_SIGNING_SECRET" };
 const sensitive = ["private-grant", "private-connector", "private-signing-secret", "private-session"];
 
-function harness(overrides = {}) {
+function harness(overrides = {}, agent = "example") {
 	const calls = [], lines = [], writes = [], runs = [], sleeps = [];
 	let challenge, clock = 0;
 	const responses = {
@@ -22,7 +22,7 @@ function harness(overrides = {}) {
 		token: (body) => {
 			assert.equal(crypto.createHash("sha256").update(body.verifier).digest("base64url"), challenge);
 			assert.equal(Buffer.from(body.verifier, "base64url").length, 32);
-			return Response.json({ grant: sensitive[0], expires_in: 600, link });
+			return Response.json({ grant: sensitive[0], expires_in: 600, link: { ...link, agent } });
 		},
 		connector: () => Response.json({ connector_token: sensitive[1] }),
 		status: () => Response.json({ connector: "connected", connections: 1, checked_at: "2026-01-01T00:00:00Z" }),
@@ -36,7 +36,7 @@ function harness(overrides = {}) {
 			assert.equal(init.redirect, "error");
 			assert.equal(url.includes(sensitive[0]), false);
 			const body = init.body ? JSON.parse(init.body) : undefined;
-			if (endpoint === "requests") { challenge = body.challenge; assert.equal(body.agent, "example"); assert.equal(init.headers.authorization, `Bearer ${sensitive[3]}`); }
+			if (endpoint === "requests") { challenge = body.challenge; assert.equal(body.agent, agent); assert.equal(init.headers.authorization, `Bearer ${sensitive[3]}`); }
 			if (endpoint === "token") assert.equal(init.headers.authorization, undefined);
 			if (["connector", "status", "wake-test"].includes(endpoint)) assert.equal(init.headers.authorization, `Grant ${sensitive[0]}`);
 			if (endpoint === "wake-test") assert.deepEqual(body, { signing_secret: sensitive[2], preset: "hermes" });
@@ -810,4 +810,20 @@ test("an agent's full address is accepted, and a shared name or missing scope ge
 		});
 	}
 	await assert.rejects(finishLink({ ...o, agent: "example..bad" }, harness().deps), /--agent must be/);
+});
+
+test("finish and create with an agent's full address complete and save the connector token under that address", async () => {
+	for (const agent of ["example.stringphone.app", "example.other.example"]) {
+		for (const run of [(h) => finishLink({ ...o, agent }, h.deps), (h) => createLink({ ...o, ...plan, agent }, h.deps)]) {
+			const h = harness({}, agent);
+			assert.deepEqual(await run(h), { saved: true, connectorStarted: true, hostname: link.hostname });
+			assert.deepEqual(h.calls, ["requests", "token", "connector", "status", "wake-test"]);
+			assert.equal(h.writes[0][0], path.join(os.homedir(), ".a2a-exposed", "links", `${agent}.token`));
+			assert.equal(h.runs[0], h.writes[0][0]);
+		}
+	}
+	// A grant whose link names another agent is refused before the connector token is fetched.
+	const h = harness({ token: () => Response.json({ grant: sensitive[0], expires_in: 600, link: { ...link, agent: "example.other.example" } }) }, "example.stringphone.app");
+	await assert.rejects(finishLink({ ...o, agent: "example.stringphone.app" }, h.deps));
+	assert.deepEqual(h.calls, ["requests", "token"]);
 });
