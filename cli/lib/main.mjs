@@ -16,7 +16,7 @@ import * as fb from "./feedback.mjs";
 import * as un from "./uninstall.mjs";
 import { relay } from "./relay.mjs";
 import { relayHttp } from "./http-relay.mjs";
-import { finishLink, createLink, linkOutput, linkUsage } from "./link-finish.mjs";
+import { finishLink, createLink, linkOutput, linkUsage, linkSetupSession } from "./link-finish.mjs";
 
 const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -885,7 +885,7 @@ Print the full task as JSON, including messages and artifacts.`);
 			if (p[0] === "upstream" && p.length === 2) return hosted.output(() => hosted.upstream(p[1], o), o);
 			if (p.length === 1 && ["capabilities", "list", "create", "names", "capacity"].includes(p[0])) return hosted.output(() => hosted[p[0]](o), o);
 			if (p.length !== 2 || p[0] !== "link" || !["finish", "create"].includes(p[1])) return linkOutput(linkUsage, o);
-			return linkOutput(() => (p[1] === "create" ? createLink : finishLink)({ ...o, "control-url": o["control-url"] || C.get("CONTROL_URL") }), o);
+			return linkOutput(() => (p[1] === "create" ? createLink : finishLink)({ ...o, "control-url": o["control-url"] || C.get("CONTROL_URL") || linkSetupSession().origin }), o);
 		}
 		case "signup":
 		case "login": {

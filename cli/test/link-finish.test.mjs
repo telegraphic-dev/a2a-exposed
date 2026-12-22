@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { finishLink, createLink, savedLinkSession, normalizeHostname, linkOutput } from "../lib/link-finish.mjs";
+import { finishLink, createLink, savedLinkSession, linkSetupSession, normalizeHostname, linkOutput } from "../lib/link-finish.mjs";
 import { writeTokenFile, readSigningSecret, startConnector, connectorArgs } from "../lib/local-link.mjs";
 import { controlSession } from "../lib/config.mjs";
 import { EventEmitter } from "node:events";
@@ -756,4 +756,39 @@ test("JSON preserves recognized service field-validation reasons", async () => {
 		assert.equal(data.status, 400);
 		assert.equal(data.phase, "requests");
 	}
+});
+
+test("hosted setup access with secure-link scopes starts the request, and a preapproved request prints no link and polls at once", async () => {
+	const grant = "a2asg_" + "ab".repeat(32);
+	const none = { origin: "", token: "" };
+	const scoped = { HOSTED_SETUP_URL: "https://control.example", HOSTED_SETUP_TOKEN: grant, HOSTED_SETUP_SCOPES: "agents:read secure-link:create wake:write wake:test" };
+	assert.deepEqual(linkSetupSession({}, scoped), { origin: "https://control.example", token: grant });
+	assert.deepEqual(linkSetupSession({}, { ...scoped, HOSTED_SETUP_SCOPES: "wake:write wake:test" }), none);
+	assert.equal(savedLinkSession("https://control.example", none, "create", linkSetupSession({}, scoped)), grant);
+	assert.equal(savedLinkSession("https://control.example", { origin: "https://control.example", token: sensitive[3] }, "create", linkSetupSession({}, scoped)), sensitive[3]);
+	assert.throws(() => savedLinkSession("https://other.example", none, "create", linkSetupSession({}, scoped)), /secure-link:create wake:write wake:test/);
+	assert.throws(() => savedLinkSession("https://control.example", none, "create", { origin: "https://control.example", token: "not-a-grant" }), /sign in/);
+
+	const h = harness({ requests: () => Response.json({ request_id: "request-id", user_code: "ABCD-1234", approve_url: "https://control.example/approve", expires_in: 600, interval: 5, approved: true }, { status: 201 }) });
+	assert.deepEqual(await createLink({ ...o, ...plan }, h.deps), { saved: true, connectorStarted: true, hostname: link.hostname });
+	assert.equal(h.lines.join("\n").includes("https://control.example/approve"), false);
+	assert.equal(h.lines.join("\n").includes("ABCD-1234"), false);
+	assert.match(h.lines.join("\n"), /Approved by hosted setup access/);
+	assert.deepEqual(h.calls, ["requests", "token", "connector", "status", "wake-test"]);
+	assert.equal(h.sleeps.filter((ms) => ms === 5000).length, 0);
+});
+
+test("a config with only hosted setup access selects its service for link commands", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "a2a-setup-only-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(dir, "config.env"), `HOSTED_SETUP_URL=https://control.invalid\nHOSTED_SETUP_TOKEN=a2asg_${"ab".repeat(32)}\nHOSTED_SETUP_SCOPES=secure-link:create wake:write wake:test\n`, { mode: 0o600 });
+	const result = spawnSync(process.execPath, [new URL("../bin/a2a-exposed.mjs", import.meta.url).pathname, "hosted", "link", "create", "--agent", "example", "--hostname", "wake.example.com", "--origin", "http://127.0.0.1:8644", "--path", "/webhooks/inbox", "--preset", "hermes", "--secret-env", "DUMMY", "--json"], {
+		encoding: "utf8", timeout: 30000, env: { PATH: process.env.PATH, HOME: dir, A2A_CONFIG_DIR: dir, DO_NOT_TRACK: "1", DUMMY: "dummy-signing-secret" },
+	});
+	assert.equal(result.status, 1);
+	const out = JSON.parse(result.stdout);
+	// It got past service selection and sign-in, and stopped only at the unreachable service.
+	assert.equal(out.code, "unavailable");
+	assert.equal(out.phase, "requests");
+	assert.equal(result.stdout.includes("ab".repeat(32)), false);
 });
