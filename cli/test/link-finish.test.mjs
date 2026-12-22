@@ -777,3 +777,18 @@ test("hosted setup access with secure-link scopes starts the request, and a prea
 	assert.deepEqual(h.calls, ["requests", "token", "connector", "status", "wake-test"]);
 	assert.equal(h.sleeps.filter((ms) => ms === 5000).length, 0);
 });
+
+test("a config with only hosted setup access selects its service for link commands", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "a2a-setup-only-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(dir, "config.env"), `HOSTED_SETUP_URL=https://control.invalid\nHOSTED_SETUP_TOKEN=a2asg_${"ab".repeat(32)}\nHOSTED_SETUP_SCOPES=secure-link:create wake:write wake:test\n`, { mode: 0o600 });
+	const result = spawnSync(process.execPath, [new URL("../bin/a2a-exposed.mjs", import.meta.url).pathname, "hosted", "link", "create", "--agent", "example", "--hostname", "wake.example.com", "--origin", "http://127.0.0.1:8644", "--path", "/webhooks/inbox", "--preset", "hermes", "--secret-env", "DUMMY", "--json"], {
+		encoding: "utf8", timeout: 30000, env: { PATH: process.env.PATH, HOME: dir, A2A_CONFIG_DIR: dir, DO_NOT_TRACK: "1", DUMMY: "dummy-signing-secret" },
+	});
+	assert.equal(result.status, 1);
+	const out = JSON.parse(result.stdout);
+	// It got past service selection and sign-in, and stopped only at the unreachable service.
+	assert.equal(out.code, "unavailable");
+	assert.equal(out.phase, "requests");
+	assert.equal(result.stdout.includes("ab".repeat(32)), false);
+});
