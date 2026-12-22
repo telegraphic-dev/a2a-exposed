@@ -351,7 +351,9 @@ session. Without one, they use hosted setup access approved with
 the service advertises `secure_link_create: true`. That access approves the
 request itself, so no approval link is printed and the owner gets a notification
 email. If the Cloudflare account is not connected yet, the command prints the
-approval link instead, where the owner connects it and approves.
+approval link instead, where the owner connects it and approves. `--agent` also takes an agent's full address
+(`name.domain`). When two of your agents share a name, setup access refuses the
+bare name with `ambiguous_agent`, so pass the full address.
 
 In the staging secure-link integration, an expired approval request requires a
 new request with the same command: `hosted link create` or `hosted link finish`.
