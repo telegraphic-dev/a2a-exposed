@@ -29,6 +29,7 @@ const plain: Record<string, string> = {
 	PUBLIC_URL: publicUrl,
 	AGENT_NAME: v("A2A_AGENT_NAME"),
 	AGENT_DESCRIPTION: v("A2A_AGENT_DESCRIPTION"),
+	AGENT_KIND: v("A2A_AGENT_KIND"), // person: the owner answers in person (card, pairing response, replies)
 	AGENT_VERSION: v("A2A_AGENT_VERSION"),
 	AGENT_SKILLS: v("A2A_AGENT_SKILLS"), // JSON array of A2A AgentSkill objects
 	PROVIDER_ORGANIZATION: v("A2A_PROVIDER_ORGANIZATION"),

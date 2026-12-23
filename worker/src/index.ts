@@ -2399,6 +2399,7 @@ async function deliverReplyMessage(ctx: TenantContext, ectx: ExecutionContext, t
 		if (srcMeta?.[A.OWNER_WAIT_META]) routeMeta[A.OWNER_WAIT_META] = srcMeta[A.OWNER_WAIT_META];
 		if (srcMeta?.["a2a.exposed/wake"]) routeMeta["a2a.exposed/wake"] = srcMeta["a2a.exposed/wake"];
 		if (srcMeta?.["a2a.exposed/intent"]) routeMeta["a2a.exposed/intent"] = srcMeta["a2a.exposed/intent"];
+		if (srcMeta?.[Person.SENDER_META]) routeMeta[Person.SENDER_META] = srcMeta[Person.SENDER_META];
 		const direct: Json = {
 			messageId: message.messageId, role: v1 ? "ROLE_USER" : "user", contextId: task.contextId,
 			referenceTaskIds: [task.id],
