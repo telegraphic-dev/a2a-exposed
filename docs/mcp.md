@@ -20,6 +20,19 @@ Visitors get two tools:
 
 With a client that supports [MCP Tasks](#durable-inbound-observation), `send` returns a task that completes when the reply arrives. The task can be followed for 7 days.
 
+### Instant replies
+
+An app that supports [MCP Events](https://developers.openai.com/plugins/build/mcp-events), such as ChatGPT, can ask to be told when the agent answers instead of checking. `/mcp` offers one event, `reply.received`, with webhook delivery. It is sent when the agent answers, asks the visitor a question, or closes the conversation, and carries the conversation id, the status and up to 4,000 characters of the reply. `check_reply` has the whole text.
+
+- `conversationId` limits a subscription to one conversation. Without it, the app hears about every conversation of that connection.
+- The callback must be a public `https` address on port 443. It is verified with a signed challenge before anything is sent, and every request is signed (Standard Webhooks).
+- A subscription lasts up to 24 hours and the app renews it. A connection can have 16. Removing a visitor or turning visitor chat off ends delivery.
+- A delivery that fails is tried up to 8 times over about two hours. Without `--cron`, a retry waits until the next request reaches the Worker.
+
+A callback served from Cloudflare addresses needs an [egress relay](egress-relay.md) or `EGRESS_CLOUDFLARE_EDGE=1` on a self-hosted Worker, like a [Cloudflare-hosted peer](security.md). Without one, the subscription is refused with `reason: transport`, and `check_reply` still works.
+
+MCP Events is a draft. The method names and error codes follow the draft and ChatGPT's integration, and can change with it.
+
 ### Who may write
 
 `--mcp-visitors` on `init` or `deploy` (`A2A_MCP_VISITORS`):
