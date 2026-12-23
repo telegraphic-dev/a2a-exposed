@@ -1583,6 +1583,11 @@ test("person kind: card, pairing token response and owner replies say a person a
 	assert.equal(last.metadata["a2a.exposed/sender"], "person");
 });
 
+test("initials keep an accent or vowel sign with its letter", () => {
+	for (const [name, want] of [["Ada Lovelace", "AL"], ["E\u0301lodie Durand", "ÉD"], ["किरण राव", "किरा"], ["7up", "7"], ["--", ""]] as const)
+		assert.equal(P.initials(name), want, name);
+});
+
 test("person page: a short line without a description, and private addresses are scrubbed from the owner's own", async (t) => {
 	const html = async (s: ReturnType<typeof setup>) => (await s.call("GET", "/", { headers: { accept: "text/html" } })).text;
 	const empty = setup({ AGENT_KIND: "person", AGENT_NAME: "Vlad" }); t.after(empty.restore);

@@ -339,7 +339,9 @@ export type LandingModel = {
 
 /** The first letters of the first two words of a name, in upper case. */
 export function initials(name: string): string {
-	return (name.match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 2).map((word) => [...word][0]!.toLocaleUpperCase("en")).join("");
+	// Accents and vowel signs can be characters of their own: they belong to the letter before them.
+	const words = name.normalize("NFC").match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
+	return words.slice(0, 2).map((word) => /^.\p{M}*/u.exec(word)![0].toLocaleUpperCase("en")).join("");
 }
 
 /** Public HTML is for people; protocol and connection instructions live in the Markdown representation. */
