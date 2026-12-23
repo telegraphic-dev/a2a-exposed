@@ -409,9 +409,18 @@ test("limits: a full visitor can still answer a question, and parallel sends sta
 	const sent = await Promise.all(Array.from({ length: 6 }, (_, i) => s.tool(v.access_token, "send", { text: `parallel ${i}` })));
 	assert.equal(sent.filter((r) => !r.isError).length, 3);
 	assert.deepEqual([...new Set(sent.filter((r) => r.isError).map((r) => r.structuredContent.error.code))], ["too_many_unanswered"]);
+	const counted = async () => (await s.DB.prepare("SELECT key, count FROM pairing_rate WHERE key LIKE 'vis:msg%' ORDER BY key").all()).results.map((r: any) => r.count);
+	assert.deepEqual(await counted(), [4, 4], "refused messages cost none of the hourly ones, the visitor's or the shared ones");
 	const answer = await s.tool(v.access_token, "send", { text: "the blue one", conversationId });
 	assert.ok(!answer.isError, answer.content[0].text);
 	assert.equal((await s.DB.prepare("SELECT COUNT(*) AS n FROM messages").first() as any).n, 6, "nothing is stored for a refused message");
+	// the shared hour is full: the visitor keeps their own messages, and the limit still holds
+	const parallel = sent.find((r) => !r.isError)!;
+	for (const id of [conversationId, parallel.structuredContent.conversationId]) await s.reply(await s.taskId(id), { text: "Done" });
+	await s.DB.prepare("UPDATE pairing_rate SET count = 60 WHERE key = 'vis:msg'").run();
+	const full = await s.tool(v.access_token, "send", { text: "one more", conversationId });
+	assert.equal(full.structuredContent.error.code, "rate_limited");
+	assert.deepEqual(await counted(), [60, 5]);
 });
 
 test("limits: removing a visitor frees their place, and approvals name the visitor they admitted", async (t) => {

@@ -5822,15 +5822,26 @@ async function runVisitorTool(ctx: TenantContext, ectx: ExecutionContext, name: 
 	// A question from the agent is answered on its own task; anything else starts a new task in the conversation.
 	const taskId = current && A.knownTaskState(current.latest.status.state) === "input-required" ? current.latest.id : undefined;
 	const tooMany = () => new ToolError(`${limits.unanswered} messages to ${agent} are still unanswered. Nothing was sent. Wait for a reply first.`, "too_many_unanswered");
-	// checked here so a refusal costs none of the hourly messages, and again where the message is stored
+	// checked here before anything is reserved, and again where the message is stored
 	const open: Json = taskId ? null : await ctx.DB.prepare(`SELECT (${OPEN_TASKS_SQL}) AS n`).bind(peer.label).first();
 	if ((open?.n ?? 0) >= limits.unanswered) throw tooMany();
-	if ((await bump(ctx, `vis:msg:${peer.label}`, 3600)) > limits.perHour || (limits.totalPerHour !== null && (await bump(ctx, "vis:msg", 3600)) > limits.totalPerHour))
+	// a refused message gives back the hourly slots it reserved; only a stored one counts
+	const held: { key: string; start: number }[] = [];
+	const reserve = async (key: string, max: number) => {
+		const { count, start } = await reserveBump(ctx, key, 3600);
+		held.push({ key, start });
+		return count <= max;
+	};
+	const release = async () => { for (const h of held) await releaseBump(ctx, h.key, h.start); };
+	if (!(await reserve(`vis:msg:${peer.label}`, limits.perHour)) || (limits.totalPerHour !== null && !(await reserve("vis:msg", limits.totalPerHour)))) {
+		await release();
 		throw new ToolError(`Too many messages to ${agent} this hour. Nothing was sent. Try again later.`, "rate_limited");
+	}
 	let sent: Json;
 	try {
 		sent = await rpcSend({ message: { kind: "message", role: "user", messageId: A.newId(), parts: [{ kind: "text", text }], ...(wanted ? { contextId: wanted } : {}), ...(taskId ? { taskId } : {}) } }, peer.label, "0.3", ctx, ectx, peer.hash, limits.unanswered);
 	} catch (e) {
+		if (e instanceof RpcError) await release();
 		if (e instanceof RpcError && e.message === TOO_MANY_OPEN) throw tooMany();
 		if (e instanceof RpcError) throw new ToolError(`${e.message}. Nothing was sent.`);
 		throw e;
