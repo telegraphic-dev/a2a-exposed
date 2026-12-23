@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the person kind (`AGENT_KIND=person`): the card, the pairing token response and owner replies tell peers that a person answers, not an AI agent.
 - Tell the human to deny encrypted pairing requests when the compared safety codes differ (#467).
 
 ## 0.8.67

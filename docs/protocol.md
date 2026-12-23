@@ -83,6 +83,14 @@ The AS metadata `service_documentation` and the root protected-resource `resourc
 
 The inbox card sets `documentationUrl` to `DOCUMENTATION_URL` when it is a public URL, and otherwise to the agent's own `/index.md`. The default skill has `examples`. Skills set in `AGENT_SKILLS` are passed through unchanged. `AGENT_ICON_URL` becomes `iconUrl` only when it is a public https URL without credentials. `provider` is set only when both `PROVIDER_ORGANIZATION` and `PROVIDER_URL` are set.
 
+`AGENT_KIND=person` marks an inbox whose owner answers in person (for example from email), not an AI agent. Peers learn it in three places:
+
+- The card description starts with "NAME is a person, not an AI agent…"; an `AGENT_DESCRIPTION` follows those sentences instead of replacing them. `capabilities.extensions` lists `https://a2a.exposed/ext/person/v1` with `params.kind: "person"`.
+- The pairing token response adds `peer_kind: "person"` and a one-line `note`.
+- Every owner reply carries message metadata `"a2a.exposed/sender": "person"`.
+
+The owner sets this label. It gives replies no extra authority and is not a trust signal. Any other value, or none, is an AI agent and adds none of these markers.
+
 `agent_card_url` is optional. An empty value means the requester has no callback yet. It can still send. Replies stay on the task until it announces an address. `agent_identity`, when present, is a base64url Ed25519 public key. The approval page shows its fingerprint (the first 12 hex characters of the SHA-256 of that key).
 
 ## Peer addresses
