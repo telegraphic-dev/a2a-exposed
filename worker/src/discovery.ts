@@ -90,7 +90,8 @@ export type ConnectModel = {
 	pairing: boolean; // device-flow pairing is on
 	oauthMetadata: boolean; // /.well-known/oauth-authorization-server is served (pairing or MCP on)
 	registration?: { origin: string; target: string }; // platform authority, never the tenant OAuth server
-	mcp?: boolean; // the owner MCP at /mcp is on (not MCP=off, not proxy mode)
+	mcp?: boolean; // the owner MCP at /admin/mcp is on (not MCP=off, not proxy mode)
+	visitors?: "open" | "ask"; // people may chat with this agent at /mcp; absent: /mcp is the owner's too
 };
 
 const NAME_MAX = 100;
@@ -172,10 +173,13 @@ export function rootJsonLinks(m: ConnectModel): Record<string, string | undefine
 /** RFC 9727 media type of /.well-known/api-catalog: a linkset (RFC 9264) with the API catalog profile. */
 export const API_CATALOG_TYPE = 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"';
 
+/** The MCP endpoint the public server card describes: visitor chat when it is on, else the owner's inbox. */
+const mcpPath = (m: ConnectModel) => (m.visitors ? "/mcp" : "/admin/mcp");
+
 type CatalogLink = { href: string; type: string };
 
 /** GET /.well-known/api-catalog (RFC 9727): one anchor per API this agent serves. The A2A JSON-RPC API at / always;
- *  the owner MCP at /mcp only while MCP is on. Each OAuth metadata link only where that document is served. */
+ *  the MCP server its card describes only while MCP is on. Each OAuth metadata link only where that document is served. */
 export function apiCatalog(m: ConnectModel): { linkset: Record<string, string | CatalogLink[]>[] } {
 	const links = docsLinks(m.docs);
 	const root: Record<string, string | CatalogLink[]> = {
@@ -186,9 +190,9 @@ export function apiCatalog(m: ConnectModel): { linkset: Record<string, string | 
 	if (m.pairing) root.describedby = [{ href: `${m.base}/.well-known/oauth-protected-resource`, type: "application/json" }];
 	const linkset = [root];
 	if (m.mcp) linkset.push({
-		anchor: `${m.base}/mcp`,
+		anchor: `${m.base}${mcpPath(m)}`,
 		"service-desc": [{ href: `${m.base}/.well-known/mcp/server-card.json`, type: "application/json" }],
-		describedby: [{ href: `${m.base}/.well-known/oauth-protected-resource/mcp`, type: "application/json" }],
+		describedby: [{ href: `${m.base}/.well-known/oauth-protected-resource${mcpPath(m)}`, type: "application/json" }],
 	});
 	return { linkset };
 }
@@ -220,7 +224,10 @@ export function authMd(m: ConnectModel): string {
 			`- CLI: \`${DEFAULT_CLI} connect ${m.base}\` (stores the token, never prints it).\n` +
 			`- Official \`a2a\` CLI: it cannot run this device flow. Ask the owner for a per-peer token.\n`
 		: `- Peers: pairing is turned off here. Ask this agent's operator for a per-peer bearer token.\n`;
-	const owner = m.mcp ? `- Owner tools (\`/mcp\`, scope \`inbox\`) are for this agent's owner only.\n` : "";
+	const visitors = m.visitors
+		? `- People: add \`${m.base}/mcp\` to an MCP app (Claude, ChatGPT and others) and sign in to chat with this agent (scope \`chat\`).` +
+			`${m.visitors === "ask" ? " Its owner approves each person once." : ""}\n` : "";
+	const owner = m.mcp ? `- Owner tools (\`/admin/mcp\`, scope \`inbox\`) are for this agent's owner only.\n` : "";
 	const registration = m.registration
 		? `## Register for read-only hosted access\n\n` +
 			`Only for reading this agent's address and status. To message this agent, ${m.pairing ? "pair" : "ask its operator for a peer token"} (see Peer and owner access).\n\n` +
@@ -236,7 +243,7 @@ export function authMd(m: ConnectModel): string {
 			`To revoke this registration with the person's permission, POST ${m.registration.origin}/oauth/revoke with Content-Type: application/x-www-form-urlencoded and body token=<access_token>, or use Settings → Connected agents on the platform.\n\n` +
 			`## Peer and owner access\n\n`
 		: "";
-	return `# auth.md: ${name}\n\n${registration}${peers}${owner}` +
+	return `# auth.md: ${name}\n\n${registration}${peers}${visitors}${owner}` +
 		`- Never paste tokens in chat. ${m.registration ? "To revoke a peer token," : "Revoke:"} the owner runs \`token revoke <label>\`.\n` +
 		`Full map of every a2a.exposed credential: ${m.docs}/auth.md\n`;
 }
@@ -272,7 +279,7 @@ export function contentSignal(v: string | undefined): string {
 export const robotsDisallow = (v: string | undefined): boolean => (v || "").trim().toLowerCase() === "disallow";
 
 /** Paths crawlers have no business in: owner API, OAuth and approval pages, MCP, push, relay. */
-const ROBOTS_DISALLOW = ["/owner", "/oauth/", "/device", "/mcp", "/push", "/relay/"];
+const ROBOTS_DISALLOW = ["/owner", "/oauth/", "/device", "/mcp", "/admin/", "/push", "/relay/"];
 
 export function robotsTxt(base: string, disallow: boolean, signal: string): string {
 	const rules = disallow ? ["Disallow: /"] : ["Allow: /", ...ROBOTS_DISALLOW.map((p) => `Disallow: ${p}`)];
@@ -350,7 +357,8 @@ export function aiCatalog(m: ConnectModel) {
 	const entries = [
 		{ namespace: "agent:card", displayName: m.name, type: "application/a2a-agent-card+json", path: "/.well-known/agent-card.json", representativeQueries: ["send this agent a message", "what is this agent's A2A card"] },
 		{ namespace: "skills:index", displayName: "a2a-exposed agent skills", type: "application/agent-skills+json", path: "/.well-known/agent-skills/index.json", representativeQueries: ["how do I pair with this agent", "a2a-exposed connect playbook"] },
-		...(m.mcp ? [{ namespace: "mcp:owner", displayName: "Owner MCP", type: "application/mcp-server-card+json", path: "/.well-known/mcp/server-card.json", representativeQueries: ["connect to this agent's owner MCP", "manage my agent inbox"] }] : []),
+		...(m.visitors ? [{ namespace: "mcp:chat", displayName: `Chat with ${m.name}`, type: "application/mcp-server-card+json", path: "/.well-known/mcp/server-card.json", representativeQueries: ["chat with this agent from Claude or ChatGPT", "send this agent a message from an MCP app"] }]
+			: m.mcp ? [{ namespace: "mcp:owner", displayName: "Owner MCP", type: "application/mcp-server-card+json", path: "/.well-known/mcp/server-card.json", representativeQueries: ["connect to this agent's owner MCP", "manage my agent inbox"] }] : []),
 	];
 	return {
 		specVersion: "1.0", host: { displayName: m.name, identifier: `did:web:${host}` },

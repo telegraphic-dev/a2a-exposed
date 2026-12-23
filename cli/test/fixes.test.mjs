@@ -428,6 +428,21 @@ test("peers sync uploads outbound peers (token encrypted); token list and revoke
 	assert.ok(w.env.DB.db.prepare("SELECT revoked_at FROM mcp_grants").get().revoked_at);
 	r = await s.cli(["token", "revoke", "mcp-claude"]);
 	assert.equal(r.status, 1);
+	// visitors: an approved one is listed once, as a peer; one still waiting shows with the app it uses
+	w.env.DB.db.exec(`INSERT INTO peers (label, token_hash, created_at, source, client_name) VALUES ('visitor-jane', 'vh', '2026-10-09T00:00:00.000Z', 'visitor', 'Jane');
+		INSERT INTO mcp_grants (label, client_id, client_name, redirect_host, scope, access_hash, access_expires_ms, refresh_hash, refresh_expires_ms, created_at, visitor_name, peer_label, peer_hash)
+		VALUES ('mcp-claude-2', 'mcpc_x', 'Claude', 'claude.ai', 'chat', 'h3', 0, 'h4', 4e12, '2026-10-09T00:00:00.000Z', 'Jane', 'visitor-jane', 'vh'),
+			('mcp-claude-3', 'mcpc_x', 'Claude', 'claude.ai', 'chat', 'h5', 0, 'h6', 4e12, '${new Date().toISOString()}', 'Tom', NULL, NULL)`);
+	r = await s.cli(["token", "list"]);
+	assert.match(r.stdout, /^visitor-jane\t.*\tactive\tvisitor over MCP \(revoke ends their sign-in\)$/m);
+	assert.match(r.stdout, /^mcp-claude-3\t.*\tactive\tvisitor "Tom", not approved: "Claude" -> claude\.ai$/m);
+	assert.doesNotMatch(r.stdout, /mcp-claude-2/);
+	r = await s.cli(["token", "revoke", "visitor-jane"]);
+	assert.equal(r.status, 0, r.stderr);
+	assert.ok(w.env.DB.db.prepare("SELECT revoked_at FROM peers WHERE label = 'visitor-jane'").get().revoked_at);
+	r = await sandbox(t).cli(["init", "--mcp-visitors", "maybe", "--skip-install"]);
+	assert.equal(r.status, 1);
+	assert.match(r.stderr, /--mcp-visitors must be ask, open or off/);
 	r = await sandbox(t).cli(["init", "--mcp", "maybe", "--skip-install"]);
 	assert.equal(r.status, 1);
 	assert.match(r.stderr, /--mcp must be on or off/);

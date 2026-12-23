@@ -154,7 +154,7 @@ test("robotsTxt: allow lists the private paths and the sitemap; disallow blocks 
 	const allow = D.robotsTxt("https://example-peer.a2a.exposed", false, D.DEFAULT_CONTENT_SIGNAL);
 	assert.equal(allow, [
 		"# A2A agent endpoint served by a2a-exposed. Agents: start at /index.md or /.well-known/agent-card.json",
-		"User-agent: *", "Allow: /", "Disallow: /owner", "Disallow: /oauth/", "Disallow: /device", "Disallow: /mcp", "Disallow: /push", "Disallow: /relay/",
+		"User-agent: *", "Allow: /", "Disallow: /owner", "Disallow: /oauth/", "Disallow: /device", "Disallow: /mcp", "Disallow: /admin/", "Disallow: /push", "Disallow: /relay/",
 		"Content-Signal: search=yes, ai-input=yes, ai-train=no", "Sitemap: https://example-peer.a2a.exposed/sitemap.xml", "",
 	].join("\n"));
 	assert.equal(allow.split("\n").filter((l) => /^(User-agent|Content-Signal|Sitemap):/.test(l)).length, 3);
@@ -192,9 +192,9 @@ test("apiCatalog: the RFC 9727 linkset from the issue, MCP anchor only while MCP
 			"service-doc": [{ href: `${base}/index.md`, type: "text/markdown" },
 				{ href: "https://a2a.exposed/.well-known/agent-skills/a2a-exposed/references/connect.md", type: "text/markdown" }],
 			describedby: [{ href: `${base}/.well-known/oauth-protected-resource`, type: "application/json" }] },
-		{ anchor: `${base}/mcp`,
+		{ anchor: `${base}/admin/mcp`,
 			"service-desc": [{ href: `${base}/.well-known/mcp/server-card.json`, type: "application/json" }],
-			describedby: [{ href: `${base}/.well-known/oauth-protected-resource/mcp`, type: "application/json" }] },
+			describedby: [{ href: `${base}/.well-known/oauth-protected-resource/admin/mcp`, type: "application/json" }] },
 	] });
 	const noMcp = D.apiCatalog(model({ mcp: false }));
 	assert.equal(noMcp.linkset.length, 1);
@@ -210,7 +210,7 @@ test("authMd: short, links the canonical map, no token values", () => {
 		"  (metadata: /.well-known/oauth-authorization-server). A person (this agent's owner) approves. Codes last 60 minutes.\n" +
 		"- CLI: `npx -y a2a-exposed@latest connect https://example-peer.a2a.exposed` (stores the token, never prints it).\n" +
 		"- Official `a2a` CLI: it cannot run this device flow. Ask the owner for a per-peer token.\n" +
-		"- Owner tools (`/mcp`, scope `inbox`) are for this agent's owner only.\n" +
+		"- Owner tools (`/admin/mcp`, scope `inbox`) are for this agent's owner only.\n" +
 		"- Never paste tokens in chat. Revoke: the owner runs `token revoke <label>`.\n" +
 		"Full map of every a2a.exposed credential: https://a2a.exposed/auth.md\n");
 	assert.ok(new TextEncoder().encode(md).length < 1024);

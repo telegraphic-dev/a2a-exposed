@@ -57,6 +57,8 @@ export const CONFIG_KEYS = [
 	"PAIRING_APPROVAL", "PBKDF2_ITERATIONS",
 	"UPSTREAM_URL", "UPSTREAM_CARD_URL", "UPSTREAM_TOKEN", "UPSTREAM_ACCESS_CLIENT_ID", "UPSTREAM_ACCESS_CLIENT_SECRET",
 	"MCP",
+	/** Visitor chat at /mcp: open, ask or off. Unset: ask, or off while an encrypted pairing is active. */
+	"MCP_VISITORS",
 	/** Optional https URL of this agent's dashboard page. Omitted from pairing output when unset or not https. */
 	"MANAGE_URL",
 	/** Optional https URL that receives a signed pairing event. Omitted from the post when the secret is absent. */
@@ -505,6 +507,7 @@ export class TenantContext implements ConfigFields {
 	readonly UPSTREAM_ACCESS_CLIENT_ID?: string;
 	readonly UPSTREAM_ACCESS_CLIENT_SECRET?: string;
 	readonly MCP?: string;
+	readonly MCP_VISITORS?: string;
 	readonly MANAGE_URL?: string;
 	readonly MESSAGE_EVENT_URL?: string;
 	readonly MESSAGE_EVENT_SECRET?: string;

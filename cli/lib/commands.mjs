@@ -239,9 +239,9 @@ export async function inbox(o) {
 		if (r.state) printState(r.state, r.updated);
 	}
 	if (pairing.length) {
-		console.log(`=== ${pairing.length} pending pairing request${pairing.length === 1 ? "" : "s"} (another agent asks to connect; ${clean1(pairing[0].approval)} approval)`);
+		console.log(`=== ${pairing.length} pending pairing request${pairing.length === 1 ? "" : "s"} (${pairing.some((p) => p.visitor) ? "an agent or a visitor" : "another agent"} asks to connect; ${clean1(pairing[0].approval)} approval)`);
 		for (const p of pairing) {
-			console.log(`--- code ${clean1(p.userCode)}  ${JSON.stringify(clean1(p.clientName || p.clientId || "(no name)"))} (claimed, untrusted)  expires ${clean1(p.expiresAt)}${p.replacesLabel ? `  replaces token "${clean1(p.replacesLabel)}"` : ""}`);
+			console.log(`--- code ${clean1(p.userCode)}  ${JSON.stringify(clean1(p.clientName || p.clientId || "(no name)"))} (claimed, untrusted)${p.visitor ? `  visitor in ${JSON.stringify(clean1(p.visitor.app || "an MCP app"))}` : ""}  expires ${clean1(p.expiresAt)}${p.replacesLabel ? `  replaces token "${clean1(p.replacesLabel)}"` : ""}`);
 			console.log(`    link: ${clean1(p.verificationUriComplete)}`);
 		}
 		if (manageUrl) console.log(`    dashboard: ${clean1(manageUrl)}`);
@@ -316,6 +316,7 @@ export async function token(action, label, o) {
 		}
 		for (const r of rows) {
 			const via = r.source === "pairing" ? `\tvia pairing: code ${clean1(r.user_code || "?")}${r.client_name ? `, ${JSON.stringify(clean1(r.client_name))}` : ""}`
+				: r.source === "visitor" ? "\tvisitor over MCP (revoke ends their sign-in)"
 				: r.source === "reverse" ? "\tvia reverse pairing (return token; revoke ends the return path)" : "";
 			console.log(`${clean1(r.label)}\tcreated=${clean1(r.created_at)}\t${r.revoked_at ? "REVOKED " + clean1(r.revoked_at) : "active"}${via}`);
 			if (r.continuation) console.log(`  ${clean1(r.continuation.next)}${r.continuation.command ? " Command after human approval: " + clean1(r.continuation.command) : ""}`);
@@ -323,8 +324,10 @@ export async function token(action, label, o) {
 		// MCP connectors (Worker 0.5+): their own tokens, listed and revoked by label like peer tokens
 		const m = await ownerTry("GET", "/owner/mcp").catch(() => null);
 		if (m && m.status === 200 && m.data && Array.isArray(m.data.grants))
-			for (const g of m.data.grants)
-				console.log(`${clean1(g.label)}\tcreated=${clean1(g.created_at)}\t${g.revoked_at ? "REVOKED " + clean1(g.revoked_at) : "active"}\tMCP connector: ${JSON.stringify(clean1(g.client_name || "?"))} -> ${clean1(g.redirect_host)}${g.last_used_at ? `, last used ${clean1(g.last_used_at)}` : ""}`);
+			for (const g of m.data.grants) {
+				if (g.scope === "chat" && g.peer_label) continue; // an approved visitor is in the peer list above
+				console.log(`${clean1(g.label)}\tcreated=${clean1(g.created_at)}\t${g.revoked_at ? "REVOKED " + clean1(g.revoked_at) : "active"}\t${g.scope === "chat" ? `visitor ${JSON.stringify(clean1(g.visitor_name || "?"))}, not approved` : "MCP connector"}: ${JSON.stringify(clean1(g.client_name || "?"))} -> ${clean1(g.redirect_host)}${g.last_used_at ? `, last used ${clean1(g.last_used_at)}` : ""}`);
+			}
 		return;
 	}
 	if (!label) die("label required");

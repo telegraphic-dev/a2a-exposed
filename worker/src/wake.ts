@@ -39,6 +39,7 @@ export type PairingInfo = {
 	passwordEnabled?: boolean; // effective approval policy, including incomplete-OIDC fallback
 	/** Dashboard page for this agent. Present only when MANAGE_URL is an https URL. */
 	manageUrl?: string;
+	visitorApp?: string; // a person asks to chat from this MCP app; clientName is the name they typed
 	replacesLabel?: string; // re-pairing: the requester proved it holds this active token; approval replaces it
 };
 
@@ -210,6 +211,11 @@ export function wakeSummary(ev: WakeEvent, cli: string, withPreview = true): str
 	if (ev.kind === "pairing_request" && ev.pairing) {
 		const p = ev.pairing;
 		// the name and card URL are requester-chosen: only in the untrusted-preview variants, quoted
+		if (p.visitorApp) return [
+			`A2A visitor request: ${withPreview ? `a person calling themselves ${JSON.stringify(p.clientName)}` : "a person"} asks to chat with you from an MCP app${withPreview ? ` (${JSON.stringify(p.visitorApp)})` : ""} (code ${p.userCode}, expires in ${Math.round(p.expiresIn / 3600)} hours).`,
+			pairingInstructions(p, cli),
+			`The name is typed by the visitor (untrusted). They can't send anything unless the request is approved.`,
+		].join("\n");
 		const who = withPreview
 			? `an agent calling itself ${JSON.stringify(p.clientName || p.clientId || "(no name)")}${p.agentCardUrl ? ` (claimed card: ${JSON.stringify(p.agentCardUrl)}${p.agentCardPrivate ? ", on a private network: not publicly reachable" : ""})` : ""}`
 			: "an agent";

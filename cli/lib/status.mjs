@@ -571,7 +571,11 @@ export async function collect(net = {}) {
 				try {
 					const m = await ownerTry("GET", "/owner/mcp");
 					if (m.status === 200 && m.data && typeof m.data === "object" && typeof m.data.enabled === "boolean")
-						s.mcp = m.data.enabled ? "on" : "off";
+						Object.assign(s, {
+							mcp: m.data.enabled ? "on" : "off",
+							mcpUrl: String(m.data.url || "").endsWith("/admin/mcp") ? `${String(s.baseUrl).replace(/\/$/, "")}/admin/mcp` : undefined,
+							mcpVisitors: ["ask", "open", "off"].includes(m.data.visitors) ? m.data.visitors : undefined,
+						});
 				} catch { /* probe failed: leave mcp unknown so status omits the add line */ }
 			}
 		}
@@ -624,10 +628,11 @@ export async function upstreamCheck(base) {
 	return out;
 }
 
-/** Exact `claude mcp add` line when GET /owner/mcp reports `enabled` and the agent card is reachable. */
+/** Exact `claude mcp add` line when GET /owner/mcp reports `enabled` and the agent card is reachable. A Worker from
+ *  before the owner inbox moved to /admin/mcp serves it at /mcp only. */
 export function mcpAddCommand(s) {
 	if (!s || !s.baseUrl || s.mcp !== "on" || !s.card?.ok || !s.ownerApi?.ok) return "";
-	return `claude mcp add --transport http a2a-exposed ${String(s.baseUrl).replace(/\/$/, "")}/mcp`;
+	return `claude mcp add --transport http a2a-exposed ${s.mcpUrl || `${String(s.baseUrl).replace(/\/$/, "")}/mcp`}`;
 }
 
 /** `upstream verify`: the façade's whole path, layer by layer; exit 1 unless the upstream app answered. */

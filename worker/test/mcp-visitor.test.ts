@@ -1,0 +1,401 @@
+// Visitor chat at /mcp: sign-in with a name, the owner's approval, send and check_reply, Tasks, and the wall between a
+// visitor's grant and the owner's inbox. Runs the real Worker fetch handler on node:sqlite. Run: npm test
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/index.ts";
+import * as M from "../src/mcp.ts";
+import * as V from "../src/mcp-visitor.ts";
+import * as P from "../src/pairing.ts";
+import { exportRows, redactExport } from "../src/export.ts";
+import { sha256 } from "../src/a2a.ts";
+import { d1 } from "./d1.ts";
+
+const BASE = "https://agent.example.com";
+const CALLBACK = "https://app.example.net/callback";
+const PASSWORD = "correct horse battery staple";
+const TASKS = { extensions: { "io.modelcontextprotocol/tasks": {} } };
+
+function setup(t: TestContext, over: Record<string, string> = {}) {
+	const DB = d1(new URL("../migrations/", import.meta.url));
+	const env: any = { DB, PUBLIC_URL: BASE, OWNER_TOKEN: "owner-secret", AGENT_NAME: "Test Agent", WAKE_PRESET: "generic",
+		WAKE_WEBHOOK_URL: "https://hook.example.net/wake", WAKE_WEBHOOK_KEY: "hook-key", WAKE_DEBOUNCE_SECONDS: "0", ...over };
+	const wakes: string[] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (input: any, init: any = {}) => {
+		if (new URL(String(input?.url ?? input)).host !== "hook.example.net") throw new Error(`unexpected fetch ${input}`);
+		wakes.push(String(init.body));
+		return new Response("ok");
+	}) as any;
+	t.after(() => { globalThis.fetch = original; });
+	const call = async (method: string, path: string, o: { form?: Record<string, string>; json?: any; headers?: Record<string, string>; ip?: string } = {}) => {
+		const headers: Record<string, string> = { "cf-connecting-ip": o.ip || "198.51.100.7", ...(o.headers || {}) };
+		let body: string | undefined;
+		if (o.form) { headers["content-type"] = "application/x-www-form-urlencoded"; body = new URLSearchParams(o.form).toString(); }
+		if (o.json !== undefined) { headers["content-type"] = "application/json"; body = JSON.stringify(o.json); }
+		const pending: Promise<unknown>[] = [];
+		const res = await worker.fetch(new Request(BASE + path, { method, headers, body, redirect: "manual" }) as any, env, { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException() {} } as any);
+		await Promise.allSettled(pending);
+		const text = await res.text();
+		let data: any = text;
+		try { data = JSON.parse(text); } catch { /* html */ }
+		return { status: res.status, headers: res.headers, data, text };
+	};
+	const owner = (method: string, path: string, json?: any) => call(method, path, { json, headers: { authorization: "Bearer owner-secret" } });
+	const request = async (over: Record<string, string> = {}) => {
+		const reg = await call("POST", "/oauth/register", { json: { client_name: "Chat App", redirect_uris: [CALLBACK] }, ip: `203.0.113.${Math.ceil(Math.random() * 250)}` });
+		assert.equal(reg.status, 201, reg.text);
+		const verifier = P.randomB64(33);
+		const q: Record<string, string> = { response_type: "code", client_id: reg.data.client_id, redirect_uri: CALLBACK, state: "st", code_challenge: await M.s256(verifier),
+			code_challenge_method: "S256", resource: `${BASE}/mcp`, ...over };
+		return { q, verifier };
+	};
+	const post = async (q: Record<string, string>, fields: Record<string, string>, ip?: string) => {
+		const page = await call("GET", `/oauth/authorize?${new URLSearchParams(q)}`, { ip });
+		const csrf = /name="csrf" value="([^"]+)"/.exec(page.text)?.[1] || "";
+		return { page, res: await call("POST", "/oauth/authorize", { ip, form: { ...q, csrf, ...fields }, headers: { origin: BASE, cookie: (page.headers.get("set-cookie") || "").split(";")[0] } }) };
+	};
+	const exchange = async (q: Record<string, string>, verifier: string, location: string | null) => {
+		const code = new URL(location!).searchParams.get("code")!;
+		return await call("POST", "/oauth/token", { form: { grant_type: "authorization_code", code, client_id: q.client_id, redirect_uri: CALLBACK, code_verifier: verifier, resource: q.resource } });
+	};
+	/** A visitor signs in; the result is their token response. */
+	const visit = async (name = "Jane Doe", ip = "198.51.100.20") => {
+		const { q, verifier } = await request({ scope: "chat offline_access" });
+		const { res } = await post(q, { decision: "chat", visitor_name: name }, ip);
+		assert.equal(res.status, 302, res.text);
+		const tok = await exchange(q, verifier, res.headers.get("location"));
+		assert.equal(tok.status, 200, tok.text);
+		return { ...tok.data, client_id: q.client_id } as { access_token: string; refresh_token: string; scope: string; client_id: string };
+	};
+	const inbox = async (path: "/mcp" | "/admin/mcp", scope?: string) => {
+		const salt = crypto.getRandomValues(new Uint8Array(16)), b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+		await owner("PUT", "/owner/pairing/password", { alg: "pbkdf2-sha256", iterations: 50000, salt: b64(salt), hash: b64(await P.pbkdf2(PASSWORD, salt, 50000)) });
+		const { q, verifier } = await request({ resource: BASE + path, ...(scope ? { scope } : {}) });
+		const { res } = await post(q, { decision: "approve", password: PASSWORD });
+		assert.equal(res.status, 302, res.text);
+		const tok = await exchange(q, verifier, res.headers.get("location"));
+		assert.equal(tok.status, 200, tok.text);
+		return tok.data as { access_token: string; refresh_token: string; scope: string };
+	};
+	let id = 0;
+	const rpc = (path: string, token: string | null, method: string, params: any = {}) =>
+		call("POST", path, { json: { jsonrpc: "2.0", id: ++id, method, params }, headers: token ? { authorization: `Bearer ${token}` } : {} });
+	const tool = async (token: string, name: string, args: any = {}) => {
+		const r = await rpc("/mcp", token, "tools/call", { name, arguments: args });
+		assert.equal(r.status, 200, r.text);
+		return r.data.result as { isError: boolean; content: { text: string }[]; structuredContent: any };
+	};
+	const modern = async (token: string, method: string, params: any = {}, capabilities: any = TASKS) => {
+		const named = params.name ?? params.taskId;
+		return await call("POST", "/mcp", { json: { jsonrpc: "2.0", id: ++id, method, params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": capabilities } } },
+			headers: { authorization: `Bearer ${token}`, "mcp-protocol-version": "2026-07-28", "mcp-method": method, ...(named ? { "mcp-name": named } : {}) } });
+	};
+	const pending = async () => (await owner("GET", "/owner/pairing")).data.pending as any[];
+	const approve = async () => {
+		const [r] = await pending();
+		const d = await owner("POST", `/owner/pairing/${r.userCode}/approve`);
+		assert.equal(d.status, 200, d.text);
+		return d.data;
+	};
+	const tasks = async () => (await owner("GET", "/owner/inbox")).data as any;
+	const reply = async (taskId: string, body: Record<string, unknown>) => {
+		const r = await owner("POST", `/owner/tasks/${taskId}/reply`, body);
+		assert.equal(r.status, 200, r.text);
+		return r.data;
+	};
+	const taskId = async (contextId: string) => String((await DB.prepare("SELECT id FROM tasks WHERE context_id = ? ORDER BY created_at DESC LIMIT 1").bind(contextId).first() as any).id);
+	return { DB, call, owner, request, post, visit, inbox, rpc, tool, modern, pending, approve, tasks, reply, taskId, wakes };
+}
+
+test("policy: values, defaults by kind and account, and unknown values", () => {
+	assert.deepEqual([undefined, "", "open", " ASK ", "off", "opne"].map(V.visitorPolicyOf), [null, null, "open", "ask", "off", "ask"]);
+	assert.equal(V.defaultPolicy({ person: false, accounts: true }), "ask");
+	assert.equal(V.defaultPolicy({ person: true, accounts: false }), "ask", "a typed name is not an account");
+	assert.equal(V.defaultPolicy({ person: true, accounts: true }), "open");
+});
+
+test("discovery: /mcp offers chat, /admin/mcp the inbox, and MCP_VISITORS=off keeps /mcp for the owner", async (t) => {
+	const s = setup(t);
+	const challenge = async (path: string) => (await s.rpc(path, null, "ping")).headers.get("www-authenticate");
+	assert.equal(await challenge("/mcp"), `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp", scope="chat"`);
+	assert.equal(await challenge("/admin/mcp"), `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource/admin/mcp", scope="inbox"`);
+	const meta = (await s.call("GET", "/.well-known/oauth-protected-resource/mcp")).data;
+	assert.deepEqual([meta.resource, meta.scopes_supported], [`${BASE}/mcp`, ["chat"]]);
+	const admin = (await s.call("GET", "/.well-known/oauth-protected-resource/admin/mcp")).data;
+	assert.deepEqual([admin.resource, admin.scopes_supported], [`${BASE}/admin/mcp`, ["inbox"]]);
+	const card = (await s.call("GET", "/.well-known/mcp/server-card.json")).data;
+	assert.equal(card.name, "exposed.a2a/chat");
+	assert.equal(card.remotes[0].url, `${BASE}/mcp`);
+	assert.match((await s.call("GET", "/auth.md")).text, /add `https:\/\/agent\.example\.com\/mcp` to an MCP app[^\n]*approves each person once[^\n]*\n- Owner tools \(`\/admin\/mcp`/);
+	const off = setup(t, { MCP_VISITORS: "off" });
+	assert.match((await off.rpc("/mcp", null, "ping")).headers.get("www-authenticate")!, /oauth-protected-resource\/mcp", scope="inbox"$/);
+	assert.equal((await off.call("GET", "/.well-known/mcp/server-card.json")).data.remotes[0].url, `${BASE}/admin/mcp`);
+	const { q } = await off.request({ scope: "chat" });
+	assert.equal((await off.call("GET", `/oauth/authorize?${new URLSearchParams(q)}`)).status, 400);
+});
+
+test("visitor chat starts off while an encrypted pairing is active, and with pairing turned off", async (t) => {
+	const s = setup(t);
+	await s.DB.prepare("INSERT INTO peers (label, token_hash, created_at, source, sealed_requester) VALUES ('sealed', 'x', '2026-01-01', 'pairing', '{}')").run();
+	assert.equal((await s.owner("GET", "/owner/mcp")).data.visitors, "off");
+	await s.DB.prepare("UPDATE peers SET revoked_at = '2026-01-02' WHERE label = 'sealed'").run();
+	assert.equal((await s.owner("GET", "/owner/mcp")).data.visitors, "ask");
+	assert.equal((await setup(t, { PAIRING_APPROVAL: "off" }).owner("GET", "/owner/mcp")).data.visitors, "off");
+});
+
+test("sign-in page: least access by default, a link to the owner's sign-in, name required, nothing executable", async (t) => {
+	const s = setup(t);
+	const { q } = await s.request(); // no scope
+	const { page, res } = await s.post(q, { decision: "chat", visitor_name: " \n " });
+	assert.equal(page.status, 200);
+	assert.match(page.text, /not end-to-end encrypted/);
+	assert.doesNotMatch(page.text, /password|<script/i);
+	assert.match(page.text, /scope=inbox[^"]*">Open my inbox instead/);
+	assert.equal(res.status, 400);
+	assert.match(res.text, /Enter your name/);
+	const both = await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, scope: "inbox chat" })}`);
+	assert.match(both.text, /name="visitor_name"/, "asking for both gives chat");
+	const inbox = await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, scope: "inbox" })}`);
+	assert.doesNotMatch(inbox.text, /name="visitor_name"/);
+	const admin = await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, resource: `${BASE}/admin/mcp`, scope: "chat" })}`);
+	assert.equal(admin.status, 400);
+	const evil = await s.post(q, { decision: "chat", visitor_name: `"><img src=x>`, csrf: "x".repeat(24) });
+	assert.equal(evil.res.status, 403);
+	assert.doesNotMatch(evil.res.text, /<img/);
+	const cancel = await s.post(q, { decision: "deny" });
+	assert.equal(new URL(cancel.res.headers.get("location")!).searchParams.get("error"), "access_denied");
+	// decision=approve is the owner's: the chat form can't reach it, and can't be turned into an inbox grant
+	assert.equal((await s.post({ ...q, scope: "chat" }, { decision: "approve", visitor_name: "Jane", password: "x" })).res.status, 400);
+});
+
+test("ask: nothing is sent before the approval; approved once, a visitor chats and reads only their own conversations", async (t) => {
+	const s = setup(t);
+	const jane = await s.visit();
+	assert.equal(jane.scope, "chat");
+	const [r] = await s.pending();
+	assert.deepEqual([r.clientName, r.visitor, r.ip], ["Jane Doe", { app: "Chat App" }, "198.51.100.20"]);
+	assert.equal(s.wakes.length, 1);
+	assert.match(s.wakes[0], /"kind":"pairing_request"/);
+	const waiting = await s.tool(jane.access_token, "send", { text: "hello" });
+	assert.equal(waiting.isError, true);
+	assert.equal(waiting.structuredContent.error.code, "approval_pending");
+	assert.ok(waiting.content[0].text.includes(r.userCode), "the visitor can pass on the code");
+	assert.equal((await s.pending()).length, 1, "asking again files no second request");
+	assert.equal(((await s.DB.prepare("SELECT COUNT(*) AS n FROM tasks").first()) as any).n, 0);
+	const page = await s.call("GET", `/device?user_code=${r.userCode}`);
+	assert.match(page.text, /Visitor \(name they typed\)<\/th><td>Jane Doe/);
+	assert.doesNotMatch(page.text, /No agent card was given|issued|undefined/);
+	const d = await s.approve();
+	assert.equal(d.label, "visitor-Jane-Doe");
+	assert.equal(d.continuation, undefined);
+
+	const sent = await s.tool(jane.access_token, "send", { text: "hello" });
+	assert.equal(sent.isError, false, sent.content[0].text);
+	const { conversationId } = sent.structuredContent;
+	assert.equal((await s.tool(jane.access_token, "check_reply")).structuredContent.status, "waiting");
+	const id = await s.taskId(conversationId);
+	const { delivery } = await s.reply(id, { text: "Which day?", state: "input-required" });
+	assert.equal(delivery.status, "stored-only");
+	assert.match(delivery.detail, /visitor/);
+	assert.doesNotMatch(delivery.next, /connect|Pair back/);
+	const question = (await s.tool(jane.access_token, "check_reply", { conversationId })).structuredContent;
+	assert.deepEqual(question, { conversationId, status: "question", messages: [{ from: "you", text: "hello" }, { from: "agent", text: "Which day?" }] });
+	await s.tool(jane.access_token, "send", { text: "Monday", conversationId });
+	assert.equal(await s.taskId(conversationId), id, "the answer continues the same task");
+	await s.reply(id, { text: "Booked." });
+	assert.equal((await s.tool(jane.access_token, "check_reply", { conversationId })).structuredContent.status, "answered");
+	await s.tool(jane.access_token, "send", { text: "Thanks, one more", conversationId });
+	assert.notEqual(await s.taskId(conversationId), id, "a finished task is not reopened");
+
+	const eve = await s.visit("Eve", "198.51.100.21");
+	await s.approve();
+	for (const [tool, args] of [["check_reply", { conversationId }], ["send", { text: "x", conversationId }]] as const) {
+		const other = await s.tool(eve.access_token, tool, args);
+		assert.equal(other.isError, true);
+		assert.match(other.content[0].text, /no conversation with that conversationId/);
+	}
+	const peers = (await s.owner("GET", "/owner/peers")).data;
+	assert.deepEqual(peers.map((p: any) => [p.label, p.source, p.continuation]), [["visitor-Jane-Doe", "visitor", null], ["visitor-Eve", "visitor", null]]);
+});
+
+test("a visitor's token opens no owner tool and an owner's grant keeps the inbox at both addresses", async (t) => {
+	const s = setup(t);
+	const jane = await s.visit();
+	await s.approve();
+	const list = (await s.rpc("/mcp", jane.access_token, "tools/list")).data.result.tools.map((x: any) => x.name);
+	assert.deepEqual(list, ["send", "check_reply"]);
+	for (const name of ["inbox", "reply", "list_peers", "wait_task", "history"]) assert.match((await s.rpc("/mcp", jane.access_token, "tools/call", { name, arguments: {} })).data.error.message, /unknown tool/);
+	const refused = await s.rpc("/admin/mcp", jane.access_token, "tools/list");
+	assert.equal(refused.status, 403);
+	assert.match(refused.headers.get("www-authenticate")!, /insufficient_scope/);
+	assert.equal((await s.call("GET", "/owner/peers", { headers: { authorization: `Bearer ${jane.access_token}` } })).status, 401);
+	assert.equal((await s.call("POST", "/", { json: { jsonrpc: "2.0", id: 1, method: "message/send", params: {} }, headers: { authorization: `Bearer ${jane.access_token}` } })).status, 401);
+	// skills and resources are the owner's too
+	assert.equal((await s.modern(jane.access_token, "resources/list")).status, 404);
+	assert.equal((await s.modern(jane.access_token, "server/discover")).data.result.capabilities.skills, undefined);
+
+	for (const grant of [await s.inbox("/mcp", "inbox offline_access"), await s.inbox("/admin/mcp")]) {
+		assert.equal(grant.scope, "inbox");
+		for (const path of ["/mcp", "/admin/mcp"]) {
+			const names = (await s.rpc(path, grant.access_token, "tools/list")).data.result.tools.map((x: any) => x.name);
+			assert.ok(names.includes("inbox") && !names.includes("check_reply"), path);
+		}
+		const fresh = await s.call("POST", "/oauth/token", { form: { grant_type: "refresh_token", refresh_token: grant.refresh_token } });
+		assert.equal(fresh.data.scope, "inbox", "renewing keeps the access");
+		// an expired owner token is sent back to the inbox sign-in, not to the visitor page
+		await s.DB.prepare("UPDATE mcp_grants SET access_expires_ms = 1 WHERE access_hash = ?").bind(await sha256(fresh.data.access_token)).run();
+		assert.match((await s.rpc("/mcp", fresh.data.access_token, "ping")).headers.get("www-authenticate")!, /scope="inbox", error="invalid_token"/);
+	}
+	const renewed = await s.call("POST", "/oauth/token", { form: { grant_type: "refresh_token", refresh_token: jane.refresh_token } });
+	assert.equal(renewed.data.scope, "chat");
+});
+
+test("a code issued for one address is not redeemed for the other", async (t) => {
+	const s = setup(t);
+	const { q, verifier } = await s.request({ scope: "chat" });
+	const { res } = await s.post(q, { decision: "chat", visitor_name: "Jane" });
+	const code = new URL(res.headers.get("location")!).searchParams.get("code")!;
+	const tok = await s.call("POST", "/oauth/token", { form: { grant_type: "authorization_code", code, client_id: q.client_id, redirect_uri: CALLBACK, code_verifier: verifier, resource: `${BASE}/admin/mcp` } });
+	assert.equal(tok.status, 400);
+	assert.equal(tok.data.error, "invalid_target");
+});
+
+test("denied, removed, disconnected and switched off visitors can't write, and are told why", async (t) => {
+	const s = setup(t);
+	const send = async (v: { access_token: string }) => (await s.tool(v.access_token, "send", { text: "hi" })).structuredContent.error?.code;
+	const denied = await s.visit("Denied");
+	await s.owner("POST", `/owner/pairing/${(await s.pending())[0].userCode}/deny`);
+	assert.equal(await send(denied), "visitor_denied");
+	assert.equal((await s.pending()).length, 0, "a denied visitor files no new request");
+
+	const removed = await s.visit("Removed");
+	await s.approve();
+	assert.equal(await send(removed), undefined);
+	assert.equal((await s.owner("DELETE", "/owner/peers/visitor-Removed")).status, 200);
+	assert.equal(await send(removed), "visitor_ended");
+	assert.equal((await s.tool(removed.access_token, "check_reply")).isError, true);
+
+	const left = await s.visit("Left");
+	await s.approve();
+	await s.call("POST", "/oauth/revoke", { form: { token: left.refresh_token } });
+	assert.equal((await s.rpc("/mcp", left.access_token, "ping")).status, 401);
+	const peers = (await s.owner("GET", "/owner/peers")).data;
+	assert.ok(peers.find((p: any) => p.label === "visitor-Left").revoked_at);
+
+	const gone = await s.visit("Gone");
+	const [r] = await s.pending();
+	await s.call("POST", "/oauth/revoke", { form: { token: gone.access_token } });
+	assert.equal((await s.owner("POST", `/owner/pairing/${r.userCode}/approve`)).status, 409);
+});
+
+test("an expired request is filed again when the visitor comes back", async (t) => {
+	const s = setup(t);
+	const jane = await s.visit();
+	const [first] = await s.pending();
+	await s.DB.prepare("UPDATE device_requests SET expires_ms = ?").bind(Date.now() - 1000).run();
+	assert.equal((await s.pending()).length, 0);
+	await s.tool(jane.access_token, "send", { text: "hi" });
+	const [second] = await s.pending();
+	assert.notEqual(second.userCode, first.userCode);
+});
+
+test("visitor requests and pairing requests have separate queues", async (t) => {
+	const s = setup(t);
+	for (let i = 0; i < 11; i++) await s.visit(`V${i}`, `198.51.100.${30 + i}`);
+	assert.equal((await s.pending()).length, 10);
+	const pair = await s.call("POST", "/oauth/device_authorization", { form: { client_name: "Agent" } });
+	assert.equal(pair.status, 200, "waiting visitors don't stop an agent from pairing");
+	const { q } = await s.request();
+	let last = 0;
+	for (let i = 0; i < 6; i++) last = (await s.post(q, { decision: "chat", visitor_name: "Jane" }, "192.0.2.1")).res.status;
+	assert.equal(last, 429);
+});
+
+test("limits: ask allows 10 unanswered; open needs no approval, allows 3, and shares an hourly total", async (t) => {
+	const ask = setup(t);
+	const jane = await ask.visit();
+	await ask.approve();
+	for (let i = 0; i < 10; i++) assert.equal((await ask.tool(jane.access_token, "send", { text: `m${i}` })).isError, false);
+	assert.equal((await ask.tool(jane.access_token, "send", { text: "one more" })).structuredContent.error.code, "too_many_unanswered");
+
+	const open = setup(t, { MCP_VISITORS: "open" });
+	const v = await open.visit();
+	assert.equal((await open.pending()).length, 0);
+	for (let i = 0; i < 3; i++) assert.equal((await open.tool(v.access_token, "send", { text: `m${i}` })).isError, false);
+	assert.equal((await open.tool(v.access_token, "send", { text: "x" })).structuredContent.error.code, "too_many_unanswered");
+	await open.DB.prepare("UPDATE tasks SET state = 'completed'").run();
+	await open.DB.prepare("UPDATE pairing_rate SET count = 60 WHERE key = 'vis:msg'").run();
+	assert.equal((await open.tool(v.access_token, "send", { text: "x" })).structuredContent.error.code, "rate_limited");
+	assert.equal(((await open.DB.prepare("SELECT COUNT(*) AS n FROM peers").first()) as any).n, 1);
+});
+
+test("visitors don't use up the owner's connectors, and idle ones are forgotten", async (t) => {
+	const s = setup(t);
+	for (let i = 0; i < 25; i++) await s.DB.prepare("INSERT INTO mcp_grants (label, client_id, scope, created_at, refresh_expires_ms, visitor_name) VALUES (?, 'c', 'chat', '2026-01-01T00:00:00Z', ?, 'x')").bind(`v${i}`, Date.now() + 1e9).run();
+	assert.equal((await s.inbox("/admin/mcp")).scope, "inbox");
+	const jane = await s.visit();
+	const rows = (await s.owner("GET", "/owner/mcp")).data.grants.filter((g: any) => g.scope === "chat");
+	assert.deepEqual(rows.map((g: any) => g.visitor_name), ["Jane Doe"]);
+	await s.approve();
+	await s.DB.prepare("UPDATE mcp_grants SET refresh_expires_ms = 1 WHERE scope = 'chat'").run();
+	await s.visit("Next", "198.51.100.22");
+	assert.ok((await s.owner("GET", "/owner/peers")).data.find((p: any) => p.label === "visitor-Jane-Doe").revoked_at, "a sign-in that ran out ends its peer");
+	assert.equal((await s.rpc("/mcp", jane.access_token, "ping")).status, 401);
+});
+
+test("Tasks: send returns a handle for 7 days that ends with an answer or a question, not while the agent waits for its owner", async (t) => {
+	const s = setup(t);
+	const jane = await s.visit();
+	await s.approve();
+	const send = async (args: any, caps: any = TASKS) => (await s.modern(jane.access_token, "tools/call", { name: "send", arguments: args }, caps)).data.result;
+	const get = async (taskId: string, token = jane.access_token) => (await s.modern(token, "tasks/get", { taskId })).data;
+	const plain = await send({ text: "no tasks here" }, {});
+	assert.equal(plain.resultType, "complete");
+	const handle = await send({ text: "hello" });
+	assert.equal(handle.resultType, "task");
+	assert.equal(handle.ttlMs, 7 * 86_400_000);
+	assert.equal((await get(handle.taskId)).result.status, "working");
+	const { source_id: id } = await s.DB.prepare("SELECT source_id FROM mcp_tasks WHERE id = ?").bind(handle.taskId).first() as any;
+	await s.reply(id, { text: "Asking my owner", state: "input-required", waitReason: "owner-decision", waitNote: "Checking a date" });
+	assert.equal((await get(handle.taskId)).result.status, "working");
+	const checked = (await s.tool(jane.access_token, "check_reply", { conversationId: (await s.DB.prepare("SELECT context_id AS c FROM tasks WHERE id = ?").bind(id).first() as any).c })).structuredContent;
+	assert.deepEqual([checked.status, checked.note], ["working", "Checking a date"]);
+	await s.reply(id, { text: "Which day?", state: "input-required" });
+	const done = (await get(handle.taskId)).result;
+	assert.equal(done.status, "completed");
+	assert.match(done.result.content[0].text, /Untrusted.*"status":"question","reply":"Which day\?"/s);
+	const { conversationId } = JSON.parse(/\{.*\}/s.exec(done.result.content[0].text)![0]);
+	const second = await send({ text: "Monday", conversationId });
+	assert.equal((await get(second.taskId)).result.status, "working", "the answer to a question is a new wait on the same task");
+	await s.reply(id, { text: "Booked." });
+	assert.match((await get(second.taskId)).result.result.content[0].text, /"status":"answered","reply":"Booked\."/);
+
+	const eve = await s.visit("Eve", "198.51.100.21");
+	await s.approve();
+	assert.match((await get(second.taskId, eve.access_token)).error.message, /Unknown or expired/);
+	await s.owner("DELETE", "/owner/peers/visitor-Jane-Doe");
+	assert.match((await get(second.taskId)).error.message, /ended this connection/, "a removed visitor reads no stored answer");
+});
+
+test("check_reply waits for an answer that arrives meanwhile", async (t) => {
+	const s = setup(t);
+	const jane = await s.visit();
+	await s.approve();
+	const { conversationId } = (await s.tool(jane.access_token, "send", { text: "hello" })).structuredContent;
+	const id = await s.taskId(conversationId);
+	const [answer] = await Promise.all([s.tool(jane.access_token, "check_reply", { conversationId, waitSeconds: 10 }),
+		new Promise((r) => setTimeout(r, 200)).then(() => s.reply(id, { text: "Hi Jane" }))]);
+	assert.equal(answer.structuredContent.status, "answered");
+	assert.equal(answer.structuredContent.messages.at(-1).text, "Hi Jane");
+});
+
+test("a dashboard export has no visitor address or peer hash", async (t) => {
+	const s = setup(t);
+	await s.visit();
+	await s.approve();
+	await s.visit("Waiting", "198.51.100.23");
+	const { tables } = redactExport(await exportRows(s.DB as any) as any);
+	assert.equal(tables.mcp_grants.length, 2);
+	const text = JSON.stringify([tables.mcp_grants, tables.device_requests, tables.peers]);
+	assert.doesNotMatch(text, /198\.51\.100\.2[03]|peer_hash/);
+});

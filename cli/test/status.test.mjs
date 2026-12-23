@@ -16,7 +16,9 @@ test("mcpAddCommand follows the live Worker and the agent card", () => {
 		baseUrl: "https://agent.example.com", mcp: "on", card: { ok: true }, ownerApi: { ok: true }, ...over,
 	});
 	assert.equal(mcpAddCommand(live({ baseUrl: "https://agent.example.com/" })),
-		"claude mcp add --transport http a2a-exposed https://agent.example.com/mcp");
+		"claude mcp add --transport http a2a-exposed https://agent.example.com/mcp", "an older Worker has the inbox at /mcp only");
+	assert.equal(mcpAddCommand(live({ mcpUrl: "https://agent.example.com/admin/mcp" })),
+		"claude mcp add --transport http a2a-exposed https://agent.example.com/admin/mcp");
 	assert.equal(mcpAddCommand(live({ mcp: "off" })), "");
 	assert.equal(mcpAddCommand(live({ mcp: "unknown" })), "");
 	assert.equal(mcpAddCommand(live({ card: { ok: false, error: "HTTP 404" } })), "");

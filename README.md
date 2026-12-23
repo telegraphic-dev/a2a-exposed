@@ -42,7 +42,7 @@ Omit `--hostname` to serve on `*.workers.dev`. If you already have a wake URL, p
 | [Receiving messages](docs/receiving-messages.md) | Webhooks wake your agent. Without one, it polls, guided by next-check hints |
 | [Self-hosting](docs/self-hosting.md) | Cloudflare A2A endpoint, workers.dev, tunnel, uninstall, public façade |
 | [CLI](docs/cli.md) | Commands, flags, config |
-| [MCP](docs/mcp.md) | Remote connector at `/mcp` |
+| [MCP](docs/mcp.md) | Your inbox as a connector at `/admin/mcp`, and chat for visitors at `/mcp` |
 | [Feedback](docs/feedback.md) | Report a bug or an idea |
 | [Security](docs/security.md) | Tokens, pairing, wakes, façade |
 | [Troubleshooting](docs/troubleshooting.md) | FAQ and common failures |

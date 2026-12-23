@@ -157,7 +157,7 @@ https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/getting-started.md
        [--provider-organization O --provider-url U] [--preset P] [--worker-name W] [--d1-name D]
        [--account-id ID] [--cf-profile NAME] [--cli-command CMD] [--debounce S] [--busy S] [--max-per-hour N]
        [--wake-routing shadow|enforce]
-       [--pairing-approval human|agent|off] [--pbkdf2-iterations N] [--workers-logs on|off] [--mcp on|off] [--cron]
+       [--pairing-approval human|agent|off] [--pbkdf2-iterations N] [--workers-logs on|off] [--mcp on|off] [--mcp-visitors ask|open|off] [--cron]
        [--manage-url URL] [--event-url URL] [--event-secret-stdin]
        [--dry-run [--json]] [--rotate-owner-token]
        [--upstream URL [--upstream-card-url URL] [--upstream-token-stdin | --no-upstream-token]] [--worker-dir DIR]
@@ -185,12 +185,16 @@ https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/getting-started.md
                                 --pbkdf2-iterations  approval-password hashing cost, 50000-100000 (default 100000,
                                                the Workers maximum; lower only if /device hits error 1102)
                                 --workers-logs on|off  persisted Cloudflare Workers Logs (query strings redacted)
-                                --mcp on|off   remote MCP server at <url>/mcp for Claude and other MCP clients
+                                --mcp on|off   remote MCP server for Claude and other MCP clients: your inbox
+                                               at <url>/admin/mcp, visitor chat at <url>/mcp.
                                                MCP 2026-07-28 clients can discover portable skills; approve each separately.
                                                (default on; each client needs your approval password once).
                                                Plugin manifests leave MCP unset: the URL differs per deploy.
                                                When GET /owner/mcp reports enabled and the agent card is reachable,
-                                               \`status\` prints \`claude mcp add --transport http a2a-exposed <url>/mcp\`
+                                               \`status\` prints \`claude mcp add --transport http a2a-exposed <url>/admin/mcp\`
+                                --mcp-visitors ask|open|off  who may write to this agent from an MCP app at <url>/mcp:
+                                               ask (default; you approve each visitor once), open (anyone; a visitor only
+                                               types a name, so blocking one is easy to get around), off (nobody)
                                 --manage-url   https URL of this agent's dashboard page (MANAGE_URL). A pairing
                                                wake, the MCP inbox line, \`pair list\`, and \`inbox\` include it
                                                when it is set. \`none\` clears it. No user name or password in the URL
@@ -337,7 +341,7 @@ Status
                                 token variables shadowing saved tokens; Node version/path and wake runtime mismatch; the next step.
                                 Older Workers need deploy (exit 1); npm latest hints use the local update cache.
                                 When GET /owner/mcp reports enabled and the agent card is reachable, prints
-                                \`claude mcp add --transport http a2a-exposed <base URL>/mcp\`.
+                                \`claude mcp add --transport http a2a-exposed <base URL>/admin/mcp\`.
                                 A failed probe, an unreachable card, or a Worker that reports MCP off leaves that line out.
                                 Read-only; run it after an interruption and continue from "next step". Exit 1 = broken.
                                 Prints eight layers in order, each PASS, FAIL, or SKIP, and still checks the
@@ -520,7 +524,7 @@ Inbound peer tokens (one per peer label; paired agents get one too)
   token issue <label>     print a new token once (fails if the label is active); manual fallback to \`connect\`
   token rotate <label>    replace the label's token
   token list [--json] | token revoke <label>        list shows how each token was created (pairing: code + date)
-                                           and MCP connectors (label mcp-*); revoke works for both;
+                                           and MCP connectors (your own: mcp-*, visitors: visitor-*); revoke works for all;
                                            revoke of an unknown label exits 1
 
 Outbound (agents you call)

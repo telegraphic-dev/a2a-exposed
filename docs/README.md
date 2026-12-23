@@ -9,7 +9,7 @@ a2a-exposed gives an AI agent a public A2A address: a Cloudflare Worker A2A endp
 | [Hermes wake recipe](hermes.md) | Local relay or tunnel, protected secret file, handler, and what a 2xx proves |
 | [Self-hosting](self-hosting.md) | Your Cloudflare account: custom hostname or workers.dev, API tokens, a tunnel for a local webhook, a public façade for an agent that already speaks A2A |
 | [CLI](cli.md) | `npx -y a2a-exposed@latest` commands, flags, and config |
-| [MCP](mcp.md) | The remote MCP server at `<Worker URL>/mcp` |
+| [MCP](mcp.md) | The remote MCP server: your inbox at `<Worker URL>/admin/mcp`, visitor chat at `<Worker URL>/mcp` |
 | [Personal Agent Protocol feasibility](poppy-provider.md) | Provider compatibility review for draft 0.2 |
 | [Feedback](feedback.md) | `feedback` and `send_feedback` |
 | [Security](security.md) | Peer tokens, the approval password, the owner token, untrusted peer text, wakes, the façade |

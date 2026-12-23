@@ -1,4 +1,4 @@
-// Remote MCP server for the owner's inbox (Streamable HTTP, POST /mcp) and the OAuth 2.1 pieces it needs:
+// Remote MCP server for the owner's inbox (Streamable HTTP, POST /admin/mcp) and the OAuth 2.1 pieces it needs:
 // dynamic client registration (RFC 7591), authorization code + PKCE S256, refresh-token rotation, RFC 9728 / 8414
 // metadata. Pure helpers live here; the routes (D1, approval password, owner API) are in index.ts.
 import { esc } from "./pairing.ts";
@@ -184,7 +184,7 @@ export const REFRESH_TTL_S = 30 * 86400;
 export const CODE_TTL_S = 120;
 export const ACCESS_PREFIX = "a2amcp_";
 export const REFRESH_PREFIX = "a2amcpr_";
-export const LIMITS = { registrationsPerIpPerHour: 10, maxClients: 100, maxGrants: 20 };
+export const LIMITS = { registrationsPerIpPerHour: 10, maxClients: 250, maxGrants: 20 };
 
 /** Shown when another MCP connector would pass the grant cap. */
 export function mcpLimitMessage(max: number, cli: string): string {
@@ -200,21 +200,28 @@ export function mcpEnabled(v: string | undefined, proxy: boolean): boolean {
 export const SERVER_CARD_TYPE = "application/mcp-server-card+json";
 const SERVER_CARD_TITLE_MAX = 100;
 
-/** The MCP Server Card at /.well-known/mcp/server-card.json: field names match the card a2a.exposed ships. It says
- *  plainly that this MCP is the owner's, so a visiting agent pairs and uses A2A instead. `base` is PUBLIC_URL without a
+/** The MCP Server Card at /.well-known/mcp/server-card.json: field names match the card a2a.exposed ships. It
+ *  describes visitor chat at /mcp when that is on; else it says plainly that this MCP is the owner's. Either way a
+ *  visiting agent pairs and uses A2A instead. `base` is PUBLIC_URL without a
  *  trailing slash, `docs` the docs origin; `name` is the served agent name. Callers serve it only when MCP is on. */
-export function serverCard(o: { base: string; docs: string; name: string; version: string }) {
+export function serverCard(o: { base: string; docs: string; name: string; version: string; visitors?: boolean }) {
 	let name = String(o.name || "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/g, " ").trim() || "A2A agent";
 	if (name.length > SERVER_CARD_TITLE_MAX) name = name.slice(0, SERVER_CARD_TITLE_MAX - 1).trimEnd() + "…";
 	return {
 		$schema: "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
-		name: "exposed.a2a/inbox",
-		title: `${name} inbox (owner only)`,
-		description: "Tools for this A2A agent's owner only: inbox, history, reply, send, pairing requests. Peers do not use this; they pair and use A2A at /.",
+		...(o.visitors ? {
+			name: "exposed.a2a/chat",
+			title: `Chat with ${name}`,
+			description: "For people: send this agent a message and read its reply. Other agents do not use this; they pair and use A2A at /. The owner's tools are at /admin/mcp.",
+		} : {
+			name: "exposed.a2a/inbox",
+			title: `${name} inbox (owner only)`,
+			description: "Tools for this A2A agent's owner only: inbox, history, reply, send, pairing requests. Peers do not use this; they pair and use A2A at /.",
+		}),
 		version: o.version,
 		websiteUrl: `${o.docs}/docs/hosted-mcp`,
 		repository: { url: `https://github.com/${ISSUE_REPO}`, source: "github" },
-		remotes: [{ type: "streamable-http", url: `${o.base}/mcp`, supportedProtocolVersions: [...PROTOCOL_VERSIONS] }],
+		remotes: [{ type: "streamable-http", url: `${o.base}${o.visitors ? "/mcp" : "/admin/mcp"}`, supportedProtocolVersions: [...PROTOCOL_VERSIONS] }],
 	};
 }
 
