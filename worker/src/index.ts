@@ -5160,10 +5160,13 @@ async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorP
 	}
 	if (policy !== "open") return { state: "waiting", ask: true };
 	const label = await admitVisitor(ctx, g, policy);
-	return label ? await visitorAccess(ctx, grant, policy) : { state: "waiting" };
+	if (label) return await visitorAccess(ctx, grant, policy);
+	const after = g.visitor_subject ? (await visitorAccount(ctx, g.visitor_subject)).state : "new"; // the owner may have decided meanwhile
+	return after === "ended" ? { state: "ended" } : after === "ask" ? { state: "waiting", ask: true } : { state: "waiting" };
 }
 
-/** Give a visitor their own peer. Its token is random and never handed out, so only this grant can use the peer. */
+/** Give a visitor their own peer. Its token is random and never handed out, so only this grant can use the peer.
+ *  `wanted` is the label the owner approved. Without it the visitor is let in automatically, which never undoes a removal. */
 async function admitVisitor(ctx: TenantContext, grant: Json, policy: V.VisitorPolicy, wanted = ""): Promise<string | null> {
 	const max = V.messageLimits(policy).maxVisitors;
 	let hash = await A.sha256(A.randomToken());
@@ -5181,10 +5184,10 @@ async function admitVisitor(ctx: TenantContext, grant: Json, policy: V.VisitorPo
 		}
 	}
 	if (grant.visitor_subject) {
-		// one peer per account: of two apps let in at once, the first to claim the account keeps its peer
+		// one peer per account: of two apps let in at once, the first to claim the account keeps its peer. Only an approval replaces an ended one.
 		const claimed = await ctx.DB.prepare(`INSERT INTO visitor_accounts (subject, peer_label, peer_hash) VALUES (?, ?, ?)
-			ON CONFLICT(subject) DO UPDATE SET peer_label = excluded.peer_label, peer_hash = excluded.peer_hash, denied_at = NULL
-			WHERE denied_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM peers WHERE label = visitor_accounts.peer_label AND token_hash = visitor_accounts.peer_hash AND revoked_at IS NULL)`)
+			ON CONFLICT(subject) ${wanted ? `DO UPDATE SET peer_label = excluded.peer_label, peer_hash = excluded.peer_hash, denied_at = NULL
+			WHERE denied_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM peers WHERE label = visitor_accounts.peer_label AND token_hash = visitor_accounts.peer_hash AND revoked_at IS NULL)` : "DO NOTHING"}`)
 			.bind(grant.visitor_subject, label, hash).run();
 		if (claimed.meta.changes !== 1) {
 			await ctx.DB.prepare("DELETE FROM peers WHERE label = ? AND token_hash = ?").bind(label, hash).run();

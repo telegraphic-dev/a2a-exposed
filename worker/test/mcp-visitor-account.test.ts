@@ -229,3 +229,27 @@ test("an approved account that comes back takes a free place, and keeps its appr
 	assert.equal((await s.owner("DELETE", "/owner/peers/visitor-x-0")).status, 200);
 	assert.deepEqual([await s.send(back), await s.send(await s.visit())], ["sent", "sent"], "a second app shares the place");
 });
+
+test("open: letting an account in never undoes a removal made at the same moment", async (t) => {
+	const s = await setup(t, { config: { MCP_VISITORS: "open" } });
+	const claude = await s.visit(), chatgpt = await s.visit();
+	assert.deepEqual(s.visitors(), [], "nobody has written yet");
+	// hold Claude's admission just before it claims the account: ChatGPT gets in and the owner removes the account
+	const prepare = s.DB.prepare;
+	let raced = false;
+	(s.DB as any).prepare = function (sql: string) {
+		const stmt: any = prepare.call(s.DB, sql);
+		if (raced || !sql.startsWith("INSERT INTO visitor_accounts (subject, peer_label")) return stmt;
+		raced = true;
+		return { bind: (...args: any[]) => ({ run: async () => {
+			assert.equal(await s.send(chatgpt), "sent");
+			const label = (s.DB.db.prepare("SELECT peer_label FROM visitor_accounts").get() as any).peer_label;
+			assert.equal((await s.owner("DELETE", `/owner/peers/${label}`)).status, 200);
+			return stmt.bind(...args).run();
+		} }) };
+	};
+	assert.equal(await s.send(claude), "visitor_ended");
+	assert.ok(raced);
+	assert.deepEqual(s.visitors(), [], "no peer is left behind");
+	assert.deepEqual([await s.send(claude), await s.send(chatgpt)], ["visitor_ended", "visitor_ended"]);
+});
