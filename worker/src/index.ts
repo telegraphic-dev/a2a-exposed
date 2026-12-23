@@ -3863,7 +3863,11 @@ async function decide(ctx: TenantContext, ectx: ExecutionContext, code: string, 
 	if (visitor && !approve && by !== "lockout") {
 		const at = A.nowIso();
 		await ctx.DB.prepare("UPDATE mcp_grants SET visitor_denied_at = ? WHERE label = ?").bind(at, visitor.label).run();
-		if (visitor.visitor_subject) await ctx.DB.prepare("INSERT INTO visitor_accounts (subject, denied_at) VALUES (?, ?) ON CONFLICT(subject) DO UPDATE SET denied_at = excluded.denied_at").bind(visitor.visitor_subject, at).run();
+		// a decline is about the account: an app of theirs that was let in meanwhile stops too
+		if (visitor.visitor_subject) await ctx.DB.batch([
+			ctx.DB.prepare("INSERT INTO visitor_accounts (subject, denied_at) VALUES (?, ?) ON CONFLICT(subject) DO UPDATE SET denied_at = excluded.denied_at").bind(visitor.visitor_subject, at),
+			ctx.DB.prepare("UPDATE peers SET revoked_at = ?, wake_policy_id = lower(hex(randomblob(16))) WHERE revoked_at IS NULL AND EXISTS (SELECT 1 FROM visitor_accounts a WHERE a.subject = ? AND a.peer_label = peers.label AND a.peer_hash = peers.token_hash)").bind(at, visitor.visitor_subject),
+		]);
 	}
 	log(approve ? "pairing_approved" : "pairing_denied", { userCode: P.formatUserCode(code), by, label, ...(peerTrust ? { peerTrust } : {}), ...(replacing ? { replaces: label } : {}) });
 	publishPairingEvent(ctx, ectx, { type: "pairing_decided", requestId: String(r.device_hash), code: P.formatUserCode(code),
@@ -5100,10 +5104,10 @@ async function visitorRequest(ctx: TenantContext, ectx: ExecutionContext, grant:
 	for (let i = 0; i < 5; i++) {
 		const r = await ctx.DB.prepare(
 			`INSERT INTO device_requests (device_hash, user_code, client_name, ip, country, status, created_ms, expires_ms, interval_s, visitor_grant, visitor_app)
-			 SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM device_requests WHERE visitor_grant = ? AND status = 'pending' AND expires_ms > ?)
+			 SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM device_requests WHERE (visitor_grant = ? OR visitor_grant IN (SELECT label FROM mcp_grants WHERE visitor_subject = ? AND revoked_at IS NULL)) AND status = 'pending' AND expires_ms > ?)
 			   AND (SELECT COUNT(*) FROM device_requests WHERE status = 'pending' AND expires_ms > ? AND visitor_grant IS NOT NULL) < ? ON CONFLICT DO NOTHING`,
 		).bind(hash, P.newUserCode(), grant.visitor_name, grant.visitor_ip, grant.visitor_country, now, now + V.LIMITS.requestS * 1000, P.INTERVAL_S,
-			grant.label, grant.client_name || "an MCP app", grant.label, now, now, V.LIMITS.maxPending).run();
+			grant.label, grant.client_name || "an MCP app", grant.label, grant.visitor_subject, now, now, V.LIMITS.maxPending).run();
 		if (r.meta.changes === 1) break;
 		if (await waiting()) return await waiting(); // a concurrent call filed it
 	}

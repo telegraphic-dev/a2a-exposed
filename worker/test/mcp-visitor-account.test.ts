@@ -197,3 +197,21 @@ test("a declined account stays declined in a new sign-in", async (t) => {
 	assert.equal(await s.send(again), "visitor_ended");
 	assert.equal((await s.pending()).length, 0);
 });
+
+test("two apps that ask at once file one request, and a decline also stops an app that was let in", async (t) => {
+	const s = await setup(t);
+	const claude = await s.visit(), chatgpt = await s.visit();
+	const [first] = s.DB.db.prepare("SELECT * FROM device_requests").all() as any[];
+	s.DB.db.prepare("DELETE FROM device_requests").run();
+	assert.deepEqual(await Promise.all([s.send(claude), s.send(chatgpt)]), ["approval_pending", "approval_pending"]);
+	assert.equal((await s.pending()).length, 1);
+	await s.decide("approve");
+	assert.deepEqual([await s.send(claude), await s.send(chatgpt)], ["sent", "sent"]);
+	// a request left over from before the approval
+	const cols = Object.keys(first);
+	s.DB.db.prepare(`INSERT INTO device_requests (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => first[c]));
+	await s.decide("deny");
+	assert.deepEqual([await s.send(claude), await s.send(chatgpt)], ["visitor_ended", "visitor_ended"]);
+	assert.deepEqual(s.visitors(), []);
+	assert.equal(await s.send(await s.visit()), "visitor_ended", "a new sign-in doesn't get around it");
+});
