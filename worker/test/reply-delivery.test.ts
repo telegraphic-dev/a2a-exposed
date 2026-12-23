@@ -11,7 +11,7 @@ const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const ectx = testExecutionContext();
 type Delivery = { status: string; method: string; taskId: string; target?: { alias?: string; host?: string }; httpStatus?: number };
 
-async function fixture(t: Parameters<typeof test>[1] extends (t: infer T) => unknown ? T : never) {
+async function fixture(t: Parameters<typeof test>[1] extends (t: infer T) => unknown ? T : never, bobConfig: Record<string, string> = {}) {
 	clearDirectoryCache();
 	t.after(clearDirectoryCache);
 	const store = new Map<string, string>();
@@ -58,7 +58,7 @@ async function fixture(t: Parameters<typeof test>[1] extends (t: infer T) => unk
 	const ownerA = "owner-alice";
 	const ownerB = "owner-bob";
 	const a = hostedTenantContext(env, { id: "id-alice", db: dbA, publicUrl: "https://alice.example.com", ownerTokenHash: await sha256(ownerA), status: "active", config: { AGENT_NAME: "Alice" } });
-	const b = hostedTenantContext(env, { id: "id-bob", db: dbB, publicUrl: "https://bob.example.com", ownerTokenHash: await sha256(ownerB), status: "active", config: { AGENT_NAME: "Bob" } });
+	const b = hostedTenantContext(env, { id: "id-bob", db: dbB, publicUrl: "https://bob.example.com", ownerTokenHash: await sha256(ownerB), status: "active", config: { AGENT_NAME: "Bob", ...bobConfig } });
 	byId.set("id-alice", a); byId.set("id-bob", b);
 	store.set("tenant:alice", JSON.stringify({ id: "id-alice", status: "active", region: "default", version: 1 }));
 	store.set("tenant:bob", JSON.stringify({ id: "id-bob", status: "active", region: "default", version: 1 }));
@@ -498,4 +498,15 @@ test("F13 regression: peers cannot forge outbound_update wakes for another peer'
 	const w3 = JSON.parse(((await s.dbA.prepare("SELECT pending_json FROM wakes WHERE context_id = 'ctx-f13-forge-c' AND peer = 'bob'").first()) as any).pending_json);
 	assert.equal(w3.kind, "inbound");
 	assert.notEqual(w3.taskId, "made-up-bob-task");
+});
+
+test("a person's direct reply carries the person marker to the peer", async (t) => {
+	const s = await fixture(t as never, { AGENT_KIND: "person" });
+	const taskId = await s.sendToBob("question", "ctx-person");
+	const reply = await s.owner(s.b, "acct-bob", "POST", "/owner/mcp/reply", { taskId, text: "answer", state: "completed" });
+	assert.equal(((reply.body as any).structuredContent as Delivery).method, "a2a-message", JSON.stringify(reply.body));
+	const inbox = await s.owner(s.a, "acct-alice", "GET", "/owner/inbox?all=1");
+	const delivered = (inbox.body as any[]).find((row) => row.text === "answer");
+	const stored = await s.dbA.prepare("SELECT metadata_json FROM tasks WHERE id = ?").bind(delivered.taskId).first() as { metadata_json?: string };
+	assert.equal(JSON.parse(stored.metadata_json || "{}")["a2a.exposed/sender"], "person");
 });

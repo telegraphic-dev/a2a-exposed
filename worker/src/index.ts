@@ -44,6 +44,7 @@ import { exportRows, redactExport, REDACTED_SQL_SKIP, scrubSecretText, toSql } f
 import { backupDatabase, DAILY_CRON } from "./backup.ts";
 import * as O from "./approval-oidc.ts";
 import * as Fb from "./feedback.ts";
+import * as Person from "./person.ts";
 type Json = any;
 
 class RpcError extends Error {
@@ -832,6 +833,9 @@ function httpsPublicUrl(v: string | undefined, o: F.RewriteOptions): string | un
 /** Where a visiting agent reads how to connect (the canonical playbook) and how to get its own address. */
 const discoveryDocs = (ctx: TenantContext) => D.docsLinks(D.docsOrigin(ctx.DISCOVERY_DOCS_ORIGIN));
 
+/** Extra pairing token fields when this inbox is a person (see person.ts). */
+const personPairing = (ctx: TenantContext) => (Person.isPerson(ctx.AGENT_KIND) ? Person.personPairingNote(ctx.AGENT_NAME) : {});
+
 /** Inbox-mode card from the AGENT_* settings. URL fields and free text that name a private network (an operator who
  *  pasted a Tailnet or localhost link) are scrubbed by the same rules as the façade card (see facade.ts). */
 function inboxCard(ctx: TenantContext): Json {
@@ -839,7 +843,7 @@ function inboxCard(ctx: TenantContext): Json {
 	const o: F.RewriteOptions = { publicBase: base };
 	const card: Json = {
 		name: ctx.AGENT_NAME || "A2A Agent",
-		description: ctx.AGENT_DESCRIPTION ||
+		description: Person.isPerson(ctx.AGENT_KIND) ? Person.personDescription(ctx.AGENT_NAME, ctx.AGENT_DESCRIPTION) : ctx.AGENT_DESCRIPTION ||
 			"An AI agent reachable over A2A. Messages are queued and handled asynchronously; poll GetTask or register a push notification config.",
 		version: ctx.AGENT_VERSION || "1.0.0",
 		supportedInterfaces: [
@@ -848,7 +852,8 @@ function inboxCard(ctx: TenantContext): Json {
 		],
 		securitySchemes: securitySchemes(ctx),
 		securityRequirements: securityRequirements(ctx),
-		capabilities: { streaming: false, pushNotifications: true, extendedAgentCard: false },
+		capabilities: { streaming: false, pushNotifications: true, extendedAgentCard: false,
+			...(Person.isPerson(ctx.AGENT_KIND) ? { extensions: [Person.personExtension()] } : {}) },
 		defaultInputModes: ["text/plain", "application/json"],
 		defaultOutputModes: ["text/plain", "application/json"],
 		skills: F.scrubDeep(agentSkills(ctx), o),
@@ -2394,6 +2399,7 @@ async function deliverReplyMessage(ctx: TenantContext, ectx: ExecutionContext, t
 		if (srcMeta?.[A.OWNER_WAIT_META]) routeMeta[A.OWNER_WAIT_META] = srcMeta[A.OWNER_WAIT_META];
 		if (srcMeta?.["a2a.exposed/wake"]) routeMeta["a2a.exposed/wake"] = srcMeta["a2a.exposed/wake"];
 		if (srcMeta?.["a2a.exposed/intent"]) routeMeta["a2a.exposed/intent"] = srcMeta["a2a.exposed/intent"];
+		if (srcMeta?.[Person.SENDER_META]) routeMeta[Person.SENDER_META] = srcMeta[Person.SENDER_META];
 		const direct: Json = {
 			messageId: message.messageId, role: v1 ? "ROLE_USER" : "user", contextId: task.contextId,
 			referenceTaskIds: [task.id],
@@ -3054,6 +3060,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 				if (b.intent !== "handoff" && b.intent !== "blocker" && b.intent !== "question" && b.intent !== "status" && b.intent !== "ack") return json({ error: "intent must be handoff, blocker, question, status, or ack" }, 400);
 				routeMeta["a2a.exposed/intent"] = b.intent;
 			}
+			if (Person.isPerson(ctx.AGENT_KIND)) routeMeta[Person.SENDER_META] = "person";
 			if (Object.keys(routeMeta).length) msg.metadata = routeMeta;
 			const now = A.nowIso();
 			const claimed = await ctx.DB.prepare(
@@ -3743,7 +3750,7 @@ async function tokenEndpoint(req: Request, ctx: TenantContext): Promise<Response
 		if ((u.meta.changes ?? 0) > 0) {
 			await ctx.DB.prepare("DELETE FROM device_requests WHERE device_hash = ?").bind(hash).run();
 			log("pairing_redeemed", { ip, label: r.replaces_label, userCode: P.formatUserCode(r.user_code), replaced: true });
-			return json({ access_token: token, token_type: "Bearer", peer_label: r.replaces_label, replaced: true, ...(r.sealed_responder ? { sealed_peer_bundle: JSON.parse(r.sealed_responder) } : {}) }, 200, { pragma: "no-cache" });
+			return json({ access_token: token, token_type: "Bearer", peer_label: r.replaces_label, replaced: true, ...personPairing(ctx), ...(r.sealed_responder ? { sealed_peer_bundle: JSON.parse(r.sealed_responder) } : {}) }, 200, { pragma: "no-cache" });
 		}
 	}
 	// the replaced token was rotated or revoked meanwhile: an ordinary new label
@@ -3761,7 +3768,7 @@ async function tokenEndpoint(req: Request, ctx: TenantContext): Promise<Response
 	}
 	await ctx.DB.prepare("DELETE FROM device_requests WHERE device_hash = ?").bind(hash).run();
 	log("pairing_redeemed", { ip, label, userCode: P.formatUserCode(r.user_code) });
-	return json({ access_token: token, token_type: "Bearer", peer_label: label, ...(r.sealed_responder ? { sealed_peer_bundle: JSON.parse(r.sealed_responder) } : {}) }, 200, { pragma: "no-cache" });
+	return json({ access_token: token, token_type: "Bearer", peer_label: label, ...personPairing(ctx), ...(r.sealed_responder ? { sealed_peer_bundle: JSON.parse(r.sealed_responder) } : {}) }, 200, { pragma: "no-cache" });
 }
 
 async function freeLabel(ctx: TenantContext, base: string): Promise<string> {
