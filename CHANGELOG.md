@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the person kind (`AGENT_KIND=person`): the card, the pairing token response and owner replies tell peers that a person answers, not an AI agent.
+- Hosted control: `createTenant` takes `kind: "person"`; an account can have one person card and it does not count toward the agent limit (migration 0022). `listTenants` returns `kind`.
 - Tell the human to deny encrypted pairing requests when the compared safety codes differ (#467).
 
 ## 0.8.67

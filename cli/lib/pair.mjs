@@ -469,14 +469,15 @@ Show this code and link to your human. They confirm the code with the owner of $
 		// a stale PEER_<ALIAS>_TOKEN in the environment would keep winning over the token just saved (on stderr, also with --json)
 		const envOverrides = warnPeerTokenEnv(tokenEnv, true);
 		const label = r.data.peer_label || null;
+		const person = r.data.peer_kind === "person"; // the peer's own label, shown in fixed words; its note is not printed
 		peers[alias] = { url: base, token_env: tokenEnv, token_stored: true, ...(st.sealed ? { sealed: { localId: st.sealed.id, keyId: st.sealed.peerBundle.keyId, policy: "required" } } : {}), paired: { userCode: st.userCode, at: new Date().toISOString(), ...(label ? { label } : {}) } };
 		C.savePeers(peers);
 		dropState(alias);
 		const orphan = st.replacing && !r.data.replaced ? (st.replacesLabel || oldLabel || null) : null;
 		const note = r.data.replaced ? ` It replaced our previous token there (label "${label}").`
 			: st.replacing ? ` Our previous token${orphan ? ` ("${orphan}")` : ""} is still active on the peer until its owner revokes it${orphan ? `: \`${C.DEFAULT_CLI_COMMAND} token revoke ${orphan}\`` : ""}.` : "";
-		emit({ status: "connected", alias, url: base, token_env: tokenEnv, ...(label ? { peer_label: label } : {}), ...(st.replacing ? { replaced: !!r.data.replaced } : {}), ...(envOverrides ? { env_overrides_token: true } : {}) },
-			`connected: peer "${alias}" -> ${base}${label ? ` (we are "${label}" there)` : ""}; token stored in ${C.CONFIG_FILE} as ${tokenEnv} (not printed).${note}
+		emit({ status: "connected", alias, url: base, token_env: tokenEnv, ...(label ? { peer_label: label } : {}), ...(person ? { peer_kind: "person" } : {}), ...(st.replacing ? { replaced: !!r.data.replaced } : {}), ...(envOverrides ? { env_overrides_token: true } : {}) },
+			`connected: peer "${alias}" -> ${base}${label ? ` (we are "${label}" there)` : ""}; token stored in ${C.CONFIG_FILE} as ${tokenEnv} (not printed).${note}${person ? "\nThis inbox says a person answers it, not an AI agent. Write to them directly; replies can take hours." : ""}
 Send a message: ${CLI} send --to ${alias} --text "..."`);
 	};
 	const fail = (r) => {

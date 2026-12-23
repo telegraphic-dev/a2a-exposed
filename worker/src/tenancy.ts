@@ -33,6 +33,8 @@ export interface SqlStmt {
 export const CONFIG_KEYS = [
 	"RETIRED_HOSTNAMES",
 	"AGENT_NAME", "AGENT_DESCRIPTION", "AGENT_VERSION", "AGENT_SKILLS",
+	/** person: the owner answers in person (card, pairing response and replies say so). Anything else: an AI agent. */
+	"AGENT_KIND",
 	"PROVIDER_ORGANIZATION", "PROVIDER_URL", "DOCUMENTATION_URL", "AGENT_ICON_URL",
 	/** Optional https origin of the connect playbook and setup skill linked from GET / (default https://a2a.exposed). */
 	"DISCOVERY_DOCS_ORIGIN",
@@ -460,6 +462,7 @@ export class TenantContext implements ConfigFields {
 	readonly AGENT_DESCRIPTION?: string;
 	readonly AGENT_VERSION?: string;
 	readonly AGENT_SKILLS?: string;
+	readonly AGENT_KIND?: string;
 	readonly PROVIDER_ORGANIZATION?: string;
 	readonly PROVIDER_URL?: string;
 	readonly DOCUMENTATION_URL?: string;

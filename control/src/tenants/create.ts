@@ -55,7 +55,7 @@ export async function accountAgentLimit(db: Sql, accountId: string, freeAgentLim
 
 export type CreateResult =
 	| { ok: true; tenant: CreatedTenant }
-	| { ok: false; error: "invalid_name" | "reserved_name" | "taken" | "limit" | "rate_limited" | "client_ip_required" };
+	| { ok: false; error: "invalid_name" | "reserved_name" | "taken" | "limit" | "rate_limited" | "client_ip_required" | "person_exists" };
 
 /** Delete creation rate counters whose window has ended. Uses the expires_ms index. */
 export async function pruneCreateRate(db: Sql, nowMs: number = Date.now()): Promise<number> {
@@ -128,6 +128,8 @@ export async function createTenant(
 		 * A partial pair, or a secret that cannot be sealed, is left out of the tenant.
 		 */
 		eventUrl?: string; eventSecret?: string; secretsKey?: string;
+		/** "person": the account's person card (AGENT_KIND=person). Outside the agent limit; one per account. */
+		kind?: "person";
 	},
 ): Promise<CreateResult> {
 	const clientIp = typeof input.clientIp === "string" ? input.clientIp.trim() : "";
@@ -193,6 +195,7 @@ export async function createTenant(
 		? await sealWakeSecrets(ikm, id, toSeal)
 		: null;
 	const config: Record<string, string> = { AGENT_NAME: name };
+	if (input.kind === "person") config.AGENT_KIND = "person";
 	if (events && secretsEnc) config.EVENT_URL = events.EVENT_URL;
 	const client = rawClient && secretsEnc ? rawClient : null;
 	const approval = client?.approval ?? {};
@@ -216,6 +219,7 @@ export async function createTenant(
 		await releaseCreateRate(db, "ip", ipBucket, ipRate.windowStart);
 		const message = String(error);
 		if (message.includes("agent_limit")) return { ok: false, error: "limit" };
+		if (message.includes("tenants_one_person") || (input.kind === "person" && /owner_account_id/.test(message))) return { ok: false, error: "person_exists" };
 		if (message.includes("name_held") || /unique|constraint/i.test(message)) return { ok: false, error: "taken" };
 		throw error;
 	}
@@ -242,10 +246,10 @@ export async function createTenant(
  * `domain` is the deployment's first tenant domain. An agent created on another domain uses that one, and its
  * `label` (`<name>.<domain>` off the first domain) is what the owner routes take in place of the name.
  */
-export async function listTenants(db: Sql, accountId: string, domain?: string): Promise<{ id: string; name: string; label: string; domain: string; status: string; region: string; publicUrl: string | null; version: number; createdAt: string }[]> {
+export async function listTenants(db: Sql, accountId: string, domain?: string): Promise<{ id: string; name: string; label: string; domain: string; status: string; region: string; publicUrl: string | null; version: number; createdAt: string; kind: "agent" | "person" }[]> {
 	const listed = await db.prepare(
-		"SELECT id, tenant_name AS name, status, region, config_version, created_at, domain FROM tenants WHERE owner_account_id = ? ORDER BY created_at",
-	).bind(accountId).all<{ id: string; name: string; status: string; region: string; config_version: number; created_at: string; domain: string | null }>();
+		"SELECT id, tenant_name AS name, status, region, config_version, created_at, domain, json_extract(config_json, '$.AGENT_KIND') AS kind FROM tenants WHERE owner_account_id = ? ORDER BY created_at",
+	).bind(accountId).all<{ id: string; name: string; status: string; region: string; config_version: number; created_at: string; domain: string | null; kind: string | null }>();
 	const fallback = (domain || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
 	return listed.results.map((row) => ({
 		id: row.id,
@@ -257,5 +261,6 @@ export async function listTenants(db: Sql, accountId: string, domain?: string): 
 		version: row.config_version,
 		createdAt: row.created_at,
 		publicUrl: (row.domain || fallback) ? `https://${row.name}.${row.domain || fallback}` : null,
+		kind: row.kind === "person" ? "person" as const : "agent" as const,
 	}));
 }

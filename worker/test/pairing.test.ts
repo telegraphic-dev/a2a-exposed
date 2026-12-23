@@ -1546,3 +1546,37 @@ test("the public agent page links the browser playground only while pairing is o
 	assert.doesNotMatch(P.landingPage({ ...base, pairing: false }, "n"), /try-playground/);
 	assert.doesNotMatch(P.landingPage({ ...base, pairing: true, playground: "javascript:alert(1)" }, "n"), /try-playground/);
 });
+
+test("person kind: card, pairing token response and owner replies say a person answers", async (t) => {
+	const s = setup({ AGENT_KIND: "person", AGENT_NAME: "Vlad", AGENT_DESCRIPTION: "Ask about bricks." }); t.after(s.restore);
+	const card = (await s.call("GET", "/.well-known/agent-card.json")).data;
+	assert.match(card.description, /^Vlad is a person, not an AI agent\..*there is no one to relay to\. Ask about bricks\.$/);
+	assert.deepEqual(card.capabilities.extensions.map((e: any) => [e.uri, e.params.kind]), [["https://a2a.exposed/ext/person/v1", "person"]]);
+
+	assert.equal((await s.owner("PUT", "/owner/pairing/password", await passwordRecord())).status, 200);
+	const d = (await s.start()).data;
+	assert.equal((await s.decidePage(d.user_code, PASSWORD, "approve")).status, 200);
+	advance(11);
+	const p = await s.poll(d.device_code);
+	assert.equal(p.status, 200, JSON.stringify(p.data));
+	assert.equal(p.data.peer_kind, "person");
+	assert.match(p.data.note, /^You are paired with Vlad, a person, not an AI agent\./);
+
+	const sent = await s.call("POST", "/", { json: { jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { role: "ROLE_USER", messageId: "m-1", parts: [{ text: "please tell Vlad" }] } } },
+		headers: { authorization: `Bearer ${p.data.access_token}`, "a2a-version": "1.0" } });
+	assert.equal(sent.status, 200, sent.text);
+	const taskId = sent.data.result.task?.id ?? sent.data.result.id;
+	assert.ok(taskId, sent.text);
+	const reply = await s.owner("POST", `/owner/tasks/${taskId}/reply`, { text: "It's me." });
+	assert.equal(reply.status, 200, JSON.stringify(reply.data));
+	const task = (await s.owner("GET", `/owner/tasks/${taskId}`)).data;
+	const last = (task.history ?? task.task?.history).at(-1);
+	assert.equal(last.metadata["a2a.exposed/sender"], "person");
+});
+
+test("an AI agent's card, pairing response and replies carry no person markers", async (t) => {
+	const s = setup({ AGENT_DESCRIPTION: "Answers." }); t.after(s.restore);
+	const card = (await s.call("GET", "/.well-known/agent-card.json")).data;
+	assert.equal(card.description, "Answers.");
+	assert.ok(!(card.capabilities.extensions || []).some((e: any) => e.uri === "https://a2a.exposed/ext/person/v1"));
+});

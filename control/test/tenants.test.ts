@@ -527,3 +527,19 @@ test("a label is the bare name on the first domain and the host on another", asy
 	assert.equal(parseTenantLabel("al.example.net"), null);
 	assert.equal(parseTenantLabel("alice.localhost"), null);
 });
+
+test("the person card sits outside the agent limit and an account has at most one", async () => {
+	const db = openDb();
+	const plane = { async putDirectory() {}, async pushConfig() { return { version: 1, applied: true }; } };
+	for (const name of ["alpha1", "bravo1"]) assert.equal((await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name })).ok, true, name);
+	const person = await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "vlad-person", kind: "person" });
+	assert.equal(person.ok, true, JSON.stringify(person));
+	assert.deepEqual(await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "vlad-again", kind: "person" }), { ok: false, error: "person_exists" });
+	assert.deepEqual(await createTenant(db, plane, { clientIp: "198.51.100.7", accountId: "acct", name: "charlie" }), { ok: false, error: "limit" });
+	const listed = await listTenants(db, "acct");
+	assert.deepEqual(listed.map((row) => [row.name, row.kind]), [["alpha1", "agent"], ["bravo1", "agent"], ["vlad-person", "person"]]);
+	const config = await db.prepare("SELECT config_json FROM tenants WHERE tenant_name = 'vlad-person'").first<{ config_json: string }>();
+	assert.equal(JSON.parse(config!.config_json).AGENT_KIND, "person");
+	// another account can have its own
+	assert.equal((await createTenant(db, plane, { clientIp: "198.51.100.8", accountId: "acct-2", name: "ada-person", kind: "person" })).ok, true);
+});
