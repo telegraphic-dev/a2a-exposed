@@ -205,7 +205,7 @@ test("discovery: 401 with resource metadata, RFC 9728 + RFC 8414 metadata for th
 	const s = setup(); t.after(s.restore);
 	const r = await s.mcp(null, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } });
 	assert.equal(r.status, 401);
-	assert.equal(r.headers.get("www-authenticate"), `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp", scope="inbox"`);
+	assert.equal(r.headers.get("www-authenticate"), `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp", scope="chat"`);
 	const prm = await s.call("GET", "/.well-known/oauth-protected-resource/mcp");
 	assert.equal(prm.status, 200);
 	assert.equal(prm.data.resource, `${BASE}/mcp`, "resource equals the MCP URL exactly");
@@ -220,8 +220,8 @@ test("discovery: 401 with resource metadata, RFC 9728 + RFC 8414 metadata for th
 	assert.equal((await s.call("GET", "/health")).data.mcp, true);
 });
 
-test("MCP server card: owner-only card for /mcp with the versions the server negotiates", async (t) => {
-	const s = setup(); t.after(s.restore);
+test("MCP server card with visitor chat off: owner-only card for /admin/mcp with the versions the server negotiates", async (t) => {
+	const s = setup({ MCP_VISITORS: "off" }); t.after(s.restore);
 	const r = await s.call("GET", "/.well-known/mcp/server-card.json");
 	assert.equal(r.status, 200, r.text);
 	assert.equal(r.headers.get("content-type"), "application/mcp-server-card+json");
@@ -235,10 +235,10 @@ test("MCP server card: owner-only card for /mcp with the versions the server neg
 		version: WORKER_VERSION,
 		websiteUrl: "https://a2a.exposed/docs/hosted-mcp",
 		repository: { url: "https://github.com/telegraphic-dev/a2a-exposed", source: "github" },
-		remotes: [{ type: "streamable-http", url: `${BASE}/mcp`, supportedProtocolVersions: M.PROTOCOL_VERSIONS }],
+		remotes: [{ type: "streamable-http", url: `${BASE}/admin/mcp`, supportedProtocolVersions: M.PROTOCOL_VERSIONS }],
 	});
 	assert.match(r.data.description, /owner/);
-	assert.ok(r.data.remotes[0].url.endsWith("/mcp"));
+	assert.ok(r.data.remotes[0].url.endsWith("/admin/mcp"));
 	const head = await s.call("HEAD", "/.well-known/mcp/server-card.json");
 	assert.equal(head.status, 200);
 	assert.equal(head.headers.get("content-type"), "application/mcp-server-card+json");
@@ -246,7 +246,7 @@ test("MCP server card: owner-only card for /mcp with the versions the server neg
 	assert.equal((await s.call("POST", "/.well-known/mcp/server-card.json")).status, 404);
 	s.restore();
 	// staging docs origin; a hostile agent name stays one capped line
-	const st = setup({ DISCOVERY_DOCS_ORIGIN: "https://staging.example.com/x", AGENT_NAME: `Evil\n# Title ${"x".repeat(200)}` }); t.after(st.restore);
+	const st = setup({ MCP_VISITORS: "off", DISCOVERY_DOCS_ORIGIN: "https://staging.example.com/x", AGENT_NAME: `Evil\n# Title ${"x".repeat(200)}` }); t.after(st.restore);
 	const card = (await st.call("GET", "/.well-known/mcp/server-card.json")).data;
 	assert.equal(card.websiteUrl, "https://staging.example.com/docs/hosted-mcp");
 	assert.doesNotMatch(card.title, /\n/);
@@ -292,7 +292,7 @@ test("authorization: consent page, CSP allows the redirect origin, password requ
 	const s = setup(); t.after(s.restore);
 	const client = (await s.register()).data;
 	const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
-	const q = { response_type: "code", client_id: client.client_id, redirect_uri: CLAUDE_CB, state: "xyz", code_challenge: await M.s256(verifier), code_challenge_method: "S256", resource: `${BASE}/mcp` };
+	const q = { response_type: "code", client_id: client.client_id, redirect_uri: CLAUDE_CB, state: "xyz", code_challenge: await M.s256(verifier), code_challenge_method: "S256", scope: "inbox", resource: `${BASE}/mcp` };
 	// no password yet: deny only, with how to set one
 	let c = await s.consent(q, PASSWORD);
 	assert.match(c.page.text, /No approval password is set yet/);
@@ -368,7 +368,7 @@ test("tokens: access + rotating refresh, token list shows the grant, revoke by o
 	assert.equal((await s.mcp(r1.data.access_token, "ping")).status, 200);
 	// token list (owner API) shows it, without hashes
 	const list = (await s.owner("GET", "/owner/mcp")).data;
-	assert.equal(list.url, `${BASE}/mcp`);
+	assert.equal(list.url, `${BASE}/admin/mcp`);
 	assert.equal(list.grants.length, 1);
 	assert.equal(list.grants[0].label, "mcp-claude");
 	assert.equal(list.grants[0].redirect_host, "claude.ai");
@@ -762,7 +762,7 @@ const cimdDoc = (over: any = {}) => ({ client_id: CIMD_ID, client_name: "CIMD Cl
 async function authorizeWith(s: any, clientId: string, extra: Record<string, string> = {}, ip?: string) {
 	if (!(await s.owner("GET", "/owner/pairing")).data.passwordSet) await s.owner("PUT", "/owner/pairing/password", await passwordRecord());
 	const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
-	const q = { response_type: "code", client_id: clientId, redirect_uri: CLAUDE_CB, state: "s1", code_challenge: await M.s256(verifier), code_challenge_method: "S256", ...extra };
+	const q = { response_type: "code", client_id: clientId, redirect_uri: CLAUDE_CB, state: "s1", code_challenge: await M.s256(verifier), code_challenge_method: "S256", scope: "inbox", ...extra };
 	return { verifier, q, ...(await s.consent(q, PASSWORD, "approve", ip)) };
 }
 
@@ -791,7 +791,7 @@ test("Client ID Metadata Documents: fetched, validated, cached; consent shows th
 	const s = setup(); t.after(s.restore);
 	s.cimd["/oauth/metadata.json"] = { body: cimdDoc(), headers: { "cache-control": "max-age=600" } };
 	const challenge = await M.s256(b64url(crypto.getRandomValues(new Uint8Array(32))));
-	const probe = new URLSearchParams({ response_type: "code", client_id: CIMD_ID, redirect_uri: CLAUDE_CB, state: "s1", code_challenge: challenge, code_challenge_method: "S256" });
+	const probe = new URLSearchParams({ response_type: "code", client_id: CIMD_ID, redirect_uri: CLAUDE_CB, state: "s1", code_challenge: challenge, code_challenge_method: "S256", scope: "inbox" });
 	const head = await s.call("HEAD", `/oauth/authorize?${probe}`);
 	assert.equal(head.status, 400);
 	assert.equal(head.text, "");
@@ -1475,7 +1475,7 @@ test("F5 regression: concurrent wrong approval passwords on /oauth/authorize can
 	const s = setup(); t.after(s.restore);
 	await s.owner("PUT", "/owner/pairing/password", await passwordRecord());
 	const client = (await s.register()).data;
-	const q = `response_type=code&client_id=${client.client_id}&redirect_uri=${encodeURIComponent(CLAUDE_CB)}&code_challenge=${await M.s256("verifier-f5-race-test-value-0001")}&code_challenge_method=S256&state=f5`;
+	const q = `response_type=code&client_id=${client.client_id}&redirect_uri=${encodeURIComponent(CLAUDE_CB)}&code_challenge=${await M.s256("verifier-f5-race-test-value-0001")}&code_challenge_method=S256&scope=inbox&state=f5`;
 	const page = await s.call("GET", `/oauth/authorize?${q}`, { ip: "192.0.2.90" });
 	const csrf = page.text.match(/name="csrf" value="([^"]+)"/)![1];
 	const fields: Record<string, string> = {};

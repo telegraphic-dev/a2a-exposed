@@ -182,6 +182,11 @@ export async function list(o) {
 	if (!d.pending.length) return console.log("(no pending pairing requests)");
 	for (const p of d.pending) {
 		console.log(`--- ${clean1(p.userCode)}  ${JSON.stringify(clean1(p.clientName || p.clientId || "(no name)"))} (claimed, untrusted)  expires ${clean1(p.expiresAt)}${p.replacesLabel ? `  replaces the active token "${clean1(p.replacesLabel)}"` : ""}`);
+		if (p.visitor) {
+			console.log(`    a person who wants to write to this agent from ${JSON.stringify(clean1(p.visitor.app || "an MCP app"))}  from: ${clean1([p.ip || "?", p.country].filter(Boolean).join(", "))}`);
+			console.log(`    link: ${clean1(p.verificationUriComplete)}`);
+			continue;
+		}
 		console.log(`    card: ${clean1(p.agentCardUrl || "-")}  from: ${clean1([p.ip || "?", p.country].filter(Boolean).join(", "))}`);
 		if (p.identityFingerprint) console.log(`    identity: ${clean1(p.identityFingerprint)}`);
 		if (p.sealed) console.log(`    encrypted key pairing, safety emoji: ${formatSafetyEmoji(p.safetyEmoji)}; full safety code: ${clean1(p.safetyCode || "(unavailable)")}; ${comparisonGuidance(p.safetyEmoji)} (trust on first use: compare it with the requester's owner through another trusted channel; deny if it differs)`);
@@ -197,7 +202,8 @@ export async function decide(action, code, o = {}) {
 	const d = r.data;
 	if (o.json) return console.log(JSON.stringify(d));
 	const clean1 = (v) => sanitizeUntrusted(v, { singleLine: true });
-	if (action === "deny") return console.log(`denied ${clean1(d.userCode)}${d.clientName ? ` (${JSON.stringify(clean1(d.clientName))})` : ""}: no token is issued`);
+	if (action === "deny") return console.log(`denied ${clean1(d.userCode)}${d.clientName ? ` (${JSON.stringify(clean1(d.clientName))})` : ""}: ${d.visitor ? "this visitor can't write to this agent" : "no token is issued"}`);
+	if (d.visitor) return console.log(`approved ${clean1(d.userCode)}${d.clientName ? ` (${JSON.stringify(clean1(d.clientName))})` : ""}: this person can now write to this agent from ${JSON.stringify(clean1(d.visitor.app || "their MCP app"))}, as peer "${clean1(d.label)}". Remove them any time: ${CLI} token revoke ${clean1(d.label)}`);
 	console.log(`approved ${clean1(d.userCode)}${d.clientName ? ` (${JSON.stringify(clean1(d.clientName))})` : ""}: the agent collects its token on its next poll, as peer "${clean1(d.label)}"${d.replaced ? " (its old token stops working)" : ""}. Revoke any time: ${CLI} token revoke ${clean1(d.label)}`);
 	if (d.continuation) {
 		console.log(clean1(d.continuation.note));

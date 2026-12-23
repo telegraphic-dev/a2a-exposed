@@ -24,7 +24,7 @@ const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 /** Each Claude Code routine fire is a new cloud session: a 2xx only means a session started. */
 export const CLAUDE_CODE_NOTE = [
 	"note (claude-code): each fire starts a NEW cloud session, which sees only what the routine provides.",
-	"  Simplest: add this A2A endpoint as a connector at claude.ai/settings/connectors (URL: <your Worker URL>/mcp, approve with",
+	"  Simplest: add this A2A endpoint as a connector at claude.ai/settings/connectors (URL: <your Worker URL>/admin/mcp, approve with",
 	"  your approval password) and keep it enabled on the routine; the session then uses its tools, no CLI or token needed.",
 	"  Without the connector (CLI fallback), check that",
 	"  - the repo with the committed skills (.claude/skills/) is a routine source and the skills are on its default branch,",
@@ -55,7 +55,7 @@ const DEPLOY_KEYS = [
 	"A2A_PROVIDER_ORGANIZATION", "A2A_PROVIDER_URL", "A2A_DOCUMENTATION_URL", "A2A_AGENT_ICON_URL", "A2A_DISCOVERY_DOCS_ORIGIN", "A2A_ROBOTS_POLICY", "A2A_CONTENT_SIGNAL", "A2A_SKILLS_BASE_URL",
 	"A2A_HTTP_RELAY", "A2A_WAKE_RELAY", "WAKE_TRANSPORT", "WAKE_PRESET", "WAKE_AGENT_ID", "WAKE_KEY_HEADER", "WAKE_KEY_PREFIX", "WAKE_BODY_TEMPLATE", "WAKE_CLI_COMMAND",
 	"WAKE_DEBOUNCE_SECONDS", "WAKE_BUSY_SECONDS", "WAKE_MAX_PER_HOUR", "WAKE_ROUTING", "A2A_MAX_BODY", "A2A_RATE_PER_MIN", "A2A_ENABLE_CRON",
-	"A2A_WORKERS_DEV_SUBDOMAIN", "A2A_RETIRED_HOSTNAMES", "PAIRING_APPROVAL", "A2A_PBKDF2_ITERATIONS", "A2A_WORKERS_LOGS", "A2A_MCP",
+	"A2A_WORKERS_DEV_SUBDOMAIN", "A2A_RETIRED_HOSTNAMES", "PAIRING_APPROVAL", "A2A_PBKDF2_ITERATIONS", "A2A_WORKERS_LOGS", "A2A_MCP", "A2A_MCP_VISITORS",
 	"A2A_UPSTREAM_URL", "A2A_UPSTREAM_CARD_URL",
 	"APPROVAL_OIDC_ISSUER", "APPROVAL_OIDC_CLIENT_ID", "APPROVAL_OIDC_ALLOWED_SUBJECTS", "APPROVAL_METHODS",
 	"MANAGE_URL", "EVENT_URL", "MESSAGE_EVENT_URL", "MESSAGE_EVENT_INGRESS_ORIGIN",
@@ -69,7 +69,7 @@ const FLAG_KEYS = {
 	preset: "WAKE_PRESET", "agent-id": "WAKE_AGENT_ID", "key-header": "WAKE_KEY_HEADER", "key-prefix": "WAKE_KEY_PREFIX",
 	"body-template": "WAKE_BODY_TEMPLATE", "cli-command": "WAKE_CLI_COMMAND", debounce: "WAKE_DEBOUNCE_SECONDS", busy: "WAKE_BUSY_SECONDS", "max-per-hour": "WAKE_MAX_PER_HOUR",
 	"wake-routing": "WAKE_ROUTING",
-	"pairing-approval": "PAIRING_APPROVAL", "pbkdf2-iterations": "A2A_PBKDF2_ITERATIONS", "workers-logs": "A2A_WORKERS_LOGS", mcp: "A2A_MCP",
+	"pairing-approval": "PAIRING_APPROVAL", "pbkdf2-iterations": "A2A_PBKDF2_ITERATIONS", "workers-logs": "A2A_WORKERS_LOGS", mcp: "A2A_MCP", "mcp-visitors": "A2A_MCP_VISITORS",
 	upstream: "A2A_UPSTREAM_URL", "upstream-card-url": "A2A_UPSTREAM_CARD_URL",
 	"manage-url": "MANAGE_URL", "event-url": "EVENT_URL",
 };
@@ -271,9 +271,11 @@ function applyFlags(o, { persist = true } = {}) {
 		upd.A2A_PBKDF2_ITERATIONS = String(n);
 	}
 	if (upd.A2A_MCP !== undefined) {
-		if (!["on", "off"].includes(upd.A2A_MCP)) die("--mcp must be on or off (the remote MCP server at /mcp that Claude and other MCP clients add as a connector; default on)");
+		if (!["on", "off"].includes(upd.A2A_MCP)) die("--mcp must be on or off (the remote MCP server that Claude and other MCP clients add as a connector: your inbox at /admin/mcp, visitor chat at /mcp; default on)");
 		upd.A2A_MCP = upd.A2A_MCP === "off" ? "off" : null;
 	}
+	if (upd.A2A_MCP_VISITORS !== undefined && !["ask", "open", "off"].includes(upd.A2A_MCP_VISITORS))
+		die("--mcp-visitors must be ask, open or off (who may write to this agent from an MCP app at /mcp; default ask: you approve each visitor once)");
 	if (upd.A2A_WORKERS_LOGS !== undefined) {
 		if (!["on", "off"].includes(upd.A2A_WORKERS_LOGS)) die("--workers-logs must be on or off (Cloudflare Workers Logs: persisted, searchable Worker logs; query strings redacted)");
 		upd.A2A_WORKERS_LOGS = upd.A2A_WORKERS_LOGS === "on" ? "1" : null;

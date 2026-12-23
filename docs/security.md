@@ -87,6 +87,10 @@ A wake carries metadata, a hint command, and at most a 300-character preview. `o
 
 ## MCP clients
 
+An owner sign-in (scope `inbox`) and a visitor sign-in (scope `chat`) are separate. A visitor's token opens only `send` and `check_reply` at `/mcp`, reads only that visitor's own conversations, and gets 403 at `/admin/mcp`. A visitor is a peer with its own label, so per-peer isolation, wake rules and revocation apply. By default the owner approves each one before anything they write is stored. The name a visitor types is a claim, and with `--mcp-visitors open` on a self-hosted Worker nothing stops a removed visitor from connecting again. See [Visitor chat](mcp.md#visitor-chat).
+
+For the owner's connectors:
+
 MCP access tokens (`a2amcp_`) and refresh tokens are stored hashed, separate from peer tokens and the owner token. They are accepted only in the `Authorization` header. The tools reach `inbox`, reply, send, read-only listings, and `send_feedback`. They cannot mint peer tokens or approve pairing. Every outbound MCP peer card fetch and RPC (`send`, `poll_outbound`, `cancel_outbound`, `wait_outbound`) goes through the checked peer transport so outbound peer credentials are sent only to the paired origin with DNS checking, IP pinning, and redirects refused. Registration and consent rules are in [MCP](mcp.md).
 
 The hosted connector at https://a2a.exposed/mcp signs in as the owner. The owner token stays on the A2A endpoint. Send, reply, and mark working from that connector run as an owner call on the A2A endpoint. The peer token stays there. Claude Code cloud sessions use the [hosted connector](mcp.md#hosted-connector).

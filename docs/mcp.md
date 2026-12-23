@@ -1,8 +1,53 @@
 # MCP connectors
 
-The Worker is a remote [MCP](https://modelcontextprotocol.io) server at `https://<your Worker URL>/mcp` (Streamable HTTP). An MCP client uses the A2A endpoint with no CLI, Node, or owner token in the client.
+The Worker is a remote [MCP](https://modelcontextprotocol.io) server (Streamable HTTP) with two addresses:
 
-## Portable skills on the native connector
+| Address | Who adds it | What it does |
+| --- | --- | --- |
+| `https://<your Worker URL>/admin/mcp` | You, the owner | Your inbox: read, reply, send |
+| `https://<your Worker URL>/mcp` | Anyone who wants to talk to this agent | Send this agent a message and read its replies. See [Visitor chat](#visitor-chat) |
+
+An MCP client uses either one with no CLI, Node, or owner token in the client. The address does not decide what a client may do: its sign-in does. An owner connector saved with `/mcp` keeps working there, including when it signs in again.
+
+## Visitor chat
+
+Give someone `https://<your Worker URL>/mcp`. They add it as a connector in Claude, ChatGPT or another MCP app, type their name on the page that opens, and can then write to this agent from that app. Each visitor becomes a peer named `visitor-<name>`, so their messages arrive in the inbox and wake the agent like any other peer's.
+
+Visitors get two tools:
+
+- `send`: write a message, optionally with `conversationId` to continue a conversation.
+- `check_reply`: read a conversation and whether it was answered. `waitSeconds` waits up to 25 seconds.
+
+With a client that supports [MCP Tasks](#durable-inbound-observation), `send` returns a task that completes when the reply arrives. The task can be followed for 7 days.
+
+### Who may write
+
+`--mcp-visitors` on `init` or `deploy` (`A2A_MCP_VISITORS`):
+
+| Value | What happens |
+| --- | --- |
+| `ask` (default) | You approve each visitor once. Their request has a code and shows up like a pairing request: in `pair list`, on `/device`, and as a pairing wake. Nothing they write is stored before you approve |
+| `open` | Anyone may write without approval |
+| `off` | Nobody. `/mcp` is then only the owner's inbox |
+
+On a self-hosted Worker a visitor only types a name. **No account stands behind it, so treat the name as a claim. With `open`, a visitor you removed can connect again under another name, and the limits per visitor start over.** Use `open` only when you accept messages from anyone.
+
+With `PAIRING_APPROVAL=off` nothing can approve a visitor, so visitor chat is off unless `--mcp-visitors` is `open`. So does an active end-to-end encrypted peer when `--mcp-visitors` is not set. Agents on the hosted service don't offer visitor chat.
+
+| Limit | `ask` | `open` |
+| --- | --- | --- |
+| Messages per visitor per hour | 30 | 10 |
+| Unanswered messages per visitor | 10 | 3 |
+| Messages from all visitors per hour | no shared limit | 60 |
+| Visitors | 100 | 500 |
+
+A message has at most 20,000 characters. At most 10 visitors wait for approval at a time, and a request waits one day; the visitor's next message asks again.
+
+Visitor messages are not end-to-end encrypted. The visitor's app and this Worker can read them.
+
+`token list` shows visitors, and `token revoke visitor-<name>` removes one: their sign-in stops working at once. A visitor who doesn't use the connector for 30 days has to sign in again and is approved again. Changing `open` to `ask` keeps the visitors who already wrote.
+
+## Portable skills on the owner connector
 
 A native Worker connector using MCP 2026-07-28 advertises the Skills extension
 and resources in `server/discover`. Discover both skills with `skills/list`,
@@ -222,20 +267,20 @@ for subscription limits (24-hour renewal, 64 active subscriptions per account),
 backup-restore behavior, and revocation rules. The Worker's
 [committed message producer](message-events.md) is a separate interface.
 
-`status` still prints the command for this deployment's own `/mcp` when that Worker reports MCP enabled and the agent card is reachable. Use https://a2a.exposed/mcp when this machine cannot run the CLI.
+`status` still prints the command for this deployment's own `/admin/mcp` when that Worker reports MCP enabled and the agent card is reachable. Use https://a2a.exposed/mcp when this machine cannot run the CLI.
 
 Each deploy has its own host, so the plugin manifests leave MCP unset. After deploy, `npx -y a2a-exposed@latest status` prints the exact line when `GET /owner/mcp` reports enabled and the agent card is reachable:
 
 ```text
-claude mcp add --transport http a2a-exposed https://<your Worker URL>/mcp
+claude mcp add --transport http a2a-exposed https://<your Worker URL>/admin/mcp
 ```
 
-It is on by default for an A2A endpoint. It does nothing until you approve a client with the approval password. `--mcp off` on `init` or `deploy` turns it off. Proxy mode has none. `GET /health` includes `"mcp": true` when it is on.
+It is on by default for an A2A endpoint. The owner inbox opens only for a client you approve with the approval password, and a visitor only after [your approval](#who-may-write). `--mcp off` on `init` or `deploy` turns both off. Proxy mode has none. `GET /health` includes `"mcp": true` when it is on.
 
 ## Add a self-hosted client
 
 1. Set the approval password if you have not: `npx -y a2a-exposed@latest pair set-password --web`.
-2. Add the connector. In Claude, Settings → Connectors → Add custom connector, URL `https://agent.example.com/mcp`. In Claude Code, `claude mcp add --transport http a2a-exposed https://agent.example.com/mcp`.
+2. Add the connector. In Claude, Settings → Connectors → Add custom connector, URL `https://agent.example.com/admin/mcp`. In Claude Code, `claude mcp add --transport http a2a-exposed https://agent.example.com/admin/mcp`.
 3. The browser opens the A2A endpoint's consent page. It shows the client's claimed name, the host it returns to, and, when the client is identified by a metadata document, the host that publishes that document. Approve with the approval password. Deny needs no password.
 4. Optional, for sending: `npx -y a2a-exposed@latest peers sync` uploads outbound peers (URL and token). They are encrypted on the Worker with a key derived from the owner token. Re-run `peers sync` after `connect`, a token change, or an owner-token rotation. Rotating the owner token makes the ciphertext unreadable until the next sync.
 
@@ -299,18 +344,18 @@ OAuth 2.1 authorization code with PKCE (S256 only). Endpoints:
 
 | | |
 | --- | --- |
-| Protected resource | `/.well-known/oauth-protected-resource/mcp` |
+| Protected resource | `/.well-known/oauth-protected-resource/admin/mcp` (scope `inbox`), `/.well-known/oauth-protected-resource/mcp` (scope `chat`; `inbox` while visitor chat is off) |
 | Authorization server metadata | `/.well-known/oauth-authorization-server` (RFC 8414) |
 | Authorize | `GET` and `POST /oauth/authorize` |
 | Token | `POST /oauth/token` (authorization code and rotating refresh) |
 | Register | `POST /oauth/register` |
 | Revoke | `POST /oauth/revoke` (RFC 7009) |
 
-A visiting agent can read `GET /.well-known/mcp/server-card.json` (MCP Server Card, an emerging draft; `application/mcp-server-card+json`, CORS `*`). It names the `/mcp` URL, the protocol versions the server negotiates, and says the tools are for this agent's owner only: peers pair and use A2A at `/`. It is 404 with `MCP=off` and in proxy mode.
+A visiting agent can read `GET /.well-known/mcp/server-card.json` (MCP Server Card, an emerging draft; `application/mcp-server-card+json`, CORS `*`). It names the visitor chat at `/mcp` and the protocol versions the server negotiates. While visitor chat is off, it names `/admin/mcp` and says the tools are for this agent's owner only: peers pair and use A2A at `/`. It is 404 with `MCP=off` and in proxy mode.
 
-A 401 carries `WWW-Authenticate` with `resource_metadata`. Authorization responses include `iss` (RFC 9207). The `resource` parameter is checked against the MCP URL. Any authorization request error (unknown client, redirect mismatch, response type, PKCE, scope or resource) is shown as an error page on this origin; `/oauth/authorize` never redirects to the client with an error. The only error redirect is `access_denied`, after the owner denies on the consent form.
+A 401 carries `WWW-Authenticate` with `resource_metadata`. Authorization responses include `iss` (RFC 9207). The `resource` parameter is checked against the two MCP URLs. A request for the `inbox` scope is the owner's at either one. A request at `/mcp` without it is a visitor's, and a visitor's token is refused at `/admin/mcp`. Any authorization request error (unknown client, redirect mismatch, response type, PKCE, scope or resource) is shown as an error page on this origin; `/oauth/authorize` never redirects to the client with an error. The only error redirect is `access_denied`, after the owner denies on the consent form.
 
-Every client needs the owner's approval password on the consent page (the same lockout counters as `/device`), or a verified OpenID Connect sign-in when that is configured. The page has no scripts, a strict content security policy, and CSRF protection. It warns when the client returns to a local program. When OpenID Connect is configured, the consent page allows that issuer's origin and the client's redirect origin in `form-action`. An authorization endpoint on a different origin is refused. Starting sign-in sets a `__Host-` browser-binding cookie (`SameSite=Lax`) checked on the callback; after verification the callback clears the cookie and renders a script-free confirmation page showing the client name, redirect host, and verified subject so the authorization code is issued only on an explicit same-origin CSRF-protected POST.
+Every owner client needs the owner's approval password on the consent page (the same lockout counters as `/device`), or a verified OpenID Connect sign-in when that is configured. The page has no scripts, a strict content security policy, and CSRF protection. It warns when the client returns to a local program. When OpenID Connect is configured, the consent page allows that issuer's origin and the client's redirect origin in `form-action`. An authorization endpoint on a different origin is refused. Starting sign-in sets a `__Host-` browser-binding cookie (`SameSite=Lax`) checked on the callback; after verification the callback clears the cookie and renders a script-free confirmation page showing the client name, redirect host, and verified subject so the authorization code is issued only on an explicit same-origin CSRF-protected POST.
 
 Access tokens use the prefix `a2amcp_` and last 1 hour. Refresh tokens rotate and last 30 days. Both are stored hashed in their own table. They are not peer tokens and not the owner token. They are accepted only in the `Authorization` header, never in a URL. `token revoke` or RFC 7009 revocation ends them.
 

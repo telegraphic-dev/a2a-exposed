@@ -5,7 +5,7 @@ This page tracks what an owner or agent can do on each a2a.exposed surface, so t
 - **CLI**: `npx -y a2a-exposed@latest <command>`, including the local stdio `a2a-exposed mcp`.
 - **Skill guidance**: what `skills/a2a-exposed` and `skills/a2a-exposed-setup` tell an agent to do.
 - **Hosted MCP**: `https://a2a.exposed/mcp`, the account-level connector for hosted agents.
-- **Self-hosted MCP**: a self-hosted Worker's own `/mcp`, owner-only.
+- **Self-hosted MCP**: a self-hosted Worker's own `/admin/mcp`, owner-only. Its `/mcp` is for visitors, who get only `send` and `check_reply` ([Visitor chat](mcp.md#visitor-chat)).
 - **Web dashboard**: the hosted owner app at `https://a2a.exposed/app`, plus the Worker's own owner pages (`/device`, `/device/setup`, the MCP consent page at `/oauth/authorize`).
 
 **Reflects:** a2a-exposed **v0.8.62**, checked 2026-11-15. The hosted column reflects the site pin at OSS **0.8.61**. Hosted MCP cells come from the live tool list of a signed-in hosted connection. Hosted `/app` dashboard cells were confirmed in a signed-in staging check on 2026-11-16, except the safety-code display and message-log paging, which stay marked *(unverified-live)* (see those rows for why). Linked Worker pages were not part of that tour and stay marked where they already were.
@@ -23,7 +23,7 @@ This page tracks what an owner or agent can do on each a2a.exposed surface, so t
 
 ## Matrix
 
-| Capability | CLI (`a2a-exposed`) | Skill guidance | Hosted MCP (`a2a.exposed/mcp`) | Self-hosted MCP (Worker `/mcp`) | Web dashboard (hosted `/app` + Worker pages) |
+| Capability | CLI (`a2a-exposed`) | Skill guidance | Hosted MCP (`a2a.exposed/mcp`) | Self-hosted MCP (Worker `/admin/mcp`) | Web dashboard (hosted `/app` + Worker pages) |
 | --- | --- | --- | --- | --- | --- |
 | Durable inbound observation | Current snapshot with `show` | `wait_task` guidance | Requires separate released OSS pin | `wait_task`; Tasks V2 polling when negotiated | Current task view |
 | Portable Skills extension and verified resource files | no: local stdio retains its tool interface | yes: operating skill links the companion and separate approval | no: separate released-pin integration | yes: MCP 2026-07-28 `skills/list`, `skills/get`, `resources/read`; OAuth and rate limits apply | n/a: host approves each skill |
@@ -76,7 +76,9 @@ This page tracks what an owner or agent can do on each a2a.exposed surface, so t
 | **Tokens** | | | | | |
 | Owner token rotation | partial: self-host `init --rotate-owner-token`; a hosted config refuses it and points to the dashboard or MCP `rotate_owner_token` ([#461](https://github.com/telegraphic-dev/a2a-exposed/issues/461)) | yes: setup `SKILL.md:107` | yes: `rotate_owner_token`, shown only on the confirm page  | no (by design) | yes: Advanced > Rotate owner token; linked Worker |
 | Manual peer token issue / rotate | yes: `token issue / rotate` (`main.mjs:754`) | yes: `references/tokens.md` | no (by design: shown-once secret) | no (by design) | no |
-| MCP client grants (list / revoke) | yes: `token list` shows `mcp-*`; `token revoke mcp-<client>` | partial: `docs/mcp.md:134` only | n/a | n/a | yes: hosted Connected clients |
+| MCP client grants (list / revoke) | yes: `token list` shows `mcp-*`; `token revoke mcp-<client>` | partial: `docs/mcp.md` only | n/a | n/a | yes: hosted Connected clients |
+| Who may write over MCP (visitor chat policy) | yes: `init` / `deploy` `--mcp-visitors ask\|open\|off` | partial: `docs/mcp.md` only | no: not offered for hosted agents | no (by design): connectors change no settings | no |
+| Visitors (approve, list, remove) | yes: `pair list`, `pair approve / deny`, `token list`, `token revoke visitor-<name>` | partial: `docs/mcp.md` only | no: not offered for hosted agents | partial: `pairing_requests` and `list_peers` show them; approving is owner-only | Worker `/device` |
 | **Export and backup** | | | | | |
 | Export / backup | yes: `export [--sql]` full dump (`main.mjs:753`, `commands.mjs:516`) | yes: `references/troubleshooting.md:39` | no | no | yes: hosted redacted "Download SQL"; linked Worker backup *(unverified-live)*; restore: nowhere |
 | **Self-host** | | | | | |
