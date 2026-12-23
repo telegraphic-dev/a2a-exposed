@@ -1,0 +1,43 @@
+.cursor-plugin/plugin.json
+  s_02440e865ab246::t_e3c0886dd66613 4
+skills/a2a-exposed-setup/SKILL.md
+  s_02440e865ab246::t_e3c0886dd66613 7
+encryption/package.json
+  s_02440e865ab246::t_e3c0886dd66613 3
+.grok-plugin/plugin.json
+  s_02440e865ab246::t_e3c0886dd66613 3
+cli/package.json
+  s_02440e865ab246::t_e3c0886dd66613 3
+.claude-plugin/marketplace.json
+  s_02440e865ab246::t_e3c0886dd66613 13
+skills/a2a-exposed/SKILL.md
+  s_02440e865ab246::t_e3c0886dd66613 9
+.claude-plugin/plugin.json
+  s_02440e865ab246::t_e3c0886dd66613 3
+plugin.json
+  s_02440e865ab246::t_e3c0886dd66613 4
+worker/src/version.ts
+  s_02440e865ab246::t_e3c0886dd66613 2
+worker/src/skills-index.ts
+  s_02440e865ab246::t_e3c0886dd66613 7,12
+package.json
+  s_02440e865ab246::t_e3c0886dd66613 3
+encryption/package-lock.json
+  s_02440e865ab246::t_4ae78a4ea35d82 3,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b51369b9211809ba9c93a8177943811100899a9a",
+  "prompts": {},
+  "sessions": {
+    "s_02440e865ab246": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29bbd-9427-7990-81ce-6016940f2dbc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
