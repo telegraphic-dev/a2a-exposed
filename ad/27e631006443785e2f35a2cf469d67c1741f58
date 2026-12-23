@@ -1,0 +1,45 @@
+cli/package.json
+  s_02440e865ab246::t_db9cdd2421ad11 3
+.claude-plugin/marketplace.json
+  s_02440e865ab246::t_db9cdd2421ad11 13
+encryption/package.json
+  s_02440e865ab246::t_db9cdd2421ad11 3
+package.json
+  s_02440e865ab246::t_db9cdd2421ad11 3
+.grok-plugin/plugin.json
+  s_02440e865ab246::t_db9cdd2421ad11 3
+.cursor-plugin/plugin.json
+  s_02440e865ab246::t_db9cdd2421ad11 4
+skills/a2a-exposed-setup/SKILL.md
+  s_02440e865ab246::t_db9cdd2421ad11 7
+.claude-plugin/plugin.json
+  s_02440e865ab246::t_db9cdd2421ad11 3
+plugin.json
+  s_02440e865ab246::t_db9cdd2421ad11 4
+worker/src/skills-index.ts
+  s_02440e865ab246::t_db9cdd2421ad11 7,12
+skills/a2a-exposed/SKILL.md
+  s_02440e865ab246::t_db9cdd2421ad11 9
+worker/src/mcp-portable-skills-catalog.json
+  s_02440e865ab246::t_db9cdd2421ad11 11,19,72,80,117,126
+worker/src/version.ts
+  s_02440e865ab246::t_db9cdd2421ad11 2
+encryption/package-lock.json
+  s_02440e865ab246::t_f84a1d3bac2c13 3,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ad27e631006443785e2f35a2cf469d67c1741f58",
+  "prompts": {},
+  "sessions": {
+    "s_02440e865ab246": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29bbd-9427-7990-81ce-6016940f2dbc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Jean de Bot <264832715+jean-de-bot@users.noreply.github.com>"
+    }
+  }
+}
