@@ -1,3 +1,4 @@
+import m0031 from "../../../worker/migrations/0031_visitor_accounts.sql?raw";
 import m0030 from "../../../worker/migrations/0030_mcp_visitors.sql?raw";
 import m0029 from "../../../worker/migrations/0029_oidc_binding.sql?raw";
 import m0028 from "../../../worker/migrations/0028_task_reply_events.sql?raw";
@@ -66,4 +67,5 @@ export const INBOX_MIGRATIONS: InboxMigration[] = [
 	{ name: "0028_task_reply_events.sql", sql: m0028 },
 	{ name: "0029_oidc_binding.sql", sql: m0029 },
 	{ name: "0030_mcp_visitors.sql", sql: m0030 },
+	{ name: "0031_visitor_accounts.sql", sql: m0031 },
 ];

@@ -87,7 +87,7 @@ A wake carries metadata, a hint command, and at most a 300-character preview. `o
 
 ## MCP clients
 
-An owner sign-in (scope `inbox`) and a visitor sign-in (scope `chat`) are separate. A visitor's token opens only `send` and `check_reply` at `/mcp`, reads only that visitor's own conversations, and gets 403 at `/admin/mcp`. A visitor is a peer with its own label, so per-peer isolation, wake rules and revocation apply. By default the owner approves each one before anything they write is stored. The name a visitor types is a claim, and with `--mcp-visitors open` on a self-hosted Worker nothing stops a removed visitor from connecting again. See [Visitor chat](mcp.md#visitor-chat).
+An owner sign-in (scope `inbox`) and a visitor sign-in (scope `chat`) are separate. A visitor's token opens only `send` and `check_reply` at `/mcp`, reads only that visitor's own conversations, and gets 403 at `/admin/mcp`. A visitor is a peer with its own label, so per-peer isolation, wake rules and revocation apply. By default the owner approves each one before anything they write is stored. The name a visitor types is a claim, and with `--mcp-visitors open` on a self-hosted Worker nothing stops a removed visitor from connecting again. On the hosted service a visitor signs in with an account, so a removed one stays out. Their ID token carries a pseudonym instead of the account id, and it can never approve a pairing or open the inbox. See [Visitor chat](mcp.md#visitor-chat).
 
 For the owner's connectors:
 

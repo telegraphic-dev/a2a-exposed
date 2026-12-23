@@ -17,7 +17,7 @@ export const EXPORT_TABLES = [
 	"peers", "tasks", "messages", "history", "outbound", "wakes",
 	"rate", "wake_budget", "device_requests", "pairing_rate", "settings",
 	"facade_owners", "oauth_clients", "oauth_codes", "mcp_grants",
-	"outbound_peers", "oauth_client_metadata", "oidc_txns", "oidc_confirmations", "conversation_owners", "reply_deliveries",
+	"outbound_peers", "oauth_client_metadata", "oidc_txns", "oidc_confirmations", "visitor_accounts", "conversation_owners", "reply_deliveries",
 	"peer_wake_batch", "wake_routing", "wake_dedup", "message_claims", "wake_receipts", "outbound_pairings",
 ] as const;
 
@@ -95,12 +95,12 @@ export async function exportRows(db: SqlDb, now = new Date()): Promise<ExportFil
 }
 
 /** Live-credential tables. A dashboard SQL copy skips them so the script does not delete rows it does not return. */
-export const REDACTED_SQL_SKIP = ["oauth_codes", "oidc_txns", "oidc_confirmations", "outbound_pairings"] as const;
+export const REDACTED_SQL_SKIP = ["oauth_codes", "oidc_txns", "oidc_confirmations", "outbound_pairings", "visitor_accounts"] as const;
 
 const OMIT_COLUMNS: Record<string, readonly string[]> = {
 	tasks: ["push_configs_json"],
 	outbound: ["push_token_hash"],
-	mcp_grants: ["access_hash", "refresh_hash", "peer_hash", "visitor_ip", "visitor_country"],
+	mcp_grants: ["access_hash", "refresh_hash", "peer_hash", "visitor_ip", "visitor_country", "visitor_subject"],
 	outbound_peers: ["token_enc"],
 	peers: ["token_enc", "peer_trust_source"],
 	device_requests: ["replaces_hash", "ip", "country", "peer_trust_source", "peer_trust_proof"],
@@ -124,9 +124,9 @@ function placeholder(table: string, row: Record<string, unknown>, index: number)
 
 /**
  * A copy of `file` safe to show on the dashboard.
- * Nullable credential columns are removed, including `device_requests.replaces_hash` (the hash of the token a re-pair would replace), `mcp_grants.peer_hash`, and the requester's address (`ip` and `country` of `device_requests`, `visitor_ip` and `visitor_country` of `mcp_grants`).
+ * Nullable credential columns are removed, including `device_requests.replaces_hash` (the hash of the token a re-pair would replace), `mcp_grants.peer_hash`, and the requester's address (`ip` and `country` of `device_requests`, `visitor_ip` and `visitor_country` of `mcp_grants`), and the visitor account pseudonym.
  * `peers.token_hash` and `device_requests.device_hash` are NOT NULL, so they become `redacted:…` (not the hash, and not a token that authenticates).
- * `oauth_codes`, `oidc_txns`, `oidc_confirmations` and `outbound_pairings` (a sealed pending device code) are emptied. The approval-password row and the password-setup row (its value is the hash of the live setup token) are removed.
+ * `oauth_codes`, `oidc_txns`, `oidc_confirmations`, `visitor_accounts` and `outbound_pairings` (a sealed pending device code) are emptied. The approval-password row and the password-setup row (its value is the hash of the live setup token) are removed.
  * Token-shaped text, including a hosted owner token (`a2aot_`), is scrubbed. The input is not changed: the CLI dump stays complete.
  */
 export function redactExport(file: ExportFile): ExportFile {

@@ -881,17 +881,20 @@ function inboxCard(ctx: TenantContext): Json {
 const proxyMode = (ctx: TenantContext) => !!(ctx.UPSTREAM_URL || "").trim();
 const mcpOn = (ctx: TenantContext) => M.mcpEnabled(ctx.MCP, proxyMode(ctx));
 
-/** Who may chat at /mcp. Off: /mcp is the owner's inbox, like /admin/mcp. A hosted agent has no visitor chat, because
- *  its visitors must sign in with an account and this sign-in only takes a typed name. */
+/** Visitors of a hosted agent sign in with an account. A self-hosted Worker has no accounts, so a visitor types a name. */
+const visitorAccounts = (ctx: TenantContext) => ctx.mode === "host";
+
+/** Who may chat at /mcp. Off: /mcp is the owner's inbox, like /admin/mcp. */
 async function visitorPolicy(ctx: TenantContext): Promise<V.VisitorPolicy> {
-	if (!mcpOn(ctx) || ctx.mode === "host") return "off";
+	if (!mcpOn(ctx)) return "off";
+	if (visitorAccounts(ctx) && !(ctx.gates.visitorSignIn && O.approvalPolicy(ctx.gates.approvalOidc).oidc)) return "off";
 	const set = V.visitorPolicyOf(ctx.MCP_VISITORS);
 	if (set === "open" || set === "off") return set;
 	if (!pairingOn(ctx)) return "off"; // nothing could approve a request
 	if (set) return set;
 	// an owner who pairs with encryption keys did not ask for a channel the server can read
 	const sealed = await ctx.DB.prepare("SELECT 1 FROM peers WHERE sealed_requester IS NOT NULL AND revoked_at IS NULL LIMIT 1").first();
-	return sealed ? "off" : V.defaultPolicy({ person: Person.isPerson(ctx.AGENT_KIND), accounts: false });
+	return sealed ? "off" : V.defaultPolicy({ person: Person.isPerson(ctx.AGENT_KIND), accounts: visitorAccounts(ctx) });
 }
 const DEFAULT_DESCRIPTION = "An AI agent reachable over A2A through a public façade.";
 
@@ -3857,7 +3860,11 @@ async function decide(ctx: TenantContext, ectx: ExecutionContext, code: string, 
 		return { ok: false, error: `this agent already has ${V.messageLimits("ask").maxVisitors} visitors. Remove one first: ${cliCommand(ctx)} token list, then token revoke <label>.` };
 	}
 	// Too many wrong passwords is not the owner's answer: that visitor may ask again.
-	if (visitor && !approve && by !== "lockout") await ctx.DB.prepare("UPDATE mcp_grants SET visitor_denied_at = ? WHERE label = ?").bind(A.nowIso(), visitor.label).run();
+	if (visitor && !approve && by !== "lockout") {
+		const at = A.nowIso();
+		await ctx.DB.prepare("UPDATE mcp_grants SET visitor_denied_at = ? WHERE label = ?").bind(at, visitor.label).run();
+		if (visitor.visitor_subject) await ctx.DB.prepare("INSERT INTO visitor_accounts (subject, denied_at) VALUES (?, ?) ON CONFLICT(subject) DO UPDATE SET denied_at = excluded.denied_at").bind(visitor.visitor_subject, at).run();
+	}
 	log(approve ? "pairing_approved" : "pairing_denied", { userCode: P.formatUserCode(code), by, label, ...(peerTrust ? { peerTrust } : {}), ...(replacing ? { replaces: label } : {}) });
 	publishPairingEvent(ctx, ectx, { type: "pairing_decided", requestId: String(r.device_hash), code: P.formatUserCode(code),
 		name: r.client_name || "", alias: r.visitor_app || r.client_id || "", ip: r.ip || "", country: r.country || "",
@@ -3916,6 +3923,7 @@ const pageRequest = (r: Json): P.PageRequest => ({ userCode: r.user_code, client
 /** The label approval will assign: the live token being replaced, otherwise the next free label. */
 async function withTokenLabel(ctx: TenantContext, r: Json): Promise<P.PageRequest> {
 	const base = pageRequest(r);
+	if (r.visitor_grant && visitorAccounts(ctx)) base.visitorAccount = O.approvalPolicy(ctx.gates.approvalOidc).label;
 	const identityFingerprint = r.identity_key ? await A.fingerprint(String(r.identity_key)) : null;
 	if (identityFingerprint) base.identityFingerprint = identityFingerprint;
 	if (r.sealed_requester) base.sealed = { safetyCode: await SealedKeys.requestSafetyCode(r), safetyEmoji: await SealedKeys.requestSafetyEmoji(r) };
@@ -4299,7 +4307,7 @@ async function ownerPairing(req: Request, ctx: TenantContext, ectx: ExecutionCon
 			pending: await Promise.all(pending.map(async (r) => ({ userCode: P.formatUserCode(r.user_code), clientName: r.client_name, clientId: r.client_id,
 				agentCardUrl: r.agent_card_url, ip: r.ip, country: r.country, createdAt: new Date(r.created_ms).toISOString(),
 				expiresAt: new Date(r.expires_ms).toISOString(), verificationUriComplete: `${oauthUrls(ctx).page}?user_code=${P.formatUserCode(r.user_code)}`,
-				replacesLabel: r.replaces_label || null, ...(r.visitor_grant ? { visitor: { app: r.visitor_app } } : {}),
+				replacesLabel: r.replaces_label || null, ...(r.visitor_grant ? { visitor: { app: r.visitor_app, ...(visitorAccounts(ctx) ? { signedIn: true } : {}) } } : {}),
 				...(ctx.pairingTrustEnabled ? { trustOptions: r.visitor_grant || r.replaces_label || ctx.mode !== "host" ? ["untrusted"] : await checkOwner(r.peer_trust_source) ? [...OWNER_TRUST_OPTIONS, "owned"] : OWNER_TRUST_OPTIONS } : {}),
 				...(r.identity_key ? { identityFingerprint: await A.fingerprint(String(r.identity_key)) } : {}),
 				// public-only: a key pairing is flagged with its safety code; bundles and keys are never listed here
@@ -4858,29 +4866,50 @@ async function authorizePage(req: Request, ctx: TenantContext, url: URL, head = 
 	return issued.response;
 }
 
+/** The same connection, asking for the owner's inbox. */
+const ownerSignInUrl = (ctx: TenantContext, params: Record<string, string>) => `${oauthUrls(ctx).authorize}?${new URLSearchParams({ ...params, scope: M.SCOPE })}`;
+
 /** The chat half of /oauth/authorize. Signing in only names the visitor; whether they may write is the owner's policy. */
 async function visitorAuthorize(req: Request, ctx: TenantContext, url: URL, c: AuthzCheck, o: { ip: string; form: Record<string, string>; csrf: string; fresh: boolean; page: (status: number, body: string, formOrigins?: string[]) => Response }): Promise<Response> {
 	const u = oauthUrls(ctx), policy = await visitorPolicy(ctx), name = P.cleanText(o.form.visitor_name);
-	const show = (status: number, text = "") => o.page(status, V.visitorBody({ agentName: ctx.AGENT_NAME || "this agent", person: Person.isPerson(ctx.AGENT_KIND),
+	const accounts = visitorAccounts(ctx), signedIn = accounts && o.form.decision === "chat" ? o.form.oidc_confirm || "" : "";
+	const show = (status: number, text = "", confirmToken = "") => o.page(status, V.visitorBody({ agentName: ctx.AGENT_NAME || "this agent", person: Person.isPerson(ctx.AGENT_KIND),
 		csrf: o.csrf, clientName: c.client!.client_name || "", clientIdHost: c.client!.cimd ? new URL(c.client!.client_id).host : undefined,
-		redirectUri: c.redirect!, params: c.params, name, approval: policy === "ask",
-		ownerUrl: `${u.authorize}?${new URLSearchParams({ ...c.params, scope: M.SCOPE })}`,
-		...(text ? { notice: { kind: "error" as const, text } } : {}) }), [new URL(c.redirect!).origin]);
+		redirectUri: c.redirect!, params: c.params, name, approval: policy === "ask", ownerUrl: ownerSignInUrl(ctx, c.params),
+		...(accounts ? confirmToken ? { confirmToken } : { signIn: O.approvalPolicy(ctx.gates.approvalOidc).label } : {}),
+		...(text ? { notice: { kind: "error" as const, text } } : {}) }), [new URL(c.redirect!).origin, ...(accounts ? oidcFormOrigins(ctx) : [])]);
 	if (req.method === "GET") return show(200);
 	const reqOrigin = req.headers.get("origin");
 	if ((reqOrigin && reqOrigin !== "null" && reqOrigin !== new URL(ctx.PUBLIC_URL).origin && reqOrigin !== url.origin) || o.fresh || !o.form.csrf || !A.timingSafeEqualStr(o.form.csrf, o.csrf))
 		return show(403, "This form expired or came from another site. Start connecting again from your app.");
 	if (o.form.decision === "deny") return redirectWith(ctx, c.redirect!, { error: "access_denied", error_description: "cancelled", state: c.params.state });
+	if (accounts && o.form.decision === "signin") {
+		const started = await O.startOidc(ctx, { kind: "visitor", redirectUri: `${u.authorize}/oidc/callback`, csrf: o.csrf, userCode: null, payload: { params: c.params } });
+		if (!started.ok) {
+			log("oidc_rejected", { kind: "visitor", reason: started.reason });
+			return show(502, "Sign-in isn't available right now. Try again later.");
+		}
+		return redirect302(started.location, O.oidcBindCookieHeader(started.bind));
+	}
 	if (o.form.decision !== "chat") return show(400);
-	if (!name) return show(400, "Enter your name.");
+	if (!name) return show(400, "Enter your name.", signedIn);
 	if ((await bump(ctx, `vis:ip:${o.ip || "?"}`, V.LIMITS.perIpWindowS)) > V.LIMITS.perIp || (await bump(ctx, "vis:global", 3600)) > V.LIMITS.perHour) {
 		log("visitor_rate_limited", { ip: o.ip });
 		return show(429, "Too many people are connecting right now. Try again in an hour.");
 	}
+	let subject: string | null = null;
+	if (accounts) {
+		const conf = await O.consumeOidcConfirmation(ctx, "visitor", signedIn);
+		if (!conf.ok) return show(400, "This sign-in expired or was already used. Sign in again.");
+		// The proof is good only for the connection it was made for.
+		const params = conf.payload.params as Record<string, string> | undefined;
+		if (!params || ["client_id", "redirect_uri", "code_challenge"].some((k) => (params[k] || "") !== (c.params[k] || ""))) return show(400, "This sign-in was for another connection. Sign in again.");
+		subject = await A.sha256(`${ctx.gates.approvalOidc.issuer}\0${conf.subject}`);
+	}
 	await forgetIdleVisitors(ctx);
 	const code = A.randomToken("a2amcpc_"), now = Date.now();
-	await ctx.DB.prepare("INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, scope, resource, created_ms, expires_ms, visitor_name, visitor_ip, visitor_country) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-		.bind(await A.sha256(code), c.params.client_id, c.redirect!, c.params.code_challenge, V.CHAT_SCOPE, u.mcp, now, now + M.CODE_TTL_S * 1000, name, o.ip || null, clientCountry(req) || null).run();
+	await ctx.DB.prepare("INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, scope, resource, created_ms, expires_ms, visitor_name, visitor_ip, visitor_country, visitor_subject) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+		.bind(await A.sha256(code), c.params.client_id, c.redirect!, c.params.code_challenge, V.CHAT_SCOPE, u.mcp, now, now + M.CODE_TTL_S * 1000, name, o.ip || null, clientCountry(req) || null, subject).run();
 	return redirectWith(ctx, c.redirect!, { code, state: c.params.state });
 }
 
@@ -4906,7 +4935,7 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 		return new Response(P.pageShell("Connect an MCP client", nonce, `<p class="n error">${P.esc(text)}</p>`), { status, headers: h });
 	};
 	const callback = {
-		kind: "mcp" as const, redirectUri: `${oauthUrls(ctx).authorize}/oidc/callback`,
+		kind: await O.oidcKind(ctx, url.searchParams.get("state") || "") === "visitor" ? "visitor" as const : "mcp" as const, redirectUri: `${oauthUrls(ctx).authorize}/oidc/callback`,
 		state: url.searchParams.get("state") || "", code: url.searchParams.get("code"), error: url.searchParams.get("error"),
 		bind: cookie(req, O.OIDC_BIND_COOKIE),
 	};
@@ -4917,7 +4946,7 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 	}
 	const done = await O.finishOidc(ctx, callback);
 	if (!done.ok) {
-		log("oidc_rejected", { kind: "mcp", reason: done.reason });
+		log("oidc_rejected", { kind: callback.kind, reason: done.reason });
 		return fail(400, done.error, true);
 	}
 	const params = done.payload.params;
@@ -4926,13 +4955,20 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 	if (c.fatal || c.error || !c.redirect || !c.client) return fail(400, "This connection can no longer be approved. Start again from the MCP client.", true);
 	const clientName = String(done.payload.clientName || c.client.client_name || "");
 	const confirmToken = await O.createOidcConfirmation(ctx, {
-		kind: "mcp", subject: done.subject, userCode: null,
+		kind: callback.kind, subject: done.subject, userCode: null,
 		payload: { params: c.params, redirect: c.redirect, clientName },
 	});
 	const origin = new URL(c.redirect).origin;
 	const h = new Headers(P.pageHeaders(nonce, [origin]));
 	h.append("set-cookie", `a2a_mcp_csrf=${csrf}; Path=/oauth/authorize; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`);
 	h.append("set-cookie", O.clearOidcBindCookieHeader());
+	if (callback.kind === "visitor") {
+		const policy = await visitorPolicy(ctx), agentName = ctx.AGENT_NAME || "this agent";
+		if (policy === "off" || c.params.scope !== V.CHAT_SCOPE) return fail(400, "This agent doesn't take messages from visitors any more.", true);
+		return new Response(P.pageShell(`Chat with ${agentName}`, nonce, V.visitorBody({ agentName, person: Person.isPerson(ctx.AGENT_KIND), csrf, clientName,
+			clientIdHost: c.client.cimd ? new URL(c.client.client_id).host : undefined, redirectUri: c.redirect, params: c.params, confirmToken,
+			name: P.cleanText(done.name), approval: policy === "ask", ownerUrl: ownerSignInUrl(ctx, c.params) })), { status: 200, headers: h });
+	}
 	const body = M.consentConfirmBody({
 		agentName: ctx.AGENT_NAME || "this A2A endpoint",
 		cli: cliCommand(ctx),
@@ -4982,9 +5018,9 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 		let label = P.dedupeLabel(base, new Set((taken.results as Json[]).map((x) => x.label)));
 		for (let i = 0; i < 5; i++) {
 			try {
-				await ctx.DB.prepare(`INSERT INTO mcp_grants (label, client_id, client_name, redirect_host, scope, access_hash, access_expires_ms, refresh_hash, refresh_expires_ms, created_at, visitor_name, visitor_ip, visitor_country)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(label, client.client_id, client.client_name || null, new URL(r.redirect_uri).host, r.scope || M.SCOPE,
-					t.accessHash, t.accessExp, t.refreshHash, t.refreshExp, A.nowIso(), r.visitor_name ?? null, r.visitor_ip ?? null, r.visitor_country ?? null).run();
+				await ctx.DB.prepare(`INSERT INTO mcp_grants (label, client_id, client_name, redirect_host, scope, access_hash, access_expires_ms, refresh_hash, refresh_expires_ms, created_at, visitor_name, visitor_ip, visitor_country, visitor_subject)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(label, client.client_id, client.client_name || null, new URL(r.redirect_uri).host, r.scope || M.SCOPE,
+					t.accessHash, t.accessExp, t.refreshHash, t.refreshExp, A.nowIso(), r.visitor_name ?? null, r.visitor_ip ?? null, r.visitor_country ?? null, r.visitor_subject ?? null).run();
 				break;
 			} catch (e) {
 				if (i === 4) throw e;
@@ -4992,7 +5028,10 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 			}
 		}
 		log("mcp_grant_issued", { ip, label, clientName: client.client_name, scope: r.scope });
-		if (r.scope === V.CHAT_SCOPE && (await visitorPolicy(ctx)) === "ask") await visitorRequest(ctx, ectx, (await grantByLabel(ctx, label))!);
+		if (r.scope === V.CHAT_SCOPE && (await visitorPolicy(ctx)) === "ask") {
+			const grant = (await grantByLabel(ctx, label))!;
+			if ((await visitorAccess(ctx, grant, "ask")).state === "waiting") await visitorRequest(ctx, ectx, grant);
+		}
 		return tokenResponse(t, r.scope || M.SCOPE);
 	}
 	// refresh_token: rotate both tokens; the old refresh token stops working (compare-and-swap on its hash)
@@ -5021,19 +5060,20 @@ async function revokeEndpoint(req: Request, ctx: TenantContext): Promise<Respons
 
 const grantByLabel = (ctx: TenantContext, label: string): Promise<Json | null> => ctx.DB.prepare("SELECT * FROM mcp_grants WHERE label = ?").bind(label).first();
 
-/** End a grant. A visitor's peer and waiting request end with it. False when no live grant has that label. */
+/** End a grant. A visitor's waiting request ends with it, and so does their peer, unless an account holds that peer:
+ *  the account may use other apps and stays approved when it connects again. False when no live grant has that label. */
 async function revokeGrant(ctx: TenantContext, label: string): Promise<boolean> {
 	const now = A.nowIso();
-	const g: Json = await ctx.DB.prepare("UPDATE mcp_grants SET revoked_at = ?, access_hash = NULL, refresh_hash = NULL WHERE label = ? AND revoked_at IS NULL RETURNING peer_label, peer_hash").bind(now, label).first();
+	const g: Json = await ctx.DB.prepare("UPDATE mcp_grants SET revoked_at = ?, access_hash = NULL, refresh_hash = NULL WHERE label = ? AND revoked_at IS NULL RETURNING peer_label, peer_hash, visitor_subject").bind(now, label).first();
 	if (!g) return false;
 	await ctx.DB.batch([
-		ctx.DB.prepare("UPDATE peers SET revoked_at = ?, wake_policy_id = lower(hex(randomblob(16))) WHERE label = ? AND token_hash = ? AND revoked_at IS NULL").bind(now, g.peer_label, g.peer_hash),
+		...(g.visitor_subject ? [] : [ctx.DB.prepare("UPDATE peers SET revoked_at = ?, wake_policy_id = lower(hex(randomblob(16))) WHERE label = ? AND token_hash = ? AND revoked_at IS NULL").bind(now, g.peer_label, g.peer_hash)]),
 		ctx.DB.prepare("DELETE FROM device_requests WHERE visitor_grant = ?").bind(label),
 	]);
 	return true;
 }
 
-/** A visitor whose sign-in ran out can't come back on it, so their peer ends too. One who was never let in is dropped. */
+/** A visitor whose sign-in ran out can't come back on it, so their peer ends too (see revokeGrant for accounts). One who was never let in is dropped. */
 async function forgetIdleVisitors(ctx: TenantContext): Promise<void> {
 	const now = Date.now(), idle = new Date(now - V.LIMITS.idleS * 1000).toISOString();
 	const expired = await ctx.DB.prepare("SELECT label FROM mcp_grants WHERE scope = ? AND revoked_at IS NULL AND refresh_expires_ms < ? LIMIT 20").bind(V.CHAT_SCOPE, now).all();
@@ -5047,7 +5087,8 @@ async function forgetIdleVisitors(ctx: TenantContext): Promise<void> {
 /** The visitor's request waiting for the owner, filed when there is none. Null when too many already wait. */
 async function visitorRequest(ctx: TenantContext, ectx: ExecutionContext, grant: Json): Promise<Json | null> {
 	const now = Date.now();
-	const waiting = (): Promise<Json | null> => ctx.DB.prepare("SELECT * FROM device_requests WHERE visitor_grant = ? AND status = 'pending' AND expires_ms > ?").bind(grant.label, now).first();
+	const waiting = (): Promise<Json | null> => ctx.DB.prepare(
+		`SELECT * FROM device_requests WHERE (visitor_grant = ? OR visitor_grant IN (SELECT label FROM mcp_grants WHERE visitor_subject = ? AND revoked_at IS NULL)) AND status = 'pending' AND expires_ms > ?`).bind(grant.label, grant.visitor_subject, now).first();
 	const existing = await waiting();
 	if (existing) return existing;
 	await ctx.DB.batch(pairingCleanup(ctx, now));
@@ -5072,7 +5113,19 @@ async function visitorRequest(ctx: TenantContext, ectx: ExecutionContext, grant:
 	return row;
 }
 
-type VisitorAccess = { state: "active"; label: string; hash: string } | { state: "waiting" | "denied" | "ended" };
+type VisitorAccess = { state: "active"; label: string; hash: string } | { state: "waiting" | "denied" | "ended"; ask?: boolean };
+
+type VisitorAccount = { state: "active"; label: string; hash: string } | { state: "new" | "ask" | "ended" };
+
+/** What the owner decided about an account. One they removed or declined waits a week, then needs their approval even
+ *  where anyone else may write. */
+async function visitorAccount(ctx: TenantContext, subject: string): Promise<VisitorAccount> {
+	const a: Json = await ctx.DB.prepare("SELECT a.peer_label, a.peer_hash, a.denied_at, p.label AS found, p.revoked_at FROM visitor_accounts a LEFT JOIN peers p ON p.label = a.peer_label AND p.token_hash = a.peer_hash WHERE a.subject = ?").bind(subject).first();
+	if (!a) return { state: "new" };
+	if (!a.denied_at && a.found && !a.revoked_at) return { state: "active", label: a.peer_label, hash: a.peer_hash };
+	const since = Date.parse(a.denied_at || a.revoked_at || "");
+	return { state: Date.now() - since < V.LIMITS.blockedS * 1000 ? "ended" : "ask" };
+}
 
 /** Whether a chat grant may write now. Its peer is the authority: revoking or rotating that peer ends the access. */
 async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorPolicy): Promise<VisitorAccess> {
@@ -5083,7 +5136,16 @@ async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorP
 		return live ? { state: "active", label: g.peer_label, hash: g.peer_hash } : { state: "ended" };
 	}
 	if (g.visitor_denied_at) return { state: "denied" };
-	if (policy !== "open") return { state: "waiting" };
+	if (g.visitor_subject) {
+		const account = await visitorAccount(ctx, g.visitor_subject);
+		if (account.state === "active") { // approved before, from this app or another
+			await ctx.DB.prepare("UPDATE mcp_grants SET peer_label = ?, peer_hash = ? WHERE label = ? AND peer_label IS NULL").bind(account.label, account.hash, g.label).run();
+			return account;
+		}
+		if (account.state === "ended") return { state: "ended" };
+		if (account.state === "ask") return { state: "waiting", ask: true };
+	}
+	if (policy !== "open") return { state: "waiting", ask: true };
 	const label = await admitVisitor(ctx, g, policy);
 	return label ? await visitorAccess(ctx, grant, policy) : { state: "waiting" };
 }
@@ -5091,13 +5153,15 @@ async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorP
 /** Give a visitor their own peer. Its token is random and never handed out, so only this grant can use the peer. */
 async function admitVisitor(ctx: TenantContext, grant: Json, policy: V.VisitorPolicy, wanted = ""): Promise<string | null> {
 	const max = V.messageLimits(policy).maxVisitors;
-	const hash = await A.sha256(A.randomToken());
+	let hash = await A.sha256(A.randomToken());
 	let label = wanted || await freeLabel(ctx, V.peerLabelBase(grant.visitor_name || ""));
 	for (let i = 0; i < 5; i++) {
 		try {
 			const added = await ctx.DB.prepare(`INSERT INTO peers (label, token_hash, created_at, source, client_name, wake_policy_id) SELECT ?, ?, ?, 'visitor', ?, lower(hex(randomblob(16)))
-				WHERE (SELECT COUNT(*) FROM peers WHERE source = 'visitor' AND revoked_at IS NULL) < ? RETURNING label`)
-				.bind(label, hash, A.nowIso(), grant.visitor_name || null, max).first();
+				WHERE (SELECT COUNT(*) FROM peers p WHERE p.source = 'visitor' AND p.revoked_at IS NULL
+					AND (NOT EXISTS (SELECT 1 FROM visitor_accounts a WHERE a.peer_label = p.label AND a.peer_hash = p.token_hash)
+						OR EXISTS (SELECT 1 FROM mcp_grants g WHERE g.peer_label = p.label AND g.peer_hash = p.token_hash AND g.revoked_at IS NULL AND g.refresh_expires_ms > ?))) < ? RETURNING label`)
+				.bind(label, hash, A.nowIso(), grant.visitor_name || null, Date.now(), max).first(); // an approved account with no app connected takes no place
 			if (!added) return null; // full
 			break;
 		} catch (e) {
@@ -5105,9 +5169,23 @@ async function admitVisitor(ctx: TenantContext, grant: Json, policy: V.VisitorPo
 			label = await freeLabel(ctx, V.peerLabelBase(grant.visitor_name || "")); // taken meanwhile
 		}
 	}
+	if (grant.visitor_subject) {
+		// one peer per account: of two apps let in at once, the first to claim the account keeps its peer
+		const claimed = await ctx.DB.prepare(`INSERT INTO visitor_accounts (subject, peer_label, peer_hash) VALUES (?, ?, ?)
+			ON CONFLICT(subject) DO UPDATE SET peer_label = excluded.peer_label, peer_hash = excluded.peer_hash, denied_at = NULL
+			WHERE denied_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM peers WHERE label = visitor_accounts.peer_label AND token_hash = visitor_accounts.peer_hash AND revoked_at IS NULL)`)
+			.bind(grant.visitor_subject, label, hash).run();
+		if (claimed.meta.changes !== 1) {
+			await ctx.DB.prepare("DELETE FROM peers WHERE label = ? AND token_hash = ?").bind(label, hash).run();
+			const account = await visitorAccount(ctx, grant.visitor_subject);
+			if (account.state !== "active") return null;
+			label = account.label;
+			hash = account.hash;
+		}
+	}
 	const linked = await ctx.DB.prepare("UPDATE mcp_grants SET peer_label = ?, peer_hash = ? WHERE label = ? AND peer_label IS NULL AND revoked_at IS NULL").bind(label, hash, grant.label).run();
 	if (linked.meta.changes !== 1) { // a concurrent call won, or the visitor left
-		await ctx.DB.prepare("DELETE FROM peers WHERE label = ? AND token_hash = ?").bind(label, hash).run();
+		if (!grant.visitor_subject) await ctx.DB.prepare("DELETE FROM peers WHERE label = ? AND token_hash = ?").bind(label, hash).run();
 		return (await grantByLabel(ctx, grant.label))?.peer_label || null;
 	}
 	await ctx.DB.prepare("DELETE FROM device_requests WHERE visitor_grant = ?").bind(grant.label).run();
@@ -5792,7 +5870,7 @@ async function visitorPeer(ctx: TenantContext, ectx: ExecutionContext, grant: Js
 	if (access.state === "active") return access;
 	if (access.state === "denied") throw new ToolError(`The owner of ${agent} declined this connection. Nothing was sent.`, "visitor_denied");
 	if (access.state === "ended") throw new ToolError(`The owner of ${agent} ended this connection. Nothing was sent.`, "visitor_ended");
-	const row = policy === "ask" ? await visitorRequest(ctx, ectx, grant) : null;
+	const row = access.ask ? await visitorRequest(ctx, ectx, grant) : null;
 	if (!row) throw new ToolError(`${agent} can't take new visitors right now. Nothing was sent. Try again later.`, "visitors_full");
 	throw new ToolError(`Waiting for the owner of ${agent} to approve this connection. Nothing was sent. If the user knows the owner, they can give them the code ${P.formatUserCode(row.user_code)}. Send the message again after the approval.`, "approval_pending");
 }

@@ -28,6 +28,7 @@ export const LIMITS = {
 	requestS: 86400, // a request waits a day; the next tool call files a new one
 	maxText: 20000, // characters in one message
 	idleS: 7 * 86400, // a visitor who was never approved and stopped trying is forgotten after a week
+	blockedS: 7 * 86400, // an account the owner removed or declined can ask again after a week
 	waitS: 25, // longest check_reply wait
 };
 
@@ -90,6 +91,10 @@ export type VisitorPageModel = {
 	redirectUri: string;
 	clientIdHost?: string;
 	params: Record<string, string>;
+	/** Sign in with this provider first. The name is asked for afterwards. */
+	signIn?: string;
+	/** Single-use proof of that sign-in. */
+	confirmToken?: string;
 	name: string;
 	approval: boolean;
 	ownerUrl: string;
@@ -110,8 +115,8 @@ export function visitorBody(m: VisitorPageModel): string {
 <ul><li>The app can send messages to ${agent} and read the replies. It can't see anyone else's messages.</li>
 <li>${m.approval ? `The owner of ${agent} sees your name and approves you once. Nothing is sent before that.` : `The owner of ${agent} sees your name and can remove you at any time.`}</li>
 <li>Messages are not end-to-end encrypted: the app and this server can read them.</li></ul>
-<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="${esc(m.csrf)}">${hidden}
-<label for="vn">Your name</label><input id="vn" name="visitor_name" value="${esc(m.name)}" autocomplete="name" required maxlength="64" autofocus>
-<div class="b"><button name="decision" value="chat" type="submit">Continue</button><button name="decision" value="deny" type="submit" class="d" formnovalidate>Cancel</button></div></form>
+<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="${esc(m.csrf)}">${hidden}${m.confirmToken ? `<input type="hidden" name="oidc_confirm" value="${esc(m.confirmToken)}">` : ""}
+${m.signIn ? `<div class="b"><button name="decision" value="signin" type="submit">Continue with ${esc(m.signIn)}</button><button name="decision" value="deny" type="submit" class="d">Cancel</button></div></form>` : `<label for="vn">Your name</label><input id="vn" name="visitor_name" value="${esc(m.name)}" autocomplete="name" required maxlength="64" autofocus>
+<div class="b"><button name="decision" value="chat" type="submit">Continue</button><button name="decision" value="deny" type="submit" class="d" formnovalidate>Cancel</button></div></form>`}
 <p class="w">Is this your own agent? <a href="${esc(m.ownerUrl)}">Open my inbox instead</a>.</p>`;
 }

@@ -20,7 +20,8 @@ export function clearOidcBindCookieHeader(): string {
 const SKEW_S = 60;
 const FETCH_MS = 5000;
 
-export type OidcKind = "device" | "mcp";
+/** `visitor` proves who a person writing to this agent is. It approves nothing and needs no place on the allowlist. */
+export type OidcKind = "device" | "mcp" | "visitor";
 
 export interface ApprovalPolicy {
 	oidc: boolean;
@@ -104,7 +105,7 @@ export function approvalPolicy(gate: ApprovalOidcGate): ApprovalPolicy {
 
 export type StartResult = { ok: true; location: string; bind: string } | { ok: false; error: string; reason: string };
 export type FinishResult =
-	| { ok: true; userCode: string | null; payload: Record<string, unknown>; subject: string }
+	| { ok: true; userCode: string | null; payload: Record<string, unknown>; subject: string; name: string }
 	| { ok: false; error: string; reason: string; userCode: string | null };
 export type ConfirmResult =
 	| { ok: true; subject: string; userCode: string | null; payload: Record<string, unknown> }
@@ -267,6 +268,15 @@ async function discover(ctx: TenantContext, issuer: string): Promise<Discovery> 
 	};
 }
 
+/** The issuer signs in any account for this scope and answers with a pseudonym and a name, never the account id or email. */
+const VISITOR_SCOPE = "visitor";
+const VISITOR_SUBJECT = /^visitor_[a-f0-9]{64}$/;
+
+/** Which kind of sign-in a callback belongs to, or null when its state is unknown. */
+export async function oidcKind(ctx: TenantContext, state: string): Promise<string | null> {
+	return (await ctx.DB.prepare("SELECT kind FROM oidc_txns WHERE state = ?").bind(state).first<{ kind: string }>())?.kind ?? null;
+}
+
 /** Begin a sign-in. `userCode` is stored with the state and is not put on the identity provider's URL. */
 export async function startOidc(ctx: TenantContext, o: {
 	kind: OidcKind; redirectUri: string; csrf: string; userCode: string | null; payload: Record<string, unknown>;
@@ -297,7 +307,7 @@ export async function startOidc(ctx: TenantContext, o: {
 	u.searchParams.set("client_id", gate.clientId);
 	u.searchParams.set("redirect_uri", o.redirectUri);
 	// `email` is required for an email allowlist: providers omit `email` and `email_verified` unless this scope is requested.
-	u.searchParams.set("scope", "openid email");
+	u.searchParams.set("scope", o.kind === "visitor" ? `openid ${VISITOR_SCOPE}` : "openid email");
 	u.searchParams.set("state", state);
 	u.searchParams.set("nonce", nonce);
 	u.searchParams.set("code_challenge", challenge);
@@ -333,7 +343,7 @@ function subjectAllowed(claims: { sub?: unknown; email?: unknown; email_verified
 	return onAllowlist(claims.email, subjects);
 }
 
-async function verifyIdToken(token: string, jwks: { keys?: any[] }, expect: { iss: string; aud: string; nonce: string; subjects: string[] }): Promise<{ subject: string } | { reason: string }> {
+async function verifyIdToken(token: string, jwks: { keys?: any[] }, expect: { iss: string; aud: string; nonce: string; subjects: string[]; visitor: boolean }): Promise<{ subject: string; name: string } | { reason: string }> {
 	if (typeof token !== "string" || token.length < 20 || token.length > ID_TOKEN_MAX) return { reason: "token" };
 	const parts = token.split(".");
 	if (parts.length !== 3) return { reason: "token" };
@@ -363,8 +373,10 @@ async function verifyIdToken(token: string, jwks: { keys?: any[] }, expect: { is
 	const nowS = Date.now() / 1000;
 	if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp + SKEW_S < nowS) return { reason: "exp" };
 	if (typeof claims.nbf === "number" && claims.nbf - SKEW_S > nowS) return { reason: "nbf" };
-	if (!subjectAllowed(claims, expect.subjects)) return { reason: "sub" };
-	return { subject: typeof claims.sub === "string" ? claims.sub : String(claims.email) };
+	// A visitor's token never approves anything, and an owner's token never signs in a visitor.
+	if ((claims.visitor === true) !== expect.visitor) return { reason: "sub" };
+	if (expect.visitor ? !VISITOR_SUBJECT.test(String(claims.sub)) : !subjectAllowed(claims, expect.subjects)) return { reason: "sub" };
+	return { subject: typeof claims.sub === "string" ? claims.sub : String(claims.email), name: typeof claims.name === "string" ? claims.name : "" };
 }
 
 type OidcCallback = { kind: OidcKind; state: string; code: string | null; error: string | null; bind: string };
@@ -445,14 +457,14 @@ export async function finishOidc(ctx: TenantContext, o: {
 	let jwks: { keys?: any[] };
 	try { jwks = await getJson(ctx, disc.jwks_uri, "jwks"); }
 	catch { return { ok: false, error: UNREACHABLE, reason: "jwks", userCode }; }
-	const verified = await verifyIdToken(idToken, jwks, { iss: gate.issuer, aud: gate.clientId, nonce: row.nonce, subjects: gate.allowedSubjects });
+	const verified = await verifyIdToken(idToken, jwks, { iss: gate.issuer, aud: gate.clientId, nonce: row.nonce, subjects: gate.allowedSubjects, visitor: o.kind === "visitor" });
 	if ("reason" in verified) return { ok: false, error: FAIL, reason: verified.reason, userCode };
 	let payload: Record<string, unknown> = {};
 	try {
 		const parsed = JSON.parse(row.payload_json || "{}");
 		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed;
 	} catch { /* empty payload */ }
-	return { ok: true, userCode, payload, subject: verified.subject };
+	return { ok: true, userCode, payload, subject: verified.subject, name: verified.name };
 }
 
 /** Store a short-lived, single-use confirmation token bound to the verified OIDC subject (stored hashed). */
