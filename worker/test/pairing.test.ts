@@ -1155,6 +1155,7 @@ test("card depth and doc links: documentationUrl, examples, iconUrl, working doc
 		assert.equal((await bad.call("GET", "/.well-known/agent-card.json")).data.iconUrl, undefined, icon);
 		const page = await bad.call("GET", "/", { headers: { accept: "text/html" } });
 		assert.doesNotMatch(page.text, /<img/, icon);
+		assert.match(page.text, /<span class="icon initials" aria-hidden="true">[^<]{1,3}<\/span><h1>/, "initials take the picture's place");
 		assert.doesNotMatch(page.headers.get("content-security-policy") ?? "", /img-src/, icon);
 		bad.restore();
 	}
@@ -1552,6 +1553,14 @@ test("person kind: card, pairing token response and owner replies say a person a
 	const card = (await s.call("GET", "/.well-known/agent-card.json")).data;
 	assert.match(card.description, /^Vlad is a person, not an AI agent\..*there is no one to relay to\. Ask about bricks\.$/);
 	assert.deepEqual(card.capabilities.extensions.map((e: any) => [e.uri, e.params.kind]), [["https://a2a.exposed/ext/person/v1", "person"]]);
+	const page = (await s.call("GET", "/", { headers: { accept: "text/html" } })).text.split("<main")[1]!;
+	assert.match(page, /The person at this address approves the request/);
+	assert.match(page, /<span class="icon initials" aria-hidden="true">V<\/span><h1>Vlad<\/h1>/);
+	assert.doesNotMatch(page, /this agent|agent’s owner|The owner|Your agents can/i, "a person's page does not call them an agent");
+	assert.match(page, /<div class="description"><p>Ask about bricks\.<\/p><\/div>/, "visitors read the owner's own description");
+	assert.doesNotMatch(page, /not an AI agent|relay to/, "the sentences written for agents stay off the page");
+	assert.match((await s.call("GET", "/index.md")).text, /not an AI agent/, "agents still read them");
+	assert.match(P.landingPage({ name: "Vlad", base: "https://vlad.example.com", versions: [], skills: [], pairing: true, person: true, proxy: false, playground: "https://docs.example.com/playground" }, "n"), />Write to them from your browser<\/a>/);
 
 	assert.equal((await s.owner("PUT", "/owner/pairing/password", await passwordRecord())).status, 200);
 	const d = (await s.start()).data;
@@ -1572,6 +1581,30 @@ test("person kind: card, pairing token response and owner replies say a person a
 	const task = (await s.owner("GET", `/owner/tasks/${taskId}`)).data;
 	const last = (task.history ?? task.task?.history).at(-1);
 	assert.equal(last.metadata["a2a.exposed/sender"], "person");
+});
+
+test("initials keep an accent or vowel sign with its letter", () => {
+	for (const [name, want] of [["Ada Lovelace", "AL"], ["E\u0301lodie Durand", "ÉD"], ["किरण राव", "किरा"], ["7up", "7"], ["--", ""]] as const)
+		assert.equal(P.initials(name), want, name);
+});
+
+test("person page: a short line without a description, and private addresses are scrubbed from the owner's own", async (t) => {
+	const html = async (s: ReturnType<typeof setup>) => (await s.call("GET", "/", { headers: { accept: "text/html" } })).text;
+	const empty = setup({ AGENT_KIND: "person", AGENT_NAME: "Vlad" }); t.after(empty.restore);
+	assert.match(await html(empty), /<p class="hint">Vlad is a person\. Replies can take a few hours\.<\/p>/);
+	assert.doesNotMatch((await html(empty)).match(/<meta property="og:description"[^>]*>/)![0], /not an AI agent/);
+	empty.restore();
+	const secret = setup({ AGENT_KIND: "person", AGENT_NAME: "Vlad", AGENT_DESCRIPTION: "Notes at http://box.tail1234.ts.net/x" }); t.after(secret.restore);
+	assert.doesNotMatch(await html(secret), /tail1234/);
+});
+
+test("public page: a Markdown description is rendered, and previews and /index.md read it without the marks", async (t) => {
+	const s = setup({ AGENT_NAME: "Bricks", AGENT_DESCRIPTION: "I know **bricks**.\n\n- [sets](https://example.com/sets)" }); t.after(s.restore);
+	const page = (await s.call("GET", "/", { headers: { accept: "text/html" } })).text;
+	assert.match(page, /<div class="description"><p>I know <strong>bricks<\/strong>\.<\/p><ul><li><a href="https:\/\/example\.com\/sets" rel="nofollow ugc[^"]*">sets<\/a> \(example\.com\)<\/li><\/ul><\/div>/);
+	assert.match(page, /<meta property="og:description" content="I know bricks\. - sets Tell your agent/);
+	assert.match((await s.call("GET", "/index.md")).text, /> I know bricks\. - sets \(https:\/\/example\.com\/sets\)/);
+	assert.equal((await s.call("GET", "/.well-known/agent-card.json")).data.description, "I know **bricks**.\n\n- [sets](https://example.com/sets)");
 });
 
 test("an AI agent's card, pairing response and replies carry no person markers", async (t) => {

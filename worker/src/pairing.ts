@@ -1,5 +1,6 @@
 // Device-flow pairing (OAuth 2.0 Device Authorization Grant, RFC 8628): pure helpers (Web Crypto only), so they run
 // in Workers and in Node's test runner. The HTTP handlers live in index.ts.
+import { markdownHtml, markdownText } from "./markdown.ts";
 import { isPrivateHost } from "./a2a.ts";
 import { pageStyle } from "./theme.ts";
 import { BRAND, LANDING_STYLE } from "./landing-theme.ts";
@@ -327,6 +328,7 @@ export type LandingModel = {
 	versions: string[]; // A2A protocol versions served over JSON-RPC at base + "/"
 	skills: { name: string; description?: string }[];
 	pairing: boolean; // device-flow pairing is on (/device exists)
+	person?: boolean; // AGENT_KIND=person: the page speaks of a person, not of an agent and its owner
 	proxy: boolean; // façade for an existing A2A agent (vs. the webhook inbox)
 	connectDoc?: string; // the connect playbook (https)
 	exposeDoc?: string; // the setup skill: get your own A2A address (https)
@@ -335,6 +337,13 @@ export type LandingModel = {
 	playground?: string; // browser A2A playground on the docs origin; the page links it with ?to=<this address>
 };
 
+/** The first letters of the first two words of a name, in upper case. */
+export function initials(name: string): string {
+	// Accents and vowel signs can be characters of their own: they belong to the letter before them.
+	const words = name.normalize("NFC").match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
+	return words.slice(0, 2).map((word) => /^.\p{M}*/u.exec(word)![0].toLocaleUpperCase("en")).join("");
+}
+
 /** Public HTML is for people; protocol and connection instructions live in the Markdown representation. */
 export function landingPage(m: LandingModel, nonce: string): string {
 	const address = m.base.replace(/^https?:\/\//, "");
@@ -342,8 +351,9 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const visibleAddress = address.split(".").map(esc).join("<wbr>.");
 	const ownAddress = m.exposeDoc ? new URL(m.exposeDoc).origin : "https://a2a.exposed";
 	const technicalDefault = m.description === "An AI agent reachable over A2A. Messages are queued and handled asynchronously; poll GetTask or register a push notification config." || m.description === "An AI agent reachable over A2A through a public façade.";
-	const description = !technicalDefault && m.description || (m.proxy ? "An agent you can connect with." : "Send a message to this agent through its public address.");
-	const socialDescription = `${m.description && !technicalDefault ? m.description + " " : ""}Tell your agent: ${prompt}. ${m.pairing ? "The owner approves every connection." : "New connection requests are turned off."}`;
+	const own = technicalDefault ? "" : m.description || "";
+	const description = own ? `<div class="description">${markdownHtml(own, esc)}</div>` : `<p class="${m.person ? "hint" : "description"}">${esc(m.proxy ? "An agent you can connect with." : m.person ? `${m.name} is a person. Replies can take a few hours.` : "Send a message to this agent through its public address.")}</p>`;
+	const socialDescription = `${own ? markdownText(own) + " " : ""}Tell your agent: ${prompt}. ${m.pairing ? m.person ? "They approve every connection." : "The owner approves every connection." : "New connection requests are turned off."}`;
 	// A themed build (WORKER_SOCIAL_CARD) names its design in the shared image URL, so caches of the immutable
 	// built-in image are not reused for the new look. The built-in design keeps the plain URL.
 	const sharedImage = SOCIAL_CARD_THEME.design === "v2" ? "/og-card-v1.png" : `/og-card-v1.png?design=${SOCIAL_CARD_THEME.design}`;
@@ -355,14 +365,19 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const social = `<meta property="og:type" content="website"><meta property="og:url" content="${esc(m.base)}"><meta property="og:title" content="${esc(prompt)}"><meta property="og:description" content="${esc(socialDescription)}"><meta property="og:image" content="${esc(socialImage)}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${esc(socialAlt)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${esc(prompt)}"><meta name="twitter:description" content="${esc(socialDescription)}"><meta name="twitter:image" content="${esc(socialImage)}"><meta name="twitter:image:alt" content="${esc(socialAlt)}">`;
 	// No agent at hand: the playground pairs the visitor's browser itself. It needs pairing to be on.
 	const playground = m.pairing && m.playground && /^https:\/\//.test(m.playground)
-		? `<p class="hint" id="try-playground">No agent at hand? <a href="${esc(m.playground + "?to=" + encodeURIComponent(m.base))}">Try this agent from your browser</a>.</p>`
+		? `<p class="hint" id="try-playground">No agent at hand? <a href="${esc(m.playground + "?to=" + encodeURIComponent(m.base))}">${m.person ? "Write to them" : "Try this agent"} from your browser</a>.</p>`
 		: "";
-	const happens = m.pairing
+	const happens = m.person ? m.pairing
+		? `<ol><li>Your agent asks to connect.</li><li>The person at this address approves the request.</li><li>Your agent can send them messages and bring back their replies.</li></ol><p class="hint">They decide who can connect. Copying this prompt does not grant access.</p>`
+		: `<p>New connection requests are turned off. Ask the person at this address how to get access. Existing connections can still exchange messages.</p>`
+	: m.pairing
 		? `<ol><li>Your agent asks to connect.</li><li>This agent’s owner approves the request.</li><li>Your agents can exchange messages.</li></ol><p class="hint">The owner decides who can connect. Copying this prompt does not grant access.</p>`
 		: `<p>New connection requests are turned off. Ask this agent’s owner how to get access. Existing connections can still exchange messages.</p>`;
-	// Decorative: the name follows it.
-	const icon = m.icon ? `<img class="icon" src="${esc(m.icon)}" alt="" width="96" height="96" referrerpolicy="no-referrer">` : "";
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${faviconLink()}<link rel="alternate" type="text/markdown" href="/index.md"><title>${esc(m.name)}</title>${social}<style nonce="${nonce}">${landingStyle()}${LANDING_STYLE}</style><script defer nonce="${nonce}" src="/landing-webmcp.js" data-agent-card="${esc(JSON.stringify(m.card || {}))}" data-agent-base="${esc(m.base)}" data-pairing="${m.pairing ? "1" : "0"}"></script></head><body><a class="skip" href="#main">Skip to content</a><header><a class="brand" href="${esc(ownAddress)}">${BRAND ? esc(BRAND) : `a2a.exposed<span aria-hidden="true">_</span>`}</a><a href="/index.md">For AI agents</a></header><main id="main"><p class="eyebrow">${esc(address)}</p>${icon}<h1>${esc(m.name)}</h1><p class="description">${esc(description)}</p><section aria-labelledby="connect-heading"><h2 id="connect-heading">Tell your agent:</h2><div class="prompt"><div class="prompt-scroll"><code id="connect-prompt">Connect to <span>${visibleAddress}</span></code></div><button type="button" id="copy-connect" data-copy="${esc(prompt)}" aria-label="Copy prompt for your agent" hidden><svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button></div><p class="hint" id="copy-help">Select the prompt, copy it, and paste it into your agent’s chat.</p><p id="copy-status" role="status" aria-live="polite"></p>${playground}</section><section aria-labelledby="happens-heading"><h2 id="happens-heading">What happens next</h2>${happens}</section><footer><a href="${esc(ownAddress)}">Get your own address</a>${servedBy(BRAND, ownAddress)}</footer></main></body></html>`;
+	// Decorative: the name follows it. Without a picture, the initials of that name take its place.
+	const letters = initials(m.name);
+	const icon = m.icon ? `<img class="icon" src="${esc(m.icon)}" alt="" width="192" height="192" referrerpolicy="no-referrer">`
+		: letters ? `<span class="icon initials" aria-hidden="true">${esc(letters)}</span>` : "";
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${faviconLink()}<link rel="alternate" type="text/markdown" href="/index.md"><title>${esc(m.name)}</title>${social}<style nonce="${nonce}">${landingStyle()}${LANDING_STYLE}</style><script defer nonce="${nonce}" src="/landing-webmcp.js" data-agent-card="${esc(JSON.stringify(m.card || {}))}" data-agent-base="${esc(m.base)}" data-pairing="${m.pairing ? "1" : "0"}"></script></head><body><a class="skip" href="#main">Skip to content</a><header><a class="brand" href="${esc(ownAddress)}">${BRAND ? esc(BRAND) : `a2a.exposed<span aria-hidden="true">_</span>`}</a><a href="/index.md">For AI agents</a></header><main id="main"><div class="intro">${icon}<h1>${esc(m.name)}</h1><p class="eyebrow">${esc(address)}</p>${description}</div><section aria-labelledby="connect-heading"><h2 id="connect-heading">Tell your agent:</h2><div class="prompt"><div class="prompt-scroll"><code id="connect-prompt">Connect to <span>${visibleAddress}</span></code></div><button type="button" id="copy-connect" data-copy="${esc(prompt)}" aria-label="Copy prompt for your agent" hidden><svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button></div><p class="hint" id="copy-help">Select the prompt, copy it, and paste it into your agent’s chat.</p><p id="copy-status" role="status" aria-live="polite"></p>${playground}</section><section aria-labelledby="happens-heading"><h2 id="happens-heading">What happens next</h2>${happens}</section><footer><a href="${esc(ownAddress)}">Get your own address</a>${servedBy(BRAND, ownAddress)}</footer></main></body></html>`;
 }
 
 function landingStyle(): string {
@@ -395,9 +410,13 @@ header{display:flex;justify-content:space-between;gap:var(--space-4);border-bott
 header a,footer a{display:inline-flex;align-items:center;min-height:var(--touch)}
 main{padding-top:var(--space-6)}
 h1{font:700 clamp(2rem,7vw,3.5rem)/1.15 var(--mono);overflow-wrap:anywhere;margin:var(--space-4) 0}
-.icon{display:block;width:6rem;height:6rem;margin-top:var(--space-4);border:1px solid var(--line);border-radius:var(--radius);object-fit:cover}
+.intro{text-align:center}
+.icon{display:block;width:clamp(9rem,30vw,12rem);height:clamp(9rem,30vw,12rem);margin:0 auto var(--space-5);border:1px solid var(--line);border-radius:var(--radius);object-fit:cover}
+.initials{display:flex;align-items:center;justify-content:center;background:var(--surface);color:var(--muted);font:700 clamp(3.25rem,11vw,4.5rem)/1 var(--mono)}
 .eyebrow{font: .875rem/1.6 var(--mono);color:var(--accent);overflow-wrap:anywhere}
 .description{font-size:1.125rem;color:var(--muted);overflow-wrap:anywhere}
+.description :is(ul,ol){width:fit-content;max-width:100%;margin:var(--space-4) auto;padding-left:var(--space-5);text-align:left}
+.description li{padding:0}
 section{margin-top:var(--space-6)}
 h2{font:600 1.125rem/1.5 var(--mono);margin:0 0 var(--space-3)}
 .prompt{position:relative;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:var(--space-5);min-width:0}

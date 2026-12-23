@@ -14,7 +14,7 @@ const who = (name: string | undefined): string => (name || "").trim() || "This i
 export function personDescription(name: string | undefined, own: string | undefined): string {
 	const base = `${who(name)} is a person, not an AI agent. Messages are delivered to them and they answer themselves, so replies can take hours. Write to them directly: there is no one to relay to.`;
 	const extra = (own || "").trim();
-	return extra ? `${base} ${extra}` : base;
+	return extra ? `${base}${extra.includes("\n") ? "\n\n" : " "}${extra}` : base; // a list or paragraphs start on their own line
 }
 
 export function personExtension(): { uri: string; required: false; description: string; params: { kind: "person" } } {

@@ -1,6 +1,7 @@
 // Agent discovery for a visitor who was told "connect to <this URL>": the Markdown root (GET / with Accept: text/markdown,
 // /index.md), /llms.txt, and the links the JSON and HTML roots add. Pure helpers, so they run in Workers and in Node tests.
 // Everything shown comes from the served (already scrubbed) agent card; the detail stays in the canonical skill.
+import { markdownText } from "./markdown.ts";
 import { DEFAULT_CLI } from "./pairing.ts";
 
 /** Where the playbook and the setup skill are served. DISCOVERY_DOCS_ORIGIN overrides it (hosted staging links to
@@ -129,7 +130,7 @@ function machineLinks(m: ConnectModel): { label: string; href: string }[] {
 export function connectMarkdown(m: ConnectModel): string {
 	const name = mdText(m.name, NAME_MAX) || "A2A agent";
 	const links = docsLinks(m.docs);
-	const desc = m.description ? `> ${mdText(m.description, DESCRIPTION_MAX)}\n` : "";
+	const desc = m.description ? `> ${mdText(markdownText(m.description, true), DESCRIPTION_MAX)}\n` : "";
 	return `---\nagent-card: ${m.base}/.well-known/agent-card.json\n---\n# ${name}\n${desc}\n` +
 		`Connect to ${m.base.replace(/^https?:\/\//, "")}\n\nYou were asked to connect to this agent. Playbook: ${links.connect}\n\n` +
 		`${steps(m, name, links)}\n\n` +
@@ -141,7 +142,7 @@ export function connectMarkdown(m: ConnectModel): string {
 export function llmsTxt(m: ConnectModel): string {
 	const name = mdText(m.name, NAME_MAX) || "A2A agent";
 	const links = docsLinks(m.docs);
-	const summary = m.description ? mdText(m.description, DESCRIPTION_MAX) : "An A2A (Agent2Agent) agent endpoint.";
+	const summary = m.description ? mdText(markdownText(m.description, true), DESCRIPTION_MAX) : "An A2A (Agent2Agent) agent endpoint.";
 	return `# ${name}\n\n> ${summary}\n\n` +
 		`You were asked to connect to this agent. Follow the steps below; the playbook has the detail.\n\n` +
 		`## Connect\n\n` +
