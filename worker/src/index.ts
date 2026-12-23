@@ -4349,8 +4349,11 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 	// It must also be the one the served card kept, so a picture on the hidden upstream origin stays off the page too.
 	const own = httpsPublicUrl(ctx.AGENT_ICON_URL, { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") });
 	const icon = own && card.iconUrl === own ? own : undefined;
-	const page = P.landingPage({ name: model.name, description: model.description, card,
-		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, person: Person.isPerson(ctx.AGENT_KIND), proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
+	// The card's sentences about a person are written for agents. Visitors get the owner's own text, scrubbed like the card.
+	const person = Person.isPerson(ctx.AGENT_KIND);
+	const description = person && !proxyMode(ctx) ? F.scrubText((ctx.AGENT_DESCRIPTION || "").trim(), { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") }) : model.description;
+	const page = P.landingPage({ name: model.name, description, card,
+		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, person, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
 		playground: ctx.gates.browserPlayground ? links.playground : undefined,
 		socialImage: (await socialCardFor(ctx, model.pairing))?.url, icon }, nonce);
 	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce, icon), ...discovery } });

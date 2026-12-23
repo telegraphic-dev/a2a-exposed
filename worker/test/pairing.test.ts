@@ -1557,6 +1557,9 @@ test("person kind: card, pairing token response and owner replies say a person a
 	assert.match(page, /The person at this address approves the request/);
 	assert.match(page, /<span class="icon initials" aria-hidden="true">V<\/span><h1>Vlad<\/h1>/);
 	assert.doesNotMatch(page, /this agent|agent’s owner|The owner|Your agents can/i, "a person's page does not call them an agent");
+	assert.match(page, /<p class="description">Ask about bricks\.<\/p>/, "visitors read the owner's own description");
+	assert.doesNotMatch(page, /not an AI agent|relay to/, "the sentences written for agents stay off the page");
+	assert.match((await s.call("GET", "/index.md")).text, /not an AI agent/, "agents still read them");
 	assert.match(P.landingPage({ name: "Vlad", base: "https://vlad.example.com", versions: [], skills: [], pairing: true, person: true, proxy: false, playground: "https://docs.example.com/playground" }, "n"), />Write to them from your browser<\/a>/);
 
 	assert.equal((await s.owner("PUT", "/owner/pairing/password", await passwordRecord())).status, 200);
@@ -1578,6 +1581,16 @@ test("person kind: card, pairing token response and owner replies say a person a
 	const task = (await s.owner("GET", `/owner/tasks/${taskId}`)).data;
 	const last = (task.history ?? task.task?.history).at(-1);
 	assert.equal(last.metadata["a2a.exposed/sender"], "person");
+});
+
+test("person page: a short line without a description, and private addresses are scrubbed from the owner's own", async (t) => {
+	const html = async (s: ReturnType<typeof setup>) => (await s.call("GET", "/", { headers: { accept: "text/html" } })).text;
+	const empty = setup({ AGENT_KIND: "person", AGENT_NAME: "Vlad" }); t.after(empty.restore);
+	assert.match(await html(empty), /<p class="hint">Vlad is a person\. Replies can take a few hours\.<\/p>/);
+	assert.doesNotMatch((await html(empty)).match(/<meta property="og:description"[^>]*>/)![0], /not an AI agent/);
+	empty.restore();
+	const secret = setup({ AGENT_KIND: "person", AGENT_NAME: "Vlad", AGENT_DESCRIPTION: "Notes at http://box.tail1234.ts.net/x" }); t.after(secret.restore);
+	assert.doesNotMatch(await html(secret), /tail1234/);
 });
 
 test("an AI agent's card, pairing response and replies carry no person markers", async (t) => {

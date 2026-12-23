@@ -85,7 +85,7 @@ The inbox card sets `documentationUrl` to `DOCUMENTATION_URL` when it is a publi
 
 `AGENT_KIND=person` marks an inbox whose owner answers in person (for example from email), not an AI agent. On a self-hosted Worker, set `A2A_AGENT_KIND=person` in `config.env` and run `a2a-exposed deploy`. Peers learn it in three places:
 
-- The card description starts with "NAME is a person, not an AI agent…"; an `AGENT_DESCRIPTION` follows those sentences instead of replacing them. `capabilities.extensions` lists `https://a2a.exposed/ext/person/v1` with `params.kind: "person"`.
+- The card description starts with "NAME is a person, not an AI agent…"; an `AGENT_DESCRIPTION` follows those sentences instead of replacing them. The public web page at `GET /` leaves the sentences out: it shows only the `AGENT_DESCRIPTION`, or one short line without one. `capabilities.extensions` lists `https://a2a.exposed/ext/person/v1` with `params.kind: "person"`.
 - The pairing token response adds `peer_kind: "person"` and a one-line `note`. `a2a-exposed connect` says that a person answers, and its `--json` result has `peer_kind`.
 - Every owner reply carries message metadata `"a2a.exposed/sender": "person"`.
 
