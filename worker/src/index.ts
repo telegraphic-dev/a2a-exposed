@@ -121,15 +121,21 @@ function claimContextStmt(ctx: TenantContext, contextId: string, peer: string, t
 	).bind(contextId, peer, ts);
 }
 
-/** One attempt to store this peer's message id. A concurrent retry keeps the first claim. */
-function claimMessageStmt(ctx: TenantContext, peer: string, messageId: string, taskId: string, token: string, contextId: string) {
+/** How many of a peer's (?1) tasks nobody answered yet. */
+const OPEN_TASKS_SQL = "SELECT COUNT(*) FROM tasks WHERE peer = ?1 AND state IN ('submitted', 'working')";
+const TOO_MANY_OPEN = "too many unanswered messages";
+
+/** One attempt to store this peer's message id. A concurrent retry keeps the first claim. With `maxOpen`, nothing is
+ *  stored while that many of the peer's tasks are unanswered. */
+function claimMessageStmt(ctx: TenantContext, peer: string, messageId: string, taskId: string, token: string, contextId: string, maxOpen: number | null = null) {
 	return ctx.DB.prepare(
 		`INSERT INTO message_claims (peer, message_id, task_id, claim_token)
 		 SELECT ?1, ?2, ?3, ?4
 		 WHERE EXISTS (SELECT 1 FROM conversation_owners WHERE context_id = ?5 AND peer = ?1)
      AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=?3 AND sealed_reply_json IS NOT NULL)
+		   AND (?6 IS NULL OR (${OPEN_TASKS_SQL}) < ?6)
 		 ON CONFLICT(peer, message_id) DO NOTHING`,
-	).bind(peer, messageId, taskId, token, contextId);
+	).bind(peer, messageId, taskId, token, contextId, maxOpen);
 }
 
 function saveTaskIfClaimStmt(ctx: TenantContext, t: Json, messageId: string, token: string, peerIncarnation: string | null, peerTrust: PeerTrust | null, intent: Intent | null) {
@@ -1089,7 +1095,7 @@ function pubCfg(taskId: string, cfg: Json, version: string): Json {
 	return version.startsWith("1") ? { taskId, ...c } : { taskId, pushNotificationConfig: c };
 }
 
-type Rpc = (p: Json, label: string, version: string, ctx: TenantContext, ectx: ExecutionContext, authHash?: string) => Promise<Json>;
+type Rpc = (p: Json, label: string, version: string, ctx: TenantContext, ectx: ExecutionContext, authHash?: string, maxOpen?: number) => Promise<Json>;
 
 const ROUTING_KEEP_HOURS = 24 * 14;
 
@@ -1246,7 +1252,7 @@ async function routeInbound(ctx: TenantContext, peer: string, contextId: string,
 
 const sealedPairingBinding = (hash: string) => A.sha256("a2a-exposed sealed task pairing v1\n" + hash);
 
-const rpcSend: Rpc = async (params, label, version, ctx, ectx, authHash) => {
+const rpcSend: Rpc = async (params, label, version, ctx, ectx, authHash, maxOpen) => {
 	const msg = A.normMessage(params.message);
 	if (msg.role !== "user") throw new RpcError(-32602, "message.role must be user");
  const trustPeer = ctx.pairingTrustEnabled && authHash ? await ctx.DB.prepare("SELECT peer_incarnation, peer_trust, peer_trust_source FROM peers WHERE label=? AND token_hash=? AND source='pairing' AND revoked_at IS NULL").bind(label, authHash).first<{ peer_incarnation: string | null; peer_trust: string | null; peer_trust_source: string | null }>() : null;
@@ -1331,7 +1337,7 @@ const rpcSend: Rpc = async (params, label, version, ctx, ectx, authHash) => {
  const stored = creating
 		? await ctx.DB.batch([
 			claimContextStmt(ctx, contextId, label, ts),
-			claimMessageStmt(ctx, label, msg.messageId, task.id, claimToken, contextId),
+			claimMessageStmt(ctx, label, msg.messageId, task.id, claimToken, contextId, maxOpen),
 			saveTaskIfClaimStmt(ctx, task, msg.messageId, claimToken, peerIncarnation, peerTrust, ctx.pairingTrustEnabled ? routed.fields.intent : null),
 			msgIfClaimStmt(ctx, task, msg, claimToken, pairingBinding),
 			histIfClaimStmt(ctx, contextId, history, label, msg.messageId, claimToken, peerIncarnation, peerTrust),
@@ -1349,6 +1355,7 @@ const rpcSend: Rpc = async (params, label, version, ctx, ectx, authHash) => {
 	const held: Json = await ctx.DB.prepare(
 		"SELECT task_id, claim_token FROM message_claims WHERE peer = ? AND message_id = ?",
 	).bind(label, msg.messageId).first();
+	if (!held && creating && maxOpen !== undefined) throw new RpcError(-32602, TOO_MANY_OPEN);
 	if (!held || typeof held.task_id !== "string" || typeof held.claim_token !== "string") throw new RpcError(-32602, UNKNOWN_CONTEXT);
 	// Another attempt stored this message id. Return that task and do not wake again.
 	if (held.claim_token !== claimToken) {
@@ -3839,11 +3846,13 @@ async function decide(ctx: TenantContext, ectx: ExecutionContext, code: string, 
 	if (selectedTrust && selectedTrust !== "untrusted" && r.replaces_label) return { ok: false, invalidTrust: true, error: "Select untrusted for this replacement pairing" };
 	if (selectedTrust === "owned" && !await ownedPairingCurrent(ctx, r.peer_trust_source)) return { ok: false, invalidTrust: true, error: "Owned is unavailable for this pairing" };
  const peerTrust = approve && ctx.pairingTrustEnabled ? selectedTrust || "untrusted" : null;
- const label = !approve ? null : replacing ? r.replaces_label : await freeLabel(ctx, requestLabelBase(r));
+ let label: string | null = !approve ? null : replacing ? r.replaces_label : await freeLabel(ctx, requestLabelBase(r));
 	const u = await ctx.DB.prepare("UPDATE device_requests SET status = ?, label = ?, decided_ms = ?, decided_by = ?, peer_trust = ? WHERE device_hash = ? AND status = 'pending' AND expires_ms > ? AND (? != 'owned' OR peer_trust_source = ?)")
 		.bind(approve ? "approved" : "denied", label, Date.now(), by, peerTrust, r.device_hash, Date.now(), peerTrust ?? "untrusted", r.peer_trust_source ?? null).run();
 	if (u.meta.changes !== 1) return { ok: false, error: "that request was decided meanwhile" };
-	if (visitor && approve && !await admitVisitor(ctx, visitor, "ask", label)) {
+	const admitted = visitor && approve ? await admitVisitor(ctx, visitor, "ask", label!) : null;
+	if (admitted) label = admitted; // another approval may have taken the label meanwhile
+	else if (visitor && approve) {
 		await ctx.DB.prepare("UPDATE device_requests SET status = 'pending', label = NULL, decided_ms = NULL, decided_by = NULL WHERE device_hash = ?").bind(r.device_hash).run();
 		return { ok: false, error: `this agent already has ${V.messageLimits("ask").maxVisitors} visitors. Remove one first: ${cliCommand(ctx)} token list, then token revoke <label>.` };
 	}
@@ -5042,6 +5051,7 @@ async function visitorRequest(ctx: TenantContext, ectx: ExecutionContext, grant:
 	const existing = await waiting();
 	if (existing) return existing;
 	await ctx.DB.batch(pairingCleanup(ctx, now));
+	// checked here so a full queue costs none of the hourly requests, and again in the insert
 	const pending: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM device_requests WHERE status = 'pending' AND expires_ms > ? AND visitor_grant IS NOT NULL").bind(now).first();
 	if ((pending?.n ?? 0) >= V.LIMITS.maxPending || (await bump(ctx, "vis:requests", 3600)) > V.LIMITS.perHour) return null;
 	// The device code is thrown away: nobody can redeem this row at the token endpoint.
@@ -5049,9 +5059,10 @@ async function visitorRequest(ctx: TenantContext, ectx: ExecutionContext, grant:
 	for (let i = 0; i < 5; i++) {
 		const r = await ctx.DB.prepare(
 			`INSERT INTO device_requests (device_hash, user_code, client_name, ip, country, status, created_ms, expires_ms, interval_s, visitor_grant, visitor_app)
-			 SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM device_requests WHERE visitor_grant = ? AND status = 'pending' AND expires_ms > ?) ON CONFLICT DO NOTHING`,
+			 SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM device_requests WHERE visitor_grant = ? AND status = 'pending' AND expires_ms > ?)
+			   AND (SELECT COUNT(*) FROM device_requests WHERE status = 'pending' AND expires_ms > ? AND visitor_grant IS NOT NULL) < ? ON CONFLICT DO NOTHING`,
 		).bind(hash, P.newUserCode(), grant.visitor_name, grant.visitor_ip, grant.visitor_country, now, now + V.LIMITS.requestS * 1000, P.INTERVAL_S,
-			grant.label, grant.client_name || "an MCP app", grant.label, now).run();
+			grant.label, grant.client_name || "an MCP app", grant.label, now, now, V.LIMITS.maxPending).run();
 		if (r.meta.changes === 1) break;
 		if (await waiting()) return await waiting(); // a concurrent call filed it
 	}
@@ -5080,14 +5091,14 @@ async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorP
 /** Give a visitor their own peer. Its token is random and never handed out, so only this grant can use the peer. */
 async function admitVisitor(ctx: TenantContext, grant: Json, policy: V.VisitorPolicy, wanted = ""): Promise<string | null> {
 	const max = V.messageLimits(policy).maxVisitors;
-	const n: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM mcp_grants WHERE scope = ? AND revoked_at IS NULL AND peer_label IS NOT NULL AND refresh_expires_ms > ?").bind(V.CHAT_SCOPE, Date.now()).first();
-	if ((n?.n ?? 0) >= max) return null;
 	const hash = await A.sha256(A.randomToken());
 	let label = wanted || await freeLabel(ctx, V.peerLabelBase(grant.visitor_name || ""));
 	for (let i = 0; i < 5; i++) {
 		try {
-			await ctx.DB.prepare("INSERT INTO peers (label, token_hash, created_at, source, client_name, wake_policy_id) VALUES (?, ?, ?, 'visitor', ?, lower(hex(randomblob(16))))")
-				.bind(label, hash, A.nowIso(), grant.visitor_name || null).run();
+			const added = await ctx.DB.prepare(`INSERT INTO peers (label, token_hash, created_at, source, client_name, wake_policy_id) SELECT ?, ?, ?, 'visitor', ?, lower(hex(randomblob(16)))
+				WHERE (SELECT COUNT(*) FROM peers WHERE source = 'visitor' AND revoked_at IS NULL) < ? RETURNING label`)
+				.bind(label, hash, A.nowIso(), grant.visitor_name || null, max).first();
+			if (!added) return null; // full
 			break;
 		} catch (e) {
 			if (i === 4) throw e;
@@ -5808,16 +5819,19 @@ async function runVisitorTool(ctx: TenantContext, ectx: ExecutionContext, name: 
 	const current = wanted ? await visitorConversation(ctx, peer.label, wanted) : null;
 	if (wanted && !current) throw new ToolError("There is no conversation with that conversationId. Nothing was sent.");
 	const limits = V.messageLimits(policy);
-	const open: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE peer = ? AND state IN ('submitted', 'working')").bind(peer.label).first();
-	if ((open?.n ?? 0) >= limits.unanswered) throw new ToolError(`${open.n} messages to ${agent} are still unanswered. Nothing was sent. Wait for a reply first.`, "too_many_unanswered");
-	if ((await bump(ctx, `vis:msg:${peer.label}`, 3600)) > limits.perHour || (limits.totalPerHour !== null && (await bump(ctx, "vis:msg", 3600)) > limits.totalPerHour))
-		throw new ToolError(`Too many messages to ${agent} this hour. Nothing was sent. Try again later.`, "rate_limited");
 	// A question from the agent is answered on its own task; anything else starts a new task in the conversation.
 	const taskId = current && A.knownTaskState(current.latest.status.state) === "input-required" ? current.latest.id : undefined;
+	const tooMany = () => new ToolError(`${limits.unanswered} messages to ${agent} are still unanswered. Nothing was sent. Wait for a reply first.`, "too_many_unanswered");
+	// checked here so a refusal costs none of the hourly messages, and again where the message is stored
+	const open: Json = taskId ? null : await ctx.DB.prepare(`SELECT (${OPEN_TASKS_SQL}) AS n`).bind(peer.label).first();
+	if ((open?.n ?? 0) >= limits.unanswered) throw tooMany();
+	if ((await bump(ctx, `vis:msg:${peer.label}`, 3600)) > limits.perHour || (limits.totalPerHour !== null && (await bump(ctx, "vis:msg", 3600)) > limits.totalPerHour))
+		throw new ToolError(`Too many messages to ${agent} this hour. Nothing was sent. Try again later.`, "rate_limited");
 	let sent: Json;
 	try {
-		sent = await rpcSend({ message: { kind: "message", role: "user", messageId: A.newId(), parts: [{ kind: "text", text }], ...(wanted ? { contextId: wanted } : {}), ...(taskId ? { taskId } : {}) } }, peer.label, "0.3", ctx, ectx, peer.hash);
+		sent = await rpcSend({ message: { kind: "message", role: "user", messageId: A.newId(), parts: [{ kind: "text", text }], ...(wanted ? { contextId: wanted } : {}), ...(taskId ? { taskId } : {}) } }, peer.label, "0.3", ctx, ectx, peer.hash, limits.unanswered);
 	} catch (e) {
+		if (e instanceof RpcError && e.message === TOO_MANY_OPEN) throw tooMany();
 		if (e instanceof RpcError) throw new ToolError(`${e.message}. Nothing was sent.`);
 		throw e;
 	}

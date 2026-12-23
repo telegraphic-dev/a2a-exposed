@@ -399,3 +399,37 @@ test("a dashboard export has no visitor address or peer hash", async (t) => {
 	const text = JSON.stringify([tables.mcp_grants, tables.device_requests, tables.peers]);
 	assert.doesNotMatch(text, /198\.51\.100\.2[03]|peer_hash/);
 });
+
+test("limits: a full visitor can still answer a question, and parallel sends stay within the limit", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" });
+	const v = await s.visit();
+	const asked = await s.tool(v.access_token, "send", { text: "first" });
+	const { conversationId } = asked.structuredContent;
+	await s.reply(await s.taskId(conversationId), { text: "Which one?", state: "input-required" });
+	const sent = await Promise.all(Array.from({ length: 6 }, (_, i) => s.tool(v.access_token, "send", { text: `parallel ${i}` })));
+	assert.equal(sent.filter((r) => !r.isError).length, 3);
+	assert.deepEqual([...new Set(sent.filter((r) => r.isError).map((r) => r.structuredContent.error.code))], ["too_many_unanswered"]);
+	const answer = await s.tool(v.access_token, "send", { text: "the blue one", conversationId });
+	assert.ok(!answer.isError, answer.content[0].text);
+	assert.equal((await s.DB.prepare("SELECT COUNT(*) AS n FROM messages").first() as any).n, 6, "nothing is stored for a refused message");
+});
+
+test("limits: removing a visitor frees their place, and approvals name the visitor they admitted", async (t) => {
+	const s = setup(t);
+	const fill = (n: number) => { for (let i = 0; i < n; i++) s.DB.db.prepare("INSERT INTO peers (label, token_hash, created_at, source) VALUES (?, ?, ?, 'visitor')").run(`visitor-x-${i}`, `h${i}`, new Date().toISOString()); };
+	fill(100);
+	const jane = await s.visit();
+	const [r] = await s.pending();
+	assert.equal((await s.owner("POST", `/owner/pairing/${r.userCode}/approve`)).status, 409);
+	assert.equal((await s.owner("DELETE", "/owner/peers/visitor-x-0")).status, 200);
+	await s.approve();
+	assert.ok(!(await s.tool(jane.access_token, "send", { text: "hi" })).isError);
+	for (const i of [1, 2]) await s.owner("DELETE", `/owner/peers/visitor-x-${i}`);
+	await s.visit("Tom", "198.51.100.31");
+	await s.visit("Tom", "198.51.100.32");
+	const done = await Promise.all((await s.pending()).map((p) => s.owner("POST", `/owner/pairing/${p.userCode}/approve`)));
+	const labels = done.map((d) => d.data.label).sort();
+	const stored = (s.DB.db.prepare("SELECT label FROM peers WHERE client_name = 'Tom' ORDER BY label").all() as any[]).map((x) => x.label);
+	assert.deepEqual(labels, stored);
+	assert.equal(new Set(labels).size, 2);
+});
