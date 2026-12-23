@@ -4929,6 +4929,9 @@ async function issueMcpCode(ctx: TenantContext, clientName: string, redirect: st
 	return { ok: true, response: redirectWith(ctx, redirect, { code, state: params.state }) };
 }
 
+/** The authorization request a sign-in was started for. */
+const storedParams = ({ params }: Record<string, unknown>) => params && typeof params === "object" && !Array.isArray(params) ? params as Record<string, string> : {};
+
 /** GET /oauth/authorize/oidc/callback. Verifies the browser binding cookie and IdP sign-in, then renders a same-origin confirmation page. */
 async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head = false): Promise<Response> {
 	const nonce = P.randomB64();
@@ -4937,6 +4940,20 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 		const h = new Headers(P.pageHeaders(nonce));
 		if (clearBind) h.append("set-cookie", O.clearOidcBindCookieHeader());
 		return new Response(P.pageShell("Connect an MCP client", nonce, `<p class="n error">${P.esc(text)}</p>`), { status, headers: h });
+	};
+	const openForm = (origins: string[]) => {
+		const h = new Headers(P.pageHeaders(nonce, origins));
+		h.append("set-cookie", `a2a_mcp_csrf=${csrf}; Path=/oauth/authorize; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`);
+		h.append("set-cookie", O.clearOidcBindCookieHeader());
+		return h;
+	};
+	const visitorPage = async (status: number, c: AuthzCheck, over: Partial<V.VisitorPageModel>) => {
+		const policy = await visitorPolicy(ctx), agentName = ctx.AGENT_NAME || "this agent", redirectUri = c.redirect!;
+		if (policy === "off" || c.params.scope !== V.CHAT_SCOPE) return fail(400, "This agent doesn't take messages from visitors any more.", true);
+		return new Response(P.pageShell(`Chat with ${agentName}`, nonce, V.visitorBody({ agentName, person: Person.isPerson(ctx.AGENT_KIND), csrf, clientName: c.client!.client_name || "",
+			clientIdHost: c.client!.cimd ? new URL(c.client!.client_id).host : undefined, redirectUri, params: c.params,
+			name: "", approval: policy === "ask", ownerUrl: ownerSignInUrl(ctx, c.params), ...over })),
+		{ status, headers: openForm([new URL(redirectUri).origin, ...(over.signIn ? oidcFormOrigins(ctx) : [])]) });
 	};
 	const callback = {
 		kind: await O.oidcKind(ctx, url.searchParams.get("state") || "") === "visitor" ? "visitor" as const : "mcp" as const, redirectUri: `${oauthUrls(ctx).authorize}/oidc/callback`,
@@ -4951,28 +4968,22 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 	const done = await O.finishOidc(ctx, callback);
 	if (!done.ok) {
 		log("oidc_rejected", { kind: callback.kind, reason: done.reason });
+		// a visitor can sign in again, or go back to the app with Cancel
+		if (callback.kind === "visitor" && done.payload && visitorAccounts(ctx)) {
+			const c = await checkAuthorize(ctx, storedParams(done.payload), clientIp(req));
+			if (!c.fatal && !c.error && c.redirect && c.client) return await visitorPage(400, c, { signIn: O.approvalPolicy(ctx.gates.approvalOidc).label,
+				notice: { kind: "error", text: `${done.reason === "cancelled" ? "Sign-in was cancelled." : "Sign-in didn't finish."} Nothing was shared. Sign in again, or choose Cancel to go back to your app.` } });
+		}
 		return fail(400, done.error, true);
 	}
-	const params = done.payload.params;
-	const stored = params && typeof params === "object" && !Array.isArray(params) ? params as Record<string, string> : {};
-	const c = await checkAuthorize(ctx, stored, clientIp(req));
+	const c = await checkAuthorize(ctx, storedParams(done.payload), clientIp(req));
 	if (c.fatal || c.error || !c.redirect || !c.client) return fail(400, "This connection can no longer be approved. Start again from the MCP client.", true);
 	const clientName = String(done.payload.clientName || c.client.client_name || "");
 	const confirmToken = await O.createOidcConfirmation(ctx, {
 		kind: callback.kind, subject: done.subject, userCode: null,
 		payload: { params: c.params, redirect: c.redirect, clientName },
 	});
-	const origin = new URL(c.redirect).origin;
-	const h = new Headers(P.pageHeaders(nonce, [origin]));
-	h.append("set-cookie", `a2a_mcp_csrf=${csrf}; Path=/oauth/authorize; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`);
-	h.append("set-cookie", O.clearOidcBindCookieHeader());
-	if (callback.kind === "visitor") {
-		const policy = await visitorPolicy(ctx), agentName = ctx.AGENT_NAME || "this agent";
-		if (policy === "off" || c.params.scope !== V.CHAT_SCOPE) return fail(400, "This agent doesn't take messages from visitors any more.", true);
-		return new Response(P.pageShell(`Chat with ${agentName}`, nonce, V.visitorBody({ agentName, person: Person.isPerson(ctx.AGENT_KIND), csrf, clientName,
-			clientIdHost: c.client.cimd ? new URL(c.client.client_id).host : undefined, redirectUri: c.redirect, params: c.params, confirmToken,
-			name: P.cleanText(done.name), approval: policy === "ask", ownerUrl: ownerSignInUrl(ctx, c.params) })), { status: 200, headers: h });
-	}
+	if (callback.kind === "visitor") return await visitorPage(200, c, { confirmToken, clientName, name: P.cleanText(done.name) });
 	const body = M.consentConfirmBody({
 		agentName: ctx.AGENT_NAME || "this A2A endpoint",
 		cli: cliCommand(ctx),
@@ -4985,7 +4996,7 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 		redirectUri: c.redirect,
 		params: c.params,
 	});
-	return new Response(P.pageShell("Connect an MCP client", nonce, body), { status: 200, headers: h });
+	return new Response(P.pageShell("Connect an MCP client", nonce, body), { status: 200, headers: openForm([new URL(c.redirect).origin]) });
 }
 
 async function newGrantTokens() {

@@ -106,7 +106,8 @@ export function approvalPolicy(gate: ApprovalOidcGate): ApprovalPolicy {
 export type StartResult = { ok: true; location: string; bind: string } | { ok: false; error: string; reason: string };
 export type FinishResult =
 	| { ok: true; userCode: string | null; payload: Record<string, unknown>; subject: string; name: string }
-	| { ok: false; error: string; reason: string; userCode: string | null };
+	/** `payload` is set once the browser that started the sign-in is known to be the one coming back. */
+	| { ok: false; error: string; reason: string; userCode: string | null; payload?: Record<string, unknown> };
 export type ConfirmResult =
 	| { ok: true; subject: string; userCode: string | null; payload: Record<string, unknown> }
 	| { ok: false; error: string; reason: string };
@@ -402,15 +403,24 @@ async function openOidc(ctx: TenantContext, o: OidcCallback, consume: boolean): 
 		? await ctx.DB.prepare("DELETE FROM oidc_txns WHERE state = ? RETURNING *").bind(state).first()
 		: peek;
 	if (!row || row.kind !== o.kind) return { ok: false, error: "This sign-in expired or was already used. Nothing was approved.", reason: "state", userCode: null };
-	const userCode = row.user_code || null;
-	if (Date.now() >= row.expires_ms) return { ok: false, error: "This sign-in expired. Nothing was approved.", reason: "expired", userCode };
-	if (o.error || !o.code) return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode };
+	const userCode = row.user_code || null, payload = payloadOf(row);
+	if (Date.now() >= row.expires_ms) return { ok: false, error: "This sign-in expired. Nothing was approved.", reason: "expired", userCode, payload };
+	if (o.error || !o.code) return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode, payload };
 	if (!approvalPolicy(ctx.gates.approvalOidc).oidc || !ctx.approvalClientSecret())
 		return { ok: false, error: "OpenID Connect approval is not configured.", reason: "config", userCode };
 	return { row, userCode };
 }
 
 export type ReadOidcResult = (FinishResult & { ok: false }) | { ok: true; pending: true; userCode: string | null };
+
+/** What was stored when the sign-in started. */
+function payloadOf(row: { payload_json?: string }): Record<string, unknown> {
+	try {
+		const parsed = JSON.parse(row.payload_json || "{}");
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+	} catch { /* empty payload */ }
+	return {};
+}
 
 /**
  * What a callback can know without spending it. The sign-in row stays, and the identity provider is not called,
@@ -431,15 +441,15 @@ export async function finishOidc(ctx: TenantContext, o: {
 }): Promise<FinishResult> {
 	const opened = await openOidc(ctx, o, true);
 	if ("ok" in opened) return opened;
-	const { row, userCode } = opened;
+	const { row, userCode } = opened, payload = payloadOf(row);
 	const code = o.code;
-	if (!code) return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode };
+	if (!code) return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode, payload };
 	const gate = ctx.gates.approvalOidc;
 	const secret = ctx.approvalClientSecret();
-	if (!secret) return { ok: false, error: "OpenID Connect approval is not configured.", reason: "config", userCode };
+	if (!secret) return { ok: false, error: "OpenID Connect approval is not configured.", reason: "config", userCode, payload };
 	let disc: Discovery;
 	try { disc = await discover(ctx, gate.issuer); }
-	catch { return { ok: false, error: UNREACHABLE, reason: "discovery", userCode }; }
+	catch { return { ok: false, error: UNREACHABLE, reason: "discovery", userCode, payload }; }
 	let idToken = "";
 	try {
 		const body = new URLSearchParams({
@@ -450,20 +460,15 @@ export async function finishOidc(ctx: TenantContext, o: {
 			method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
 			body,
 		}, "token");
-		if (!res.ok) return { ok: false, error: UNREACHABLE, reason: "token", userCode };
+		if (!res.ok) return { ok: false, error: UNREACHABLE, reason: "token", userCode, payload };
 		const tok = await readJson(res, 65536);
 		idToken = typeof tok.id_token === "string" ? tok.id_token : "";
-	} catch { return { ok: false, error: UNREACHABLE, reason: "token", userCode }; }
+	} catch { return { ok: false, error: UNREACHABLE, reason: "token", userCode, payload }; }
 	let jwks: { keys?: any[] };
 	try { jwks = await getJson(ctx, disc.jwks_uri, "jwks"); }
-	catch { return { ok: false, error: UNREACHABLE, reason: "jwks", userCode }; }
+	catch { return { ok: false, error: UNREACHABLE, reason: "jwks", userCode, payload }; }
 	const verified = await verifyIdToken(idToken, jwks, { iss: gate.issuer, aud: gate.clientId, nonce: row.nonce, subjects: gate.allowedSubjects, visitor: o.kind === "visitor" });
-	if ("reason" in verified) return { ok: false, error: FAIL, reason: verified.reason, userCode };
-	let payload: Record<string, unknown> = {};
-	try {
-		const parsed = JSON.parse(row.payload_json || "{}");
-		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed;
-	} catch { /* empty payload */ }
+	if ("reason" in verified) return { ok: false, error: FAIL, reason: verified.reason, userCode, payload };
 	return { ok: true, userCode, payload, subject: verified.subject, name: verified.name };
 }
 

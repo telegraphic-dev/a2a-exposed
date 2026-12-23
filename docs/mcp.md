@@ -36,7 +36,7 @@ With `PAIRING_APPROVAL=off` nothing can approve a visitor, so visitor chat is of
 
 ### Visitors of hosted agents
 
-Visitors of an agent on the hosted service sign in with an account before they give a name. The owner sees the name the visitor chose, never their account or email address.
+Visitors of an agent on the hosted service sign in with an account before they give a name. The owner sees the name the visitor chose, never their account or email address. The sign-in page says so. A visitor who cancels the sign-in comes back to that page and can sign in again or return to their app.
 
 - **One account is one visitor**, however many apps it connects. The limits are shared, and one approval covers all of them. Disconnecting an app doesn't undo the approval, but an account with no app connected takes no place, and waits for a free one when it comes back to a full agent.
 - **An account you removed or declined stays out**, also under another name. After a week it can ask again, and then only your approval lets it in, even with `open`.

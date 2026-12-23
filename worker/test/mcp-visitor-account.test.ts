@@ -61,13 +61,13 @@ async function setup(t: TestContext, o: { config?: Record<string, string>; env?:
 		return { verifier, q: { response_type: "code", client_id: reg.data.client_id, redirect_uri: CALLBACK, state: "st", code_challenge: await M.s256(verifier), code_challenge_method: "S256", scope, resource: `${BASE}/mcp` } as Record<string, string> };
 	};
 	/** Sign in at the issuer and come back to the page that asks for a name. */
-	const signIn = async (q: Record<string, string>, over: Record<string, unknown>, decision = "signin") => {
+	const signIn = async (q: Record<string, string>, over: Record<string, unknown>, decision = "signin", answer = "code=c") => {
 		const page = await call("GET", `/oauth/authorize?${new URLSearchParams(q)}`);
 		const go = await call("POST", "/oauth/authorize", { form: { ...q, csrf: field(page.text, "csrf"), decision }, headers: { origin: BASE, cookie: cookies(page.headers) } });
 		assert.equal(go.status, 302, go.text);
 		const loc = new URL(go.headers.get("location")!), now = Math.floor(Date.now() / 1000);
 		claims = { iss: ISSUER, aud: "client-1", exp: now + 300, iat: now, nonce: loc.searchParams.get("nonce"), ...over };
-		const back = await call("GET", `/oauth/authorize/oidc/callback?code=c&state=${loc.searchParams.get("state")}`, { headers: { cookie: cookies(go.headers) } });
+		const back = await call("GET", `/oauth/authorize/oidc/callback?${answer}&state=${loc.searchParams.get("state")}`, { headers: { cookie: cookies(go.headers) } });
 		return { page, loc, back };
 	};
 	const confirm = (q: Record<string, string>, back: { text: string; headers: Headers }, over: Record<string, string> = {}) =>
@@ -115,6 +115,7 @@ test("sign-in: the visitor goes to the issuer, comes back to a prefilled name, a
 	assert.doesNotMatch(page.text, /name="visitor_name"/, "no name without a sign-in");
 	assert.equal(loc.searchParams.get("scope"), "openid visitor");
 	assert.match(back.text, /name="visitor_name" value="Jane Doe"/);
+	for (const p of [page, back]) assert.match(p.text, /Your email and account ID are not shared/);
 	assert.doesNotMatch(back.text, /visitor_a/, "the pseudonym is not shown");
 	assert.equal((await s.confirm(q, back, { oidc_confirm: "" })).status, 400);
 	const empty = await s.confirm(q, back, { visitor_name: "" });
@@ -130,6 +131,25 @@ test("sign-in: the visitor goes to the issuer, comes back to a prefilled name, a
 	await s.decide("approve");
 	assert.equal(await s.send(tok.data), "sent");
 	assert.equal(JSON.stringify(s.DB.db.prepare("SELECT * FROM visitor_accounts").all()).includes(JANE), false, "stored hashed");
+});
+
+test("sign-in: a visitor who cancels can sign in again or go back to the app", async (t) => {
+	const s = await setup(t);
+	for (const [answer, claims, text] of [["error=access_denied", {}, /Sign-in was cancelled\. Nothing was shared/], ["code=c", { sub: "owner-1" }, /Sign-in didn&#39;t finish\. Nothing was shared/]] as const) {
+		const { q } = await s.request();
+		const { back } = await s.signIn(q, claims, "signin", answer);
+		assert.equal(back.status, 400);
+		assert.match(back.text, text);
+		assert.doesNotMatch(back.text, /name="visitor_name"|name="oidc_confirm"/, "no name without a sign-in");
+		const post = (decision: string) => s.call("POST", "/oauth/authorize", { form: { ...q, csrf: /name="csrf" value="([^"]*)"/.exec(back.text)![1], decision },
+			headers: { origin: BASE, cookie: back.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") } });
+		assert.equal(new URL((await post("signin")).headers.get("location")!).origin, ISSUER);
+		const app = new URL((await post("deny")).headers.get("location")!);
+		assert.deepEqual([app.origin + app.pathname, app.searchParams.get("error"), app.searchParams.get("state")], [CALLBACK, "access_denied", "st"]);
+	}
+	const { q } = await s.request();
+	const stranger = await s.call("GET", `/oauth/authorize/oidc/callback?error=access_denied&state=${(await s.signIn(q, {}, "signin", "x=1")).loc.searchParams.get("state")}`);
+	assert.doesNotMatch(stranger.text, /<form/, "another browser gets no form");
 });
 
 test("sign-in: a proof belongs to one connection", async (t) => {
