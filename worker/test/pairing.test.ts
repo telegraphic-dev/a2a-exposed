@@ -1155,6 +1155,7 @@ test("card depth and doc links: documentationUrl, examples, iconUrl, working doc
 		assert.equal((await bad.call("GET", "/.well-known/agent-card.json")).data.iconUrl, undefined, icon);
 		const page = await bad.call("GET", "/", { headers: { accept: "text/html" } });
 		assert.doesNotMatch(page.text, /<img/, icon);
+		assert.match(page.text, /<span class="icon initials" aria-hidden="true">[^<]{1,3}<\/span><h1>/, "initials take the picture's place");
 		assert.doesNotMatch(page.headers.get("content-security-policy") ?? "", /img-src/, icon);
 		bad.restore();
 	}
@@ -1552,6 +1553,11 @@ test("person kind: card, pairing token response and owner replies say a person a
 	const card = (await s.call("GET", "/.well-known/agent-card.json")).data;
 	assert.match(card.description, /^Vlad is a person, not an AI agent\..*there is no one to relay to\. Ask about bricks\.$/);
 	assert.deepEqual(card.capabilities.extensions.map((e: any) => [e.uri, e.params.kind]), [["https://a2a.exposed/ext/person/v1", "person"]]);
+	const page = (await s.call("GET", "/", { headers: { accept: "text/html" } })).text.split("<main")[1]!;
+	assert.match(page, /The person at this address approves the request/);
+	assert.match(page, /<span class="icon initials" aria-hidden="true">V<\/span><h1>Vlad<\/h1>/);
+	assert.doesNotMatch(page, /this agent|agent’s owner|The owner|Your agents can/i, "a person's page does not call them an agent");
+	assert.match(P.landingPage({ name: "Vlad", base: "https://vlad.example.com", versions: [], skills: [], pairing: true, person: true, proxy: false, playground: "https://docs.example.com/playground" }, "n"), />Write to them from your browser<\/a>/);
 
 	assert.equal((await s.owner("PUT", "/owner/pairing/password", await passwordRecord())).status, 200);
 	const d = (await s.start()).data;

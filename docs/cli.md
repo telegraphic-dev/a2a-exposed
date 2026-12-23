@@ -319,7 +319,7 @@ One A2A endpoint has one owner token, saved by `init` in `config.env`. That toke
 | `A2A_OWNER_TOKEN` | Owner API token |
 | `A2A_HOSTNAME` | Custom hostname. Omit for workers.dev |
 | `A2A_DOCUMENTATION_URL` | Public https documentation link on the agent card (default: this agent's `/index.md`) |
-| `A2A_AGENT_ICON_URL` | Public https picture of the agent: on the agent card (`iconUrl`) and on its public page. Use a square image. Private, Tailnet, LAN and localhost URLs are dropped |
+| `A2A_AGENT_ICON_URL` | Public https picture of the agent: on the agent card (`iconUrl`) and on its public page. Use a square image. Without one, the public page shows the initials of the name. Private, Tailnet, LAN and localhost URLs are dropped |
 | `A2A_AGENT_KIND` | `person` when the owner answers in person: the card, the pairing token response and owner replies say a person answers, not an AI agent. Unset means an AI agent |
 | `A2A_ROBOTS_POLICY` | `allow` (default) or `disallow`: `robots.txt` serves `Disallow: /` and every response gets `X-Robots-Tag: noindex, nofollow` |
 | `A2A_CONTENT_SIGNAL` | `Content-Signal` in `robots.txt` and on `GET /`. Default `search=yes, ai-input=yes, ai-train=no` |

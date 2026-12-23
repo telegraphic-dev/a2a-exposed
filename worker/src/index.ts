@@ -4350,7 +4350,7 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 	const own = httpsPublicUrl(ctx.AGENT_ICON_URL, { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") });
 	const icon = own && card.iconUrl === own ? own : undefined;
 	const page = P.landingPage({ name: model.name, description: model.description, card,
-		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
+		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, person: Person.isPerson(ctx.AGENT_KIND), proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
 		playground: ctx.gates.browserPlayground ? links.playground : undefined,
 		socialImage: (await socialCardFor(ctx, model.pairing))?.url, icon }, nonce);
 	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce, icon), ...discovery } });
