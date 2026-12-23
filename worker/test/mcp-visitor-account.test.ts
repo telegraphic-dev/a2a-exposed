@@ -215,3 +215,17 @@ test("two apps that ask at once file one request, and a decline also stops an ap
 	assert.deepEqual(s.visitors(), []);
 	assert.equal(await s.send(await s.visit()), "visitor_ended", "a new sign-in doesn't get around it");
 });
+
+test("an approved account that comes back takes a free place, and keeps its approval while there is none", async (t) => {
+	const s = await setup(t);
+	const jane = await s.visit();
+	await s.decide("approve");
+	assert.equal(await s.send(jane), "sent");
+	await s.call("POST", "/oauth/revoke", { form: { token: jane.access_token } });
+	for (let i = 0; i < 100; i++) s.DB.db.prepare("INSERT INTO peers (label, token_hash, created_at, source) VALUES (?, ?, ?, 'visitor')").run(`visitor-x-${i}`, `h${i}`, new Date().toISOString());
+	const back = await s.visit();
+	assert.equal(await s.send(back), "visitors_full");
+	assert.equal((await s.pending()).length, 0, "the owner isn't asked again");
+	assert.equal((await s.owner("DELETE", "/owner/peers/visitor-x-0")).status, 200);
+	assert.deepEqual([await s.send(back), await s.send(await s.visit())], ["sent", "sent"], "a second app shares the place");
+});

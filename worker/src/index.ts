@@ -5034,7 +5034,8 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 		log("mcp_grant_issued", { ip, label, clientName: client.client_name, scope: r.scope });
 		if (r.scope === V.CHAT_SCOPE && (await visitorPolicy(ctx)) === "ask") {
 			const grant = (await grantByLabel(ctx, label))!;
-			if ((await visitorAccess(ctx, grant, "ask")).state === "waiting") await visitorRequest(ctx, ectx, grant);
+			const access = await visitorAccess(ctx, grant, "ask");
+			if (access.state === "waiting" && access.ask) await visitorRequest(ctx, ectx, grant);
 		}
 		return tokenResponse(t, r.scope || M.SCOPE);
 	}
@@ -5131,6 +5132,11 @@ async function visitorAccount(ctx: TenantContext, subject: string): Promise<Visi
 	return { state: Date.now() - since < V.LIMITS.blockedS * 1000 ? "ended" : "ask" };
 }
 
+/** How many visitors take a place. An approved account with no app connected takes none until it comes back. Binds the time in ms. */
+const VISITOR_COUNT_SQL = `SELECT COUNT(*) FROM peers p WHERE p.source = 'visitor' AND p.revoked_at IS NULL
+	AND (NOT EXISTS (SELECT 1 FROM visitor_accounts a WHERE a.peer_label = p.label AND a.peer_hash = p.token_hash)
+		OR EXISTS (SELECT 1 FROM mcp_grants g WHERE g.peer_label = p.label AND g.peer_hash = p.token_hash AND g.revoked_at IS NULL AND g.refresh_expires_ms > ?))`;
+
 /** Whether a chat grant may write now. Its peer is the authority: revoking or rotating that peer ends the access. */
 async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorPolicy): Promise<VisitorAccess> {
 	const g = await grantByLabel(ctx, grant.label);
@@ -5143,8 +5149,11 @@ async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorP
 	if (g.visitor_subject) {
 		const account = await visitorAccount(ctx, g.visitor_subject);
 		if (account.state === "active") { // approved before, from this app or another
-			await ctx.DB.prepare("UPDATE mcp_grants SET peer_label = ?, peer_hash = ? WHERE label = ? AND peer_label IS NULL").bind(account.label, account.hash, g.label).run();
-			return account;
+			const now = Date.now();
+			await ctx.DB.prepare(`UPDATE mcp_grants SET peer_label = ?1, peer_hash = ?2 WHERE label = ?3 AND peer_label IS NULL
+				AND (EXISTS (SELECT 1 FROM mcp_grants o WHERE o.peer_label = ?1 AND o.peer_hash = ?2 AND o.revoked_at IS NULL AND o.refresh_expires_ms > ?4)
+					OR (${VISITOR_COUNT_SQL.replace("?", "?4")}) < ?5)`).bind(account.label, account.hash, g.label, now, V.messageLimits(policy).maxVisitors).run();
+			return (await grantByLabel(ctx, g.label))?.peer_label ? account : { state: "waiting" }; // full: their approval stays
 		}
 		if (account.state === "ended") return { state: "ended" };
 		if (account.state === "ask") return { state: "waiting", ask: true };
@@ -5162,10 +5171,8 @@ async function admitVisitor(ctx: TenantContext, grant: Json, policy: V.VisitorPo
 	for (let i = 0; i < 5; i++) {
 		try {
 			const added = await ctx.DB.prepare(`INSERT INTO peers (label, token_hash, created_at, source, client_name, wake_policy_id) SELECT ?, ?, ?, 'visitor', ?, lower(hex(randomblob(16)))
-				WHERE (SELECT COUNT(*) FROM peers p WHERE p.source = 'visitor' AND p.revoked_at IS NULL
-					AND (NOT EXISTS (SELECT 1 FROM visitor_accounts a WHERE a.peer_label = p.label AND a.peer_hash = p.token_hash)
-						OR EXISTS (SELECT 1 FROM mcp_grants g WHERE g.peer_label = p.label AND g.peer_hash = p.token_hash AND g.revoked_at IS NULL AND g.refresh_expires_ms > ?))) < ? RETURNING label`)
-				.bind(label, hash, A.nowIso(), grant.visitor_name || null, Date.now(), max).first(); // an approved account with no app connected takes no place
+				WHERE (${VISITOR_COUNT_SQL}) < ? RETURNING label`)
+				.bind(label, hash, A.nowIso(), grant.visitor_name || null, Date.now(), max).first();
 			if (!added) return null; // full
 			break;
 		} catch (e) {
