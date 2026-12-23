@@ -4889,7 +4889,7 @@ async function visitorAuthorize(req: Request, ctx: TenantContext, url: URL, c: A
 	const show = (status: number, text = "", confirmToken = "") => o.page(status, V.visitorBody({ agentName: ctx.AGENT_NAME || "this agent", person: Person.isPerson(ctx.AGENT_KIND),
 		csrf: o.csrf, clientName: c.client!.client_name || "", clientIdHost: c.client!.cimd ? new URL(c.client!.client_id).host : undefined,
 		redirectUri: c.redirect!, params: c.params, name, approval: policy === "ask", ownerUrl: ownerSignInUrl(ctx, c.params),
-		...(accounts ? confirmToken ? { confirmToken } : { signIn: O.approvalPolicy(ctx.gates.approvalOidc).label } : {}),
+		...(accounts ? { [confirmToken ? "signedInWith" : "signIn"]: O.approvalPolicy(ctx.gates.approvalOidc).label, confirmToken } : {}),
 		...(text ? { notice: { kind: "error" as const, text } } : {}) }), [new URL(c.redirect!).origin, ...(accounts ? oidcFormOrigins(ctx) : [])]);
 	if (req.method === "GET") return show(200);
 	const reqOrigin = req.headers.get("origin");
@@ -4984,7 +4984,9 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 			if (!c.fatal && !c.error && c.redirect && c.client) return await visitorPage(400, c, { signIn: O.approvalPolicy(ctx.gates.approvalOidc).label,
 				notice: { kind: "error", text: `${done.reason === "cancelled" ? "Sign-in was cancelled." : "Sign-in didn't finish."} Nothing was shared. Sign in again, or choose Cancel to go back to your app.` } });
 		}
-		return fail(400, visitor ? "This sign-in expired or was started in another browser. Nothing was shared. Start connecting again from your app." : done.error, true);
+		if (!visitor) return fail(400, done.error, true);
+		return fail(400, ["state", "binding", "expired"].includes(done.reason) ? "This sign-in expired, was already used or was started in another browser. Nothing was shared. Start connecting again from your app."
+			: "Sign-in for visitors isn't available right now. Nothing was shared. Try again later from your app.", true);
 	}
 	const c = await checkAuthorize(ctx, storedParams(done.payload), clientIp(req));
 	if (c.fatal || c.error || !c.redirect || !c.client) return fail(400, "This connection can no longer be approved. Start again from the MCP client.", true);

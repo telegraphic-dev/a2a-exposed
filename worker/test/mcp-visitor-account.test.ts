@@ -61,12 +61,13 @@ async function setup(t: TestContext, o: { config?: Record<string, string>; env?:
 		return { verifier, q: { response_type: "code", client_id: reg.data.client_id, redirect_uri: CALLBACK, state: "st", code_challenge: await M.s256(verifier), code_challenge_method: "S256", scope, resource: `${BASE}/mcp` } as Record<string, string> };
 	};
 	/** Sign in at the issuer and come back to the page that asks for a name. */
-	const signIn = async (q: Record<string, string>, over: Record<string, unknown>, decision = "signin", answer = "code=c") => {
+	const signIn = async (q: Record<string, string>, over: Record<string, unknown>, decision = "signin", answer = "code=c", before = () => {}) => {
 		const page = await call("GET", `/oauth/authorize?${new URLSearchParams(q)}`);
 		const go = await call("POST", "/oauth/authorize", { form: { ...q, csrf: field(page.text, "csrf"), decision }, headers: { origin: BASE, cookie: cookies(page.headers) } });
 		assert.equal(go.status, 302, go.text);
 		const loc = new URL(go.headers.get("location")!), now = Math.floor(Date.now() / 1000);
 		claims = { iss: ISSUER, aud: "client-1", exp: now + 300, iat: now, nonce: loc.searchParams.get("nonce"), ...over };
+		before();
 		const back = await call("GET", `/oauth/authorize/oidc/callback?${answer}&state=${loc.searchParams.get("state")}`, { headers: { cookie: cookies(go.headers) } });
 		return { page, loc, back };
 	};
@@ -94,7 +95,7 @@ async function setup(t: TestContext, o: { config?: Record<string, string>; env?:
 		return r.data;
 	};
 	const visitors = () => (DB.db.prepare("SELECT label FROM peers WHERE source = 'visitor' AND revoked_at IS NULL ORDER BY label").all() as any[]).map((r) => r.label);
-	return { DB, call, owner, request, signIn, confirm, visit, send, pending, decide, visitors };
+	return { DB, ctx, call, owner, request, signIn, confirm, visit, send, pending, decide, visitors };
 }
 
 test("policy: hosted chat needs the platform's visitor sign-in; people start open, agents on ask", async (t) => {
@@ -125,6 +126,7 @@ test("sign-in: the visitor goes to the issuer, comes back to a prefilled name, a
 	const empty = await s.confirm(q, back, { visitor_name: "" });
 	assert.equal(empty.status, 400);
 	assert.match(empty.text, /name="oidc_confirm" value="[^"]+"/, "a missing name does not spend the sign-in");
+	assert.match(empty.text, /You're signed in with Example ID/);
 	const done = await s.confirm(q, back);
 	assert.equal(done.status, 302, done.text);
 	assert.equal((await s.confirm(q, back)).status, 400, "single use");
@@ -157,6 +159,14 @@ test("sign-in: a visitor who cancels can sign in again or go back to the app", a
 	const stranger = await s.call("GET", `/oauth/authorize/oidc/callback?error=access_denied&state=${new URL(go.headers.get("location")!).searchParams.get("state")}`);
 	assert.match(stranger.text, /<h1>Chat with Test Agent<\/h1>.*started in another browser/s);
 	assert.doesNotMatch(stranger.text, /<form/, "another browser gets no form");
+	const reload = await s.call("GET", `/oauth/authorize/oidc/callback?code=c&state=${new URL(go.headers.get("location")!).searchParams.get("state")}`);
+	assert.match(reload.text, /<h1>Chat with Test Agent<\/h1>.*was already used/s, "a used sign-in keeps the visitor's wording");
+	assert.doesNotMatch(reload.text, /MCP client|approved/);
+	// the issuer settings went away while the visitor was signing in
+	const gate = s.ctx.gates.approvalOidc;
+	const { back } = await s.signIn((await s.request()).q, {}, "signin", "code=c", () => { (s.ctx.gates as any).approvalOidc = { ...gate, clientId: "" }; });
+	assert.match(back.text, /isn&#39;t available right now\. Nothing was shared/);
+	assert.doesNotMatch(back.text, /another browser|not configured/);
 });
 
 test("sign-in: a proof belongs to one connection", async (t) => {
