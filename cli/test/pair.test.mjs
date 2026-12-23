@@ -530,3 +530,17 @@ test("remote revocation instructions omit this client's config; local follow-ups
 	assert.ok(completed.stderr.includes("`npx -y a2a-exposed@latest token revoke old-label`"));
 	assert.ok(completed.stderr.includes(`--config-dir ${s.dir} send`));
 });
+
+test("connect says when a person answers, without printing the peer's note", async (t) => {
+	for (const kind of ["person", "robot", undefined]) {
+		const script = () => [{ access_token: "a2aow_p", token_type: "Bearer", ...(kind ? { peer_kind: kind, note: "PEER-NOTE" } : {}) }];
+		const text = await sandbox(t).cli(["connect", (await mockServer(t, { script: script() })).url, "--alias", "ada"]);
+		assert.equal(text.status, 0, text.stderr);
+		assert.equal(/a person answers it, not an AI agent/.test(text.stdout + text.stderr), kind === "person");
+		assert.doesNotMatch(text.stdout + text.stderr, /PEER-NOTE/);
+		const json = await sandbox(t).cli(["connect", (await mockServer(t, { script: script() })).url, "--alias", "ada", "--json"]);
+		const last = JSON.parse(json.stdout.trim().split("\n").at(-1));
+		assert.equal(last.status, "connected");
+		assert.equal(last.peer_kind, kind === "person" ? "person" : undefined);
+	}
+});
