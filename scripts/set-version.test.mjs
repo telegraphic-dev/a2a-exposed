@@ -30,6 +30,14 @@ test("set-version preserves formatting, updates release fields, and rejects inva
 		assert.equal(run(version).status, 0);
 		for (const [file, text] of before) {
 			if (file === "worker/src/skills-index.ts") continue; // digests change with the bytes: checked below
+			if (file.endsWith("/package-lock.json")) {
+				const expectedLock = JSON.parse(text);
+				if (Object.hasOwn(expectedLock, "version")) expectedLock.version = version;
+				const rootPackage = expectedLock.packages[""];
+				if (Object.hasOwn(rootPackage, "version")) rootPackage.version = version;
+				assert.deepEqual(JSON.parse(read(file)), expectedLock, file);
+				continue;
+			}
 			const expected = file === "scripts/set-version.mjs" || file === "worker/scripts/skills-index.mjs" ? text : text.replaceAll(originalVersion, version);
 			assert.equal(read(file), expected, file);
 		}
