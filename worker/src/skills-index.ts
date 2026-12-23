@@ -4,11 +4,11 @@ export const SKILLS: readonly { name: string; description: string; digest: strin
 	{
 		"name": "a2a-exposed",
 		"description": "Use when woken by an a2a-exposed wake (an A2A endpoint webhook, a pairing request, or a scheduled check), when reading or replying on the A2A endpoint, when told to connect to an A2A agent URL (such as https://name.a2a.exposed), when messaging or pairing with another A2A agent, or when managing which peers may reach this agent. Not for deploying or configuring the Worker or creating hosted agents (use a2a-exposed-setup).",
-		"digest": "sha256:8b944b6c47feca1b2bbee37ebb2a84d87698cdc7df422d9d9b5a3e630970eb29"
+		"digest": "sha256:7e98bcfc43a8d3f17e8420d7aa23c3d0b1668b125bc5152dc97d6396dbae1a00"
 	},
 	{
 		"name": "a2a-exposed-setup",
 		"description": "Use when deploying, redeploying, or configuring the a2a-exposed Cloudflare Worker, a wake webhook, polling, or a public façade for an agent that already speaks A2A, or creating a hosted agent on a2a.exposed. Not for reading or replying to messages (use a2a-exposed).",
-		"digest": "sha256:734b6b2fe936ce567aa5da3f4c502db091ab81bcf4419d2cbbfb8b54d07faf8b"
+		"digest": "sha256:97dd34a6105b2169ab27e25376024f65097d7d1ed147863c6a1cb27d7348dfa7"
 	}
 ];
