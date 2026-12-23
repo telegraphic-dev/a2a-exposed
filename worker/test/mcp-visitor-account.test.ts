@@ -115,7 +115,11 @@ test("sign-in: the visitor goes to the issuer, comes back to a prefilled name, a
 	assert.doesNotMatch(page.text, /name="visitor_name"/, "no name without a sign-in");
 	assert.equal(loc.searchParams.get("scope"), "openid visitor");
 	assert.match(back.text, /name="visitor_name" value="Jane Doe"/);
-	for (const p of [page, back]) assert.match(p.text, /Your email and account ID are not shared/);
+	for (const p of [page, back]) {
+		assert.match(p.text, /Your email and account ID are not shared/);
+		assert.match(p.text, /The owner can also see your network \(IP\) address and country/);
+	}
+	assert.match(back.text, /You're signed in with Example ID/);
 	assert.doesNotMatch(back.text, /visitor_a/, "the pseudonym is not shown");
 	assert.equal((await s.confirm(q, back, { oidc_confirm: "" })).status, 400);
 	const empty = await s.confirm(q, back, { visitor_name: "" });
@@ -135,7 +139,7 @@ test("sign-in: the visitor goes to the issuer, comes back to a prefilled name, a
 
 test("sign-in: a visitor who cancels can sign in again or go back to the app", async (t) => {
 	const s = await setup(t);
-	for (const [answer, claims, text] of [["error=access_denied", {}, /Sign-in was cancelled\. Nothing was shared/], ["code=c", { sub: "owner-1" }, /Sign-in didn&#39;t finish\. Nothing was shared/]] as const) {
+	for (const [answer, claims, text] of [["error=access_denied", {}, /Sign-in was cancelled\. Nothing was shared/], ["error=server_error", {}, /Sign-in didn&#39;t finish\. Nothing was shared/], ["code=c", { sub: "owner-1" }, /Sign-in didn&#39;t finish\. Nothing was shared/]] as const) {
 		const { q } = await s.request();
 		const { back } = await s.signIn(q, claims, "signin", answer);
 		assert.equal(back.status, 400);
@@ -148,7 +152,10 @@ test("sign-in: a visitor who cancels can sign in again or go back to the app", a
 		assert.deepEqual([app.origin + app.pathname, app.searchParams.get("error"), app.searchParams.get("state")], [CALLBACK, "access_denied", "st"]);
 	}
 	const { q } = await s.request();
-	const stranger = await s.call("GET", `/oauth/authorize/oidc/callback?error=access_denied&state=${(await s.signIn(q, {}, "signin", "x=1")).loc.searchParams.get("state")}`);
+	const page = await s.call("GET", `/oauth/authorize?${new URLSearchParams(q)}`);
+	const go = await s.call("POST", "/oauth/authorize", { form: { ...q, csrf: /name="csrf" value="([^"]*)"/.exec(page.text)![1], decision: "signin" }, headers: { origin: BASE, cookie: page.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") } });
+	const stranger = await s.call("GET", `/oauth/authorize/oidc/callback?error=access_denied&state=${new URL(go.headers.get("location")!).searchParams.get("state")}`);
+	assert.match(stranger.text, /<h1>Chat with Test Agent<\/h1>.*started in another browser/s);
 	assert.doesNotMatch(stranger.text, /<form/, "another browser gets no form");
 });
 

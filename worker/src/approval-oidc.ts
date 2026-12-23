@@ -113,6 +113,7 @@ export type ConfirmResult =
 	| { ok: false; error: string; reason: string };
 
 const FAIL = "Sign-in could not be verified. Nothing was approved.";
+const UNFINISHED = "Sign-in didn't finish. Nothing was approved.";
 const UNREACHABLE = "The identity provider could not be reached. Nothing was approved.";
 
 function b64url(bytes: Uint8Array): string {
@@ -405,7 +406,8 @@ async function openOidc(ctx: TenantContext, o: OidcCallback, consume: boolean): 
 	if (!row || row.kind !== o.kind) return { ok: false, error: "This sign-in expired or was already used. Nothing was approved.", reason: "state", userCode: null };
 	const userCode = row.user_code || null, payload = payloadOf(row);
 	if (Date.now() >= row.expires_ms) return { ok: false, error: "This sign-in expired. Nothing was approved.", reason: "expired", userCode, payload };
-	if (o.error || !o.code) return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode, payload };
+	if (o.error === "access_denied") return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode, payload };
+	if (o.error || !o.code) return { ok: false, error: UNFINISHED, reason: "provider", userCode, payload };
 	if (!approvalPolicy(ctx.gates.approvalOidc).oidc || !ctx.approvalClientSecret())
 		return { ok: false, error: "OpenID Connect approval is not configured.", reason: "config", userCode };
 	return { row, userCode };
@@ -443,7 +445,7 @@ export async function finishOidc(ctx: TenantContext, o: {
 	if ("ok" in opened) return opened;
 	const { row, userCode } = opened, payload = payloadOf(row);
 	const code = o.code;
-	if (!code) return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode, payload };
+	if (!code) return { ok: false, error: UNFINISHED, reason: "provider", userCode, payload };
 	const gate = ctx.gates.approvalOidc;
 	const secret = ctx.approvalClientSecret();
 	if (!secret) return { ok: false, error: "OpenID Connect approval is not configured.", reason: "config", userCode, payload };
