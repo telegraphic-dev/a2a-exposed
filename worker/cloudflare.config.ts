@@ -65,6 +65,7 @@ const plain: Record<string, string> = {
 	RETIRED_HOSTNAMES: v("A2A_RETIRED_HOSTNAMES"), // custom domains this agent moved away from (see movedResponse)
 	PAIRING_APPROVAL: v("PAIRING_APPROVAL") || "human", // device-flow pairing: human (approval password on /device) | agent | off
 	PAIRING_TRUST_ENABLED: e.TENANCY === "host" && e.PAIRING_TRUST_ENABLED === "1" ? "1" : "",
+	VISITOR_SIGN_IN: e.TENANCY === "host" && e.VISITOR_SIGN_IN === "1" ? "1" : "", // the platform issuer signs in visitors (scope `visitor`)
 	MCP: v("A2A_MCP"), // remote MCP server (owner inbox at /admin/mcp, visitor chat at /mcp): on unless "off"; never in proxy mode
 	MCP_VISITORS: v("A2A_MCP_VISITORS"), // who may chat at /mcp: open | ask (default) | off
 	PBKDF2_ITERATIONS: v("A2A_PBKDF2_ITERATIONS"), // approval password hashing; default 100000 (the Workers maximum), at least 50000

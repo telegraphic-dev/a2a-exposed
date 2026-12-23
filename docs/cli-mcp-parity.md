@@ -77,8 +77,8 @@ This page tracks what an owner or agent can do on each a2a.exposed surface, so t
 | Owner token rotation | partial: self-host `init --rotate-owner-token`; a hosted config refuses it and points to the dashboard or MCP `rotate_owner_token` ([#461](https://github.com/telegraphic-dev/a2a-exposed/issues/461)) | yes: setup `SKILL.md:107` | yes: `rotate_owner_token`, shown only on the confirm page  | no (by design) | yes: Advanced > Rotate owner token; linked Worker |
 | Manual peer token issue / rotate | yes: `token issue / rotate` (`main.mjs:754`) | yes: `references/tokens.md` | no (by design: shown-once secret) | no (by design) | no |
 | MCP client grants (list / revoke) | yes: `token list` shows `mcp-*`; `token revoke mcp-<client>` | partial: `docs/mcp.md` only | n/a | n/a | yes: hosted Connected clients |
-| Who may write over MCP (visitor chat policy) | yes: `init` / `deploy` `--mcp-visitors ask\|open\|off` | partial: `docs/mcp.md` only | no: not offered for hosted agents | no (by design): connectors change no settings | no |
-| Visitors (approve, list, remove) | yes: `pair list`, `pair approve / deny`, `token list`, `token revoke visitor-<name>` | partial: `docs/mcp.md` only | no: not offered for hosted agents | partial: `pairing_requests` and `list_peers` show them; approving is owner-only | Worker `/device` |
+| Who may write over MCP (visitor chat policy) | yes: `init` / `deploy` `--mcp-visitors ask\|open\|off` | partial: `docs/mcp.md` only | no | no (by design): connectors change no settings | no |
+| Visitors (approve, list, remove) | yes: `pair list`, `pair approve / deny`, `token list`, `token revoke visitor-<name>` | partial: `docs/mcp.md` only | partial: listed like other requests and peers | partial: `pairing_requests` and `list_peers` show them; approving is owner-only | Worker `/device` |
 | **Export and backup** | | | | | |
 | Export / backup | yes: `export [--sql]` full dump (`main.mjs:753`, `commands.mjs:516`) | yes: `references/troubleshooting.md:39` | no | no | yes: hosted redacted "Download SQL"; linked Worker backup *(unverified-live)*; restore: nowhere |
 | **Self-host** | | | | | |

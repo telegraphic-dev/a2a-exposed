@@ -94,6 +94,8 @@ export interface WorkerBindings extends ConfigFields {
 	/** Deployment-only guard; tenant overlays cannot grant staging enforcement. */
 	WAKE_ROUTING_ENV?: string;
 	PAIRING_TRUST_ENABLED?: string;
+	/** Deployment-only: "1" when the hosted issuer answers the `visitor` scope. Visitor chat is off for hosted agents without it. */
+	VISITOR_SIGN_IN?: string;
 	DB: SqlDb;
 	HTTP_RELAY_ENABLED?: string;
 	HTTP_RELAY?: DoNamespace;
@@ -218,6 +220,8 @@ export interface FeatureGates {
 	/** The hosted browser playground (browser CORS and the landing-page link) is on for hosted staging and production. */
 	browserPlayground: boolean;
 	quotas: boolean;
+	/** The hosted issuer signs in visitors. */
+	visitorSignIn: boolean;
 	usageSink: "" | "d1";
 	wakeTargetPolicy: "" | "public-https";
 	/** Checked wake, peer, and client-metadata requests retry a socket-policy refusal of a Cloudflare address with fetch. */
@@ -396,6 +400,7 @@ export function parseGates(env: WorkerBindings): ParsedGates {
 			hostedStorage: tenancy === "host" && !!env.TENANT_DO,
 			browserPlayground: env.SITE_ENV === "staging" || env.SITE_ENV === "production",
 			quotas: env.QUOTAS === "on",
+			visitorSignIn: tenancy === "host" && env.VISITOR_SIGN_IN === "1",
 			usageSink: env.USAGE_SINK === "d1" ? "d1" : "",
 			wakeTargetPolicy: env.WAKE_TARGET_POLICY === "public-https" ? "public-https" : "",
 			cloudflareEdgeEgress: env.EGRESS_CLOUDFLARE_EDGE === "1",

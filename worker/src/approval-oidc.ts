@@ -20,7 +20,8 @@ export function clearOidcBindCookieHeader(): string {
 const SKEW_S = 60;
 const FETCH_MS = 5000;
 
-export type OidcKind = "device" | "mcp";
+/** `visitor` proves who a person writing to this agent is. It approves nothing and needs no place on the allowlist. */
+export type OidcKind = "device" | "mcp" | "visitor";
 
 export interface ApprovalPolicy {
 	oidc: boolean;
@@ -104,13 +105,15 @@ export function approvalPolicy(gate: ApprovalOidcGate): ApprovalPolicy {
 
 export type StartResult = { ok: true; location: string; bind: string } | { ok: false; error: string; reason: string };
 export type FinishResult =
-	| { ok: true; userCode: string | null; payload: Record<string, unknown>; subject: string }
-	| { ok: false; error: string; reason: string; userCode: string | null };
+	| { ok: true; userCode: string | null; payload: Record<string, unknown>; subject: string; name: string }
+	/** `payload` is set once the browser that started the sign-in is known to be the one coming back. */
+	| { ok: false; error: string; reason: string; userCode: string | null; payload?: Record<string, unknown> };
 export type ConfirmResult =
 	| { ok: true; subject: string; userCode: string | null; payload: Record<string, unknown> }
 	| { ok: false; error: string; reason: string };
 
 const FAIL = "Sign-in could not be verified. Nothing was approved.";
+const UNFINISHED = "Sign-in didn't finish. Nothing was approved.";
 const UNREACHABLE = "The identity provider could not be reached. Nothing was approved.";
 
 function b64url(bytes: Uint8Array): string {
@@ -267,6 +270,15 @@ async function discover(ctx: TenantContext, issuer: string): Promise<Discovery> 
 	};
 }
 
+/** The issuer signs in any account for this scope and answers with a pseudonym and a name, never the account id or email. */
+const VISITOR_SCOPE = "visitor";
+const VISITOR_SUBJECT = /^visitor_[a-f0-9]{64}$/;
+
+/** Which kind of sign-in a callback belongs to, or null when its state is unknown. */
+export async function oidcKind(ctx: TenantContext, state: string): Promise<string | null> {
+	return (await ctx.DB.prepare("SELECT kind FROM oidc_txns WHERE state = ?").bind(state).first<{ kind: string }>())?.kind ?? null;
+}
+
 /** Begin a sign-in. `userCode` is stored with the state and is not put on the identity provider's URL. */
 export async function startOidc(ctx: TenantContext, o: {
 	kind: OidcKind; redirectUri: string; csrf: string; userCode: string | null; payload: Record<string, unknown>;
@@ -297,7 +309,7 @@ export async function startOidc(ctx: TenantContext, o: {
 	u.searchParams.set("client_id", gate.clientId);
 	u.searchParams.set("redirect_uri", o.redirectUri);
 	// `email` is required for an email allowlist: providers omit `email` and `email_verified` unless this scope is requested.
-	u.searchParams.set("scope", "openid email");
+	u.searchParams.set("scope", o.kind === "visitor" ? `openid ${VISITOR_SCOPE}` : "openid email");
 	u.searchParams.set("state", state);
 	u.searchParams.set("nonce", nonce);
 	u.searchParams.set("code_challenge", challenge);
@@ -333,7 +345,7 @@ function subjectAllowed(claims: { sub?: unknown; email?: unknown; email_verified
 	return onAllowlist(claims.email, subjects);
 }
 
-async function verifyIdToken(token: string, jwks: { keys?: any[] }, expect: { iss: string; aud: string; nonce: string; subjects: string[] }): Promise<{ subject: string } | { reason: string }> {
+async function verifyIdToken(token: string, jwks: { keys?: any[] }, expect: { iss: string; aud: string; nonce: string; subjects: string[]; visitor: boolean }): Promise<{ subject: string; name: string } | { reason: string }> {
 	if (typeof token !== "string" || token.length < 20 || token.length > ID_TOKEN_MAX) return { reason: "token" };
 	const parts = token.split(".");
 	if (parts.length !== 3) return { reason: "token" };
@@ -363,8 +375,10 @@ async function verifyIdToken(token: string, jwks: { keys?: any[] }, expect: { is
 	const nowS = Date.now() / 1000;
 	if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp + SKEW_S < nowS) return { reason: "exp" };
 	if (typeof claims.nbf === "number" && claims.nbf - SKEW_S > nowS) return { reason: "nbf" };
-	if (!subjectAllowed(claims, expect.subjects)) return { reason: "sub" };
-	return { subject: typeof claims.sub === "string" ? claims.sub : String(claims.email) };
+	// A visitor's token never approves anything, and an owner's token never signs in a visitor.
+	if ((claims.visitor === true) !== expect.visitor) return { reason: "sub" };
+	if (expect.visitor ? !VISITOR_SUBJECT.test(String(claims.sub)) : !subjectAllowed(claims, expect.subjects)) return { reason: "sub" };
+	return { subject: typeof claims.sub === "string" ? claims.sub : String(claims.email), name: typeof claims.name === "string" ? claims.name : "" };
 }
 
 type OidcCallback = { kind: OidcKind; state: string; code: string | null; error: string | null; bind: string };
@@ -390,15 +404,25 @@ async function openOidc(ctx: TenantContext, o: OidcCallback, consume: boolean): 
 		? await ctx.DB.prepare("DELETE FROM oidc_txns WHERE state = ? RETURNING *").bind(state).first()
 		: peek;
 	if (!row || row.kind !== o.kind) return { ok: false, error: "This sign-in expired or was already used. Nothing was approved.", reason: "state", userCode: null };
-	const userCode = row.user_code || null;
-	if (Date.now() >= row.expires_ms) return { ok: false, error: "This sign-in expired. Nothing was approved.", reason: "expired", userCode };
-	if (o.error || !o.code) return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode };
+	const userCode = row.user_code || null, payload = payloadOf(row);
+	if (Date.now() >= row.expires_ms) return { ok: false, error: "This sign-in expired. Nothing was approved.", reason: "expired", userCode, payload };
+	if (o.error === "access_denied") return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode, payload };
+	if (o.error || !o.code) return { ok: false, error: UNFINISHED, reason: "provider", userCode, payload };
 	if (!approvalPolicy(ctx.gates.approvalOidc).oidc || !ctx.approvalClientSecret())
 		return { ok: false, error: "OpenID Connect approval is not configured.", reason: "config", userCode };
 	return { row, userCode };
 }
 
 export type ReadOidcResult = (FinishResult & { ok: false }) | { ok: true; pending: true; userCode: string | null };
+
+/** What was stored when the sign-in started. */
+function payloadOf(row: { payload_json?: string }): Record<string, unknown> {
+	try {
+		const parsed = JSON.parse(row.payload_json || "{}");
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+	} catch { /* empty payload */ }
+	return {};
+}
 
 /**
  * What a callback can know without spending it. The sign-in row stays, and the identity provider is not called,
@@ -419,15 +443,15 @@ export async function finishOidc(ctx: TenantContext, o: {
 }): Promise<FinishResult> {
 	const opened = await openOidc(ctx, o, true);
 	if ("ok" in opened) return opened;
-	const { row, userCode } = opened;
+	const { row, userCode } = opened, payload = payloadOf(row);
 	const code = o.code;
-	if (!code) return { ok: false, error: "Sign-in was cancelled. Nothing was approved.", reason: "cancelled", userCode };
+	if (!code) return { ok: false, error: UNFINISHED, reason: "provider", userCode, payload };
 	const gate = ctx.gates.approvalOidc;
 	const secret = ctx.approvalClientSecret();
-	if (!secret) return { ok: false, error: "OpenID Connect approval is not configured.", reason: "config", userCode };
+	if (!secret) return { ok: false, error: "OpenID Connect approval is not configured.", reason: "config", userCode, payload };
 	let disc: Discovery;
 	try { disc = await discover(ctx, gate.issuer); }
-	catch { return { ok: false, error: UNREACHABLE, reason: "discovery", userCode }; }
+	catch { return { ok: false, error: UNREACHABLE, reason: "discovery", userCode, payload }; }
 	let idToken = "";
 	try {
 		const body = new URLSearchParams({
@@ -438,21 +462,16 @@ export async function finishOidc(ctx: TenantContext, o: {
 			method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
 			body,
 		}, "token");
-		if (!res.ok) return { ok: false, error: UNREACHABLE, reason: "token", userCode };
+		if (!res.ok) return { ok: false, error: UNREACHABLE, reason: "token", userCode, payload };
 		const tok = await readJson(res, 65536);
 		idToken = typeof tok.id_token === "string" ? tok.id_token : "";
-	} catch { return { ok: false, error: UNREACHABLE, reason: "token", userCode }; }
+	} catch { return { ok: false, error: UNREACHABLE, reason: "token", userCode, payload }; }
 	let jwks: { keys?: any[] };
 	try { jwks = await getJson(ctx, disc.jwks_uri, "jwks"); }
-	catch { return { ok: false, error: UNREACHABLE, reason: "jwks", userCode }; }
-	const verified = await verifyIdToken(idToken, jwks, { iss: gate.issuer, aud: gate.clientId, nonce: row.nonce, subjects: gate.allowedSubjects });
-	if ("reason" in verified) return { ok: false, error: FAIL, reason: verified.reason, userCode };
-	let payload: Record<string, unknown> = {};
-	try {
-		const parsed = JSON.parse(row.payload_json || "{}");
-		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed;
-	} catch { /* empty payload */ }
-	return { ok: true, userCode, payload, subject: verified.subject };
+	catch { return { ok: false, error: UNREACHABLE, reason: "jwks", userCode, payload }; }
+	const verified = await verifyIdToken(idToken, jwks, { iss: gate.issuer, aud: gate.clientId, nonce: row.nonce, subjects: gate.allowedSubjects, visitor: o.kind === "visitor" });
+	if ("reason" in verified) return { ok: false, error: FAIL, reason: verified.reason, userCode, payload };
+	return { ok: true, userCode, payload, subject: verified.subject, name: verified.name };
 }
 
 /** Store a short-lived, single-use confirmation token bound to the verified OIDC subject (stored hashed). */

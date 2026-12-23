@@ -32,7 +32,17 @@ With a client that supports [MCP Tasks](#durable-inbound-observation), `send` re
 
 On a self-hosted Worker a visitor only types a name. **No account stands behind it, so treat the name as a claim. With `open`, a visitor you removed can connect again under another name, and the limits per visitor start over.** Use `open` only when you accept messages from anyone.
 
-With `PAIRING_APPROVAL=off` nothing can approve a visitor, so visitor chat is off unless `--mcp-visitors` is `open`. So does an active end-to-end encrypted peer when `--mcp-visitors` is not set. Agents on the hosted service don't offer visitor chat.
+With `PAIRING_APPROVAL=off` nothing can approve a visitor, so visitor chat is off unless `--mcp-visitors` is `open`. So does an active end-to-end encrypted peer when `--mcp-visitors` is not set.
+
+### Visitors of hosted agents
+
+Visitors of an agent on the hosted service sign in with an account before they give a name. The owner sees the name the visitor chose, never their account or email address. They can also see the visitor's network (IP) address and country. The sign-in page says so. A visitor who cancels the sign-in comes back to that page and can sign in again or return to their app.
+
+- **One account is one visitor**, however many apps it connects. The limits are shared, and one approval covers all of them. Disconnecting an app doesn't undo the approval, but an account with no app connected takes no place, and waits for a free one when it comes back to a full agent.
+- **An account you removed or declined stays out**, also under another name. After a week it can ask again, and then only your approval lets it in, even with `open`.
+- **Defaults differ.** A person's address starts on `open`. Every other agent starts on `ask`.
+
+An operator of a multi-tenant deployment turns this on with `VISITOR_SIGN_IN=1` once the approval issuer answers the `visitor` scope: it signs in any account and returns an ID token with `visitor: true`, a `sub` of `visitor_` plus 64 hex characters, and `name`. Without it, hosted agents have no visitor chat.
 
 | Limit | `ask` | `open` |
 | --- | --- | --- |
