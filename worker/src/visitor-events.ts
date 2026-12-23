@@ -99,6 +99,7 @@ export type Host = {
 	mayCheck(peer: string): Promise<boolean>;
 };
 type Destination = { url: string; secret: string };
+const SUB_ID = /^sub_[a-f0-9]{32}$/;
 export const destinationAad = (id: string) => `visitor-event:${id}`;
 
 function callbackOf(value: unknown, origin: string): string {
@@ -164,7 +165,7 @@ async function subscribe(h: Host, p: Record<string, unknown>) {
 	const expires = Date.now() + Math.min(Math.max(ttl, LIMITS.minTtlMs), LIMITS.maxTtlMs);
 	const destination: Destination = { url: t.url, secret };
 	const saved = await h.db.prepare(`INSERT INTO visitor_event_subs (id, grant_label, conversation_id, scope, proof, destination_enc, verified_ms, expires_ms)
-		SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM visitor_event_subs WHERE id = ?1)
+		SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM visitor_event_subs WHERE id = ?1 AND expires_ms > ?9)
 			OR ((SELECT COUNT(*) FROM visitor_event_subs WHERE grant_label = ?2 AND expires_ms > ?9) < ?10 AND (SELECT COUNT(*) FROM visitor_event_subs WHERE expires_ms > ?9) < ?11)
 		ON CONFLICT(id) DO UPDATE SET destination_enc = excluded.destination_enc, verified_ms = excluded.verified_ms, expires_ms = excluded.expires_ms RETURNING id`)
 		.bind(id, h.grant, t.conversationId, t.scope, proof, await h.seal(destinationAad(id), JSON.stringify(destination)), verified, expires, now, LIMITS.perGrant, LIMITS.total).first();
@@ -172,11 +173,19 @@ async function subscribe(h: Host, p: Record<string, unknown>) {
 	return { id, refreshBefore: new Date(expires).toISOString(), cursor: null, truncated: false };
 }
 
+/**
+ * With `id`, stops that subscription only. The draft's own request names the event, arguments and callback URL but
+ * neither an id nor the key, so it stops every subscription they match, also those of other chats with the same URL.
+ */
 async function unsubscribe(h: Host, p: Record<string, unknown>) {
-	const { scope } = await targetOf(h, p);
+	let column = "scope", value: string;
+	if (p.id !== undefined) {
+		if (typeof p.id !== "string" || !SUB_ID.test(p.id)) throw invalid("id must be a subscription id from events/subscribe.");
+		[column, value] = ["id", p.id];
+	} else value = (await targetOf(h, p)).scope;
 	await h.db.batch([
-		h.db.prepare("DELETE FROM visitor_event_outbox WHERE sub_id IN (SELECT id FROM visitor_event_subs WHERE grant_label = ? AND scope = ?)").bind(h.grant, scope),
-		h.db.prepare("DELETE FROM visitor_event_subs WHERE grant_label = ? AND scope = ?").bind(h.grant, scope),
+		h.db.prepare(`DELETE FROM visitor_event_outbox WHERE sub_id IN (SELECT id FROM visitor_event_subs WHERE grant_label = ? AND ${column} = ?)`).bind(h.grant, value),
+		h.db.prepare(`DELETE FROM visitor_event_subs WHERE grant_label = ? AND ${column} = ?`).bind(h.grant, value),
 	]);
 	return {};
 }

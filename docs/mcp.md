@@ -27,6 +27,7 @@ An app that supports [MCP Events](https://developers.openai.com/plugins/build/mc
 - `conversationId` limits a subscription to one conversation. Without it, the app hears about every conversation of that connection.
 - The callback must be a public `https` address on port 443. It is verified with a signed challenge before anything is sent, and every request is signed (Standard Webhooks).
 - A subscription lasts up to 24 hours and the app renews it. A connection can have 16. Removing a visitor or turning visitor chat off ends delivery.
+- `events/unsubscribe` with the `id` from `events/subscribe` stops that subscription. With the event name, arguments and callback URL, as in the draft, it stops every subscription of the connection they match, whichever key it uses.
 - A delivery that fails is tried up to 8 times over about two hours. Without `--cron`, a retry waits until the next request reaches the Worker.
 
 A callback served from Cloudflare addresses needs an [egress relay](egress-relay.md) or `EGRESS_CLOUDFLARE_EDGE=1` on a self-hosted Worker, like a [Cloudflare-hosted peer](security.md). Without one, the subscription is refused with `reason: transport`, and `check_reply` still works.

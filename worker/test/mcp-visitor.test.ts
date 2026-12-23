@@ -448,6 +448,7 @@ test("limits: removing a visitor frees their place, and approvals name the visit
 });
 
 const SECRET = `whsec_${btoa("0123456789abcdef0123456789abcdef")}`;
+const OTHER_SECRET = `whsec_${btoa("fedcba9876543210fedcba9876543210")}`;
 const HOOK = "https://events.example.net/hook";
 
 /** An MCP app's callback: it checks every signature, echoes the challenge, and answers events with `status`. */
@@ -456,9 +457,9 @@ function callback(t: TestContext) {
 	const app = { got, status: 204, echo: true, checks: 0, events: () => got.map((g) => g.body) };
 	mockPushTransport(t, async (url, init) => {
 		const headers = new Headers(init.headers), raw = String(init.body), body = JSON.parse(raw);
-		const key = VE.webhookKey(SECRET)!;
-		const expected = await VE.signedHeaders(headers.get("webhook-id")!, raw, key, "", Number(headers.get("webhook-timestamp")) * 1000);
-		assert.equal(headers.get("webhook-signature"), expected["webhook-signature"]);
+		const signed = await Promise.all([SECRET, OTHER_SECRET].map(async (secret) =>
+			(await VE.signedHeaders(headers.get("webhook-id")!, raw, VE.webhookKey(secret)!, "", Number(headers.get("webhook-timestamp")) * 1000))["webhook-signature"]));
+		assert.ok(signed.includes(headers.get("webhook-signature")!));
 		if (body.type === "verification") { app.checks++; return Response.json({ challenge: app.echo ? body.challenge : "no" }); }
 		got.push({ url, body, headers });
 		return new Response(null, { status: app.status });
@@ -501,6 +502,39 @@ test("events: an app that subscribed is told the moment the agent answers, once 
 	const next = (await s.tool(v.access_token, "send", { text: "more" })).structuredContent.conversationId;
 	await s.reply(await s.taskId(next), { text: "late" });
 	assert.equal(app.got.length, 2);
+});
+
+test("events: chats that share a callback URL stop one by one with their id", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" }), app = callback(t);
+	const v = await s.visit(), tom = await s.visit("Tom", "198.51.100.42");
+	const subscribe = async (secret: string) => (await s.modern(v.access_token, "events/subscribe", subscription({ delivery: { mode: "webhook", url: HOOK, secret } }))).data.result.id;
+	const a = await subscribe(SECRET), b = await subscribe(OTHER_SECRET);
+	assert.notEqual(a, b);
+	const stop = async (token: string, params: any) => (await s.modern(token, "events/unsubscribe", params)).data;
+	const ids = () => (s.DB.db.prepare("SELECT id FROM visitor_event_subs ORDER BY id").all() as any[]).map((r) => r.id);
+	assert.ok((await stop(tom.access_token, { id: a })).result);
+	assert.deepEqual(ids(), [a, b].sort(), "another visitor's id does nothing");
+	assert.equal((await stop(v.access_token, { id: "x" })).error.code, -32602);
+	assert.ok((await stop(v.access_token, { id: a })).result);
+	assert.deepEqual(ids(), [b]);
+	const { conversationId } = (await s.tool(v.access_token, "send", { text: "hello" })).structuredContent;
+	await s.reply(await s.taskId(conversationId), { text: "hi" });
+	assert.deepEqual(app.got.map((g) => g.headers.get("x-mcp-subscription-id")), [b]);
+});
+
+test("events: renewing an expired subscription counts against the limit", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" });
+	callback(t);
+	const v = await s.visit();
+	const renew = async () => (await s.modern(v.access_token, "events/subscribe", subscription())).data;
+	const { id } = (await renew()).result;
+	const row = s.DB.db.prepare("SELECT * FROM visitor_event_subs WHERE id = ?").get(id) as any;
+	const insert = s.DB.db.prepare("INSERT INTO visitor_event_subs (id, grant_label, conversation_id, scope, proof, destination_enc, verified_ms, expires_ms) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)");
+	for (let i = 1; i < VE.LIMITS.perGrant; i++) insert.run(`sub_${i}`, row.grant_label, `s${i}`, "p", "x", row.verified_ms, row.expires_ms);
+	assert.equal((await renew()).result.id, id, "a live one renews when all places are taken");
+	s.DB.db.prepare("UPDATE visitor_event_subs SET expires_ms = 1 WHERE id = ?").run(id);
+	insert.run("sub_new", row.grant_label, "sn", "p", "x", row.verified_ms, row.expires_ms);
+	assert.equal((await renew()).error.data.limit, "subscriptions");
 });
 
 test("events: one visitor never hears about another, and a removed visitor hears nothing", async (t) => {
