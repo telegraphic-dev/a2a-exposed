@@ -4346,7 +4346,9 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 	const nonce = P.randomB64();
 	const links = D.docsLinks(model.docs);
 	// Only the operator's own picture: an upstream card's icon would send visitors to a host the operator did not choose.
-	const icon = httpsPublicUrl(ctx.AGENT_ICON_URL, { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") });
+	// It must also be the one the served card kept, so a picture on the hidden upstream origin stays off the page too.
+	const own = httpsPublicUrl(ctx.AGENT_ICON_URL, { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") });
+	const icon = own && card.iconUrl === own ? own : undefined;
 	const page = P.landingPage({ name: model.name, description: model.description, card,
 		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
 		playground: ctx.gates.browserPlayground ? links.playground : undefined,

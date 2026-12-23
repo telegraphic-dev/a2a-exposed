@@ -140,7 +140,7 @@ function setup(over: Record<string, string> = {}, upstream: (url: string, init: 
 		const text = await res.text();
 		let data: any = text;
 		try { data = JSON.parse(text); } catch { /* text */ }
-		return { status: res.status, data, text };
+		return { status: res.status, headers: res.headers, data, text };
 	};
 	const issue = async (label: string) => (await call("POST", "/owner/peers", { json: { label }, token: "owner-secret" })).data.token as string;
 	const rpc = (token: string, method: string, params: any, id: any = 1) => call("POST", "/", { token, json: { jsonrpc: "2.0", id, method, params }, headers: { "a2a-version": "1.0" } });
@@ -211,6 +211,22 @@ test("proxy mode: the served cards are the upstream's, rewritten to the public U
 	assert.deepEqual(diag.publicCardLeaks, []);
 	assert.equal(diag.hasUpstreamToken, true);
 	assert.ok(!JSON.stringify(diag).includes("up-secret") && !JSON.stringify(diag).includes("csecret"), "no secret values");
+});
+
+test("proxy mode: the operator's picture shows on the card and page, but never from the upstream's own origin", async (t) => {
+	for (const [icon, shown, onPage] of [
+		["https://cdn.example.org/own.png", "https://cdn.example.org/own.png", true],
+		["https://agent-upstream.example.net/own.png", "https://cdn.example.org/jean.png", false],
+	] as const) {
+		const s = setup({ UPSTREAM_URL: UPSTREAM, UPSTREAM_CARD_URL: "https://agent-upstream.example.net/card-a.json", UPSTREAM_TOKEN: "up-secret", AGENT_ICON_URL: icon });
+		t.after(s.restore);
+		assert.equal((await s.call("GET", "/.well-known/agent-card.json")).data.iconUrl, shown);
+		const page = await s.call("GET", "/", { headers: { accept: "text/html" } });
+		assert.equal(page.text.includes(`<img class="icon" src="${icon}"`), onPage);
+		assert.ok(!page.text.includes("agent-upstream"));
+		assert.doesNotMatch(page.headers.get("content-security-policy") ?? "", /agent-upstream/);
+		s.restore();
+	}
 });
 
 test("proxy mode: a cross-origin UPSTREAM_CARD_URL is refused and never fetched with credentials", async (t) => {
@@ -676,7 +692,7 @@ test("F3 regression: facade rejects parser differentials, forwards canonical JSO
 		const text = await res.text();
 		let data: any = text;
 		try { data = JSON.parse(text); } catch { /* text */ }
-		return { status: res.status, data, text };
+		return { status: res.status, headers: res.headers, data, text };
 	};
 
 	// Alice establishes t-alice / c-alice with non-canonical whitespace
