@@ -963,7 +963,8 @@ async function facadeAgentCard(ctx: TenantContext): Promise<Json> {
 	return F.facadeCard({
 		upstream: up.card,
 		config: { name: ctx.AGENT_NAME, description: ctx.AGENT_DESCRIPTION, version: ctx.AGENT_VERSION, skills,
-			providerOrganization: ctx.PROVIDER_ORGANIZATION, providerUrl: ctx.PROVIDER_URL, documentationUrl: ctx.DOCUMENTATION_URL },
+			providerOrganization: ctx.PROVIDER_ORGANIZATION, providerUrl: ctx.PROVIDER_URL, documentationUrl: ctx.DOCUMENTATION_URL,
+			iconUrl: httpsPublicUrl(ctx.AGENT_ICON_URL, { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") }) },
 		publicBase: ctx.PUBLIC_URL.replace(/\/$/, ""),
 		upstreamOrigins: upstreamOrigins(ctx, up.card),
 		securitySchemes: securitySchemes(ctx),
@@ -4337,11 +4338,13 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 		.map((k: any) => ({ name: String(k.name || k.id), description: typeof k.description === "string" ? k.description : undefined }));
 	const nonce = P.randomB64();
 	const links = D.docsLinks(model.docs);
+	// Only the operator's own picture: an upstream card's icon would send visitors to a host the operator did not choose.
+	const icon = httpsPublicUrl(ctx.AGENT_ICON_URL, { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") });
 	const page = P.landingPage({ name: model.name, description: model.description, card,
 		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
 		playground: ctx.gates.browserPlayground ? links.playground : undefined,
-		socialImage: (await socialCardFor(ctx, model.pairing))?.url }, nonce);
-	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce), ...discovery } });
+		socialImage: (await socialCardFor(ctx, model.pairing))?.url, icon }, nonce);
+	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce, icon), ...discovery } });
 }
 
 /** Hosted agents link a card drawn with their own address; self-host and undrawable addresses keep the shared card.

@@ -1139,6 +1139,9 @@ test("card depth and doc links: documentationUrl, examples, iconUrl, working doc
 	const c = (await custom.call("GET", "/.well-known/agent-card.json")).data;
 	assert.equal(c.documentationUrl, "https://docs.example.org/", "the operator's link wins");
 	assert.equal(c.iconUrl, "https://cdn.example.org/icon.png");
+	const home = await custom.call("GET", "/", { headers: { accept: "text/html" } });
+	assert.match(home.text, /<img class="icon" src="https:\/\/cdn\.example\.org\/icon\.png" alt=""[^>]*><h1>/);
+	assert.match(home.headers.get("content-security-policy") ?? "", /; img-src https:\/\/cdn\.example\.org;/);
 	assert.equal(c.skills[0].examples, undefined, "operator skills are passed through unchanged");
 	assert.equal((await custom.call("GET", "/.well-known/oauth-authorization-server")).data.service_documentation,
 		"https://staging.example.com/.well-known/agent-skills/a2a-exposed/references/connect.md");
@@ -1150,6 +1153,9 @@ test("card depth and doc links: documentationUrl, examples, iconUrl, working doc
 	for (const icon of ["http://cdn.example.org/icon.png", "https://jean.tail1234.ts.net/icon.png", "https://192.168.1.2/icon.png", "https://u:p@cdn.example.org/i.png", "not a url"]) {
 		const bad = setup({ AGENT_ICON_URL: icon }); t.after(bad.restore);
 		assert.equal((await bad.call("GET", "/.well-known/agent-card.json")).data.iconUrl, undefined, icon);
+		const page = await bad.call("GET", "/", { headers: { accept: "text/html" } });
+		assert.doesNotMatch(page.text, /<img/, icon);
+		assert.doesNotMatch(page.headers.get("content-security-policy") ?? "", /img-src/, icon);
 		bad.restore();
 	}
 });

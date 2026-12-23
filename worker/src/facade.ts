@@ -109,6 +109,8 @@ export function upstreamJsonRpcVersions(card: Json): string[] {
 export type CardConfig = {
 	name?: string; description?: string; version?: string; skills?: Json[];
 	providerOrganization?: string; providerUrl?: string; documentationUrl?: string;
+	/** Already checked by the caller: public https, no credentials. */
+	iconUrl?: string;
 };
 
 export type FacadeCardInput = {
@@ -170,7 +172,7 @@ export function facadeCard(i: FacadeCardInput): Json {
 	if (provOrg && provUrl) card.provider = { organization: scrubText(provOrg, o), url: provUrl };
 	const doc = publicUrlOrNothing(str(i.config.documentationUrl, up.documentationUrl), o);
 	if (doc) card.documentationUrl = doc;
-	const icon = publicUrlOrNothing(up.iconUrl, o);
+	const icon = i.config.iconUrl || publicUrlOrNothing(up.iconUrl, o);
 	if (icon) card.iconUrl = icon;
 	// catch-all: one more scrub over the finished card (keys included), so a field added above can't leak by mistake;
 	// the façade's own URLs are public https and pass through unchanged

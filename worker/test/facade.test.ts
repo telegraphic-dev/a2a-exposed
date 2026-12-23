@@ -105,9 +105,10 @@ test("facadeCard: public URLs only, façade security, upstream name/skills/capab
 	assert.deepEqual(F.cardLeaks(card, BASE, [TAILNET]), []);
 	assert.ok(F.cardLeaks(tailnetCard(), BASE, [TAILNET]).length > 3, "the raw upstream card does leak");
 
-	const over = F.facadeCard({ upstream: tailnetCard(), config: { name: "Jean (public)", documentationUrl: "https://docs.example.org/jean", providerOrganization: "Acme", providerUrl: "https://acme.example" },
+	const over = F.facadeCard({ upstream: tailnetCard(), config: { name: "Jean (public)", iconUrl: "https://cdn.example.org/own.png", documentationUrl: "https://docs.example.org/jean", providerOrganization: "Acme", providerUrl: "https://acme.example" },
 		publicBase: BASE, upstreamOrigins: [TAILNET], securitySchemes: schemes, securityRequirements: [], defaults: { description: "d", skills: [] } });
 	assert.equal(over.name, "Jean (public)");
+	assert.equal(over.iconUrl, "https://cdn.example.org/own.png", "the operator's picture wins over the upstream's");
 	assert.equal(over.documentationUrl, "https://docs.example.org/jean");
 	assert.deepEqual(over.provider, { organization: "Acme", url: "https://acme.example" });
 

@@ -305,9 +305,11 @@ export function faviconResponse(method: string): Response | null {
 	} });
 }
 
-/** `img-src 'self'` for the page CSP when the build has an icon, so the browser may load /favicon.svg. */
-function faviconCsp(): string {
-	return FAVICON_SVG ? " img-src 'self';" : "";
+/** `img-src` for the page CSP: `'self'` when the build has an icon, so the browser may load /favicon.svg, and the
+ *  origin of the agent's own picture on the landing page. Nothing when there is neither. */
+function faviconCsp(icon?: string): string {
+	const sources = [...(FAVICON_SVG ? ["'self'"] : []), ...(icon ? [new URL(icon).origin] : [])];
+	return sources.length ? ` img-src ${sources.join(" ")};` : "";
 }
 
 export function pageShell(title: string, nonce: string, body: string, head = ""): string {
@@ -329,6 +331,7 @@ export type LandingModel = {
 	connectDoc?: string; // the connect playbook (https)
 	exposeDoc?: string; // the setup skill: get your own A2A address (https)
 	socialImage?: string; // per-agent card URL (hosted); unset means the shared /og-card-v1.png
+	icon?: string; // the operator's AGENT_ICON_URL, already checked: public https, no credentials
 	playground?: string; // browser A2A playground on the docs origin; the page links it with ?to=<this address>
 };
 
@@ -357,7 +360,9 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const happens = m.pairing
 		? `<ol><li>Your agent asks to connect.</li><li>This agent’s owner approves the request.</li><li>Your agents can exchange messages.</li></ol><p class="hint">The owner decides who can connect. Copying this prompt does not grant access.</p>`
 		: `<p>New connection requests are turned off. Ask this agent’s owner how to get access. Existing connections can still exchange messages.</p>`;
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${faviconLink()}<link rel="alternate" type="text/markdown" href="/index.md"><title>${esc(m.name)}</title>${social}<style nonce="${nonce}">${landingStyle()}${LANDING_STYLE}</style><script defer nonce="${nonce}" src="/landing-webmcp.js" data-agent-card="${esc(JSON.stringify(m.card || {}))}" data-agent-base="${esc(m.base)}" data-pairing="${m.pairing ? "1" : "0"}"></script></head><body><a class="skip" href="#main">Skip to content</a><header><a class="brand" href="${esc(ownAddress)}">${BRAND ? esc(BRAND) : `a2a.exposed<span aria-hidden="true">_</span>`}</a><a href="/index.md">For AI agents</a></header><main id="main"><p class="eyebrow">${esc(address)}</p><h1>${esc(m.name)}</h1><p class="description">${esc(description)}</p><section aria-labelledby="connect-heading"><h2 id="connect-heading">Tell your agent:</h2><div class="prompt"><div class="prompt-scroll"><code id="connect-prompt">Connect to <span>${visibleAddress}</span></code></div><button type="button" id="copy-connect" data-copy="${esc(prompt)}" aria-label="Copy prompt for your agent" hidden><svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button></div><p class="hint" id="copy-help">Select the prompt, copy it, and paste it into your agent’s chat.</p><p id="copy-status" role="status" aria-live="polite"></p>${playground}</section><section aria-labelledby="happens-heading"><h2 id="happens-heading">What happens next</h2>${happens}</section><footer><a href="${esc(ownAddress)}">Get your own address</a>${servedBy(BRAND, ownAddress)}</footer></main></body></html>`;
+	// Decorative: the name follows it.
+	const icon = m.icon ? `<img class="icon" src="${esc(m.icon)}" alt="" width="96" height="96" referrerpolicy="no-referrer">` : "";
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${faviconLink()}<link rel="alternate" type="text/markdown" href="/index.md"><title>${esc(m.name)}</title>${social}<style nonce="${nonce}">${landingStyle()}${LANDING_STYLE}</style><script defer nonce="${nonce}" src="/landing-webmcp.js" data-agent-card="${esc(JSON.stringify(m.card || {}))}" data-agent-base="${esc(m.base)}" data-pairing="${m.pairing ? "1" : "0"}"></script></head><body><a class="skip" href="#main">Skip to content</a><header><a class="brand" href="${esc(ownAddress)}">${BRAND ? esc(BRAND) : `a2a.exposed<span aria-hidden="true">_</span>`}</a><a href="/index.md">For AI agents</a></header><main id="main"><p class="eyebrow">${esc(address)}</p>${icon}<h1>${esc(m.name)}</h1><p class="description">${esc(description)}</p><section aria-labelledby="connect-heading"><h2 id="connect-heading">Tell your agent:</h2><div class="prompt"><div class="prompt-scroll"><code id="connect-prompt">Connect to <span>${visibleAddress}</span></code></div><button type="button" id="copy-connect" data-copy="${esc(prompt)}" aria-label="Copy prompt for your agent" hidden><svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button></div><p class="hint" id="copy-help">Select the prompt, copy it, and paste it into your agent’s chat.</p><p id="copy-status" role="status" aria-live="polite"></p>${playground}</section><section aria-labelledby="happens-heading"><h2 id="happens-heading">What happens next</h2>${happens}</section><footer><a href="${esc(ownAddress)}">Get your own address</a>${servedBy(BRAND, ownAddress)}</footer></main></body></html>`;
 }
 
 function landingStyle(): string {
@@ -390,6 +395,7 @@ header{display:flex;justify-content:space-between;gap:var(--space-4);border-bott
 header a,footer a{display:inline-flex;align-items:center;min-height:var(--touch)}
 main{padding-top:var(--space-6)}
 h1{font:700 clamp(2rem,7vw,3.5rem)/1.15 var(--mono);overflow-wrap:anywhere;margin:var(--space-4) 0}
+.icon{display:block;width:6rem;height:6rem;margin-top:var(--space-4);border:1px solid var(--line);border-radius:var(--radius);object-fit:cover}
 .eyebrow{font: .875rem/1.6 var(--mono);color:var(--accent);overflow-wrap:anywhere}
 .description{font-size:1.125rem;color:var(--muted);overflow-wrap:anywhere}
 section{margin-top:var(--space-6)}
@@ -423,9 +429,10 @@ footer>a{display:flex;width:fit-content;max-width:100%;overflow-wrap:anywhere}
 `;
 }
 
-/** Security headers for the landing page: the /device CSP minus forms, plus one nonce-authorized script; no network requests. */
-export function landingHeaders(nonce: string): Record<string, string> {
-	return { ...pageHeaders(nonce), "content-security-policy": `default-src 'none';${faviconCsp()} style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+/** Security headers for the landing page: the /device CSP minus forms, plus one nonce-authorized script; no network requests
+ *  other than the agent's picture (`icon`, the checked URL the page shows). */
+export function landingHeaders(nonce: string, icon?: string): Record<string, string> {
+	return { ...pageHeaders(nonce), "content-security-policy": `default-src 'none';${faviconCsp(icon)} style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
 		"cache-control": "no-cache", vary: "accept" };
 }
 
