@@ -83,9 +83,11 @@ The AS metadata `service_documentation` and the root protected-resource `resourc
 
 The inbox card sets `documentationUrl` to `DOCUMENTATION_URL` when it is a public URL, and otherwise to the agent's own `/index.md`. The default skill has `examples`. Skills set in `AGENT_SKILLS` are passed through unchanged. `AGENT_ICON_URL` becomes `iconUrl` only when it is a public https URL without credentials. It applies to the inbox card and, in proxy mode, wins over the upstream card's `iconUrl`. The public page at `GET /` shows this picture above the agent's name. It never loads an upstream card's icon. `provider` is set only when both `PROVIDER_ORGANIZATION` and `PROVIDER_URL` are set.
 
+A description may use simple Markdown: paragraphs, line breaks, bold, italic, lists and `https` links. The card carries the text as written. The public web page renders it, shows the real host next to a link whose label does not name it, and marks links `nofollow ugc`. Raw HTML, images, headings and code stay plain text. Link previews and `/index.md` use the text without the marks. `capabilities.extensions` lists `https://a2a.exposed/ext/person/v1` with `params.kind: "person"`.
+
 `AGENT_KIND=person` marks an inbox whose owner answers in person (for example from email), not an AI agent. On a self-hosted Worker, set `A2A_AGENT_KIND=person` in `config.env` and run `a2a-exposed deploy`. Peers learn it in three places:
 
-- The card description starts with "NAME is a person, not an AI agent…"; an `AGENT_DESCRIPTION` follows those sentences instead of replacing them. The public web page at `GET /` leaves the sentences out: it shows only the `AGENT_DESCRIPTION`, or one short line without one. `capabilities.extensions` lists `https://a2a.exposed/ext/person/v1` with `params.kind: "person"`.
+- The card description starts with "NAME is a person, not an AI agent…"; an `AGENT_DESCRIPTION` follows those sentences instead of replacing them. The public web page at `GET /` leaves the sentences out: it shows only the `AGENT_DESCRIPTION`, or one short line without one.
 - The pairing token response adds `peer_kind: "person"` and a one-line `note`. `a2a-exposed connect` says that a person answers, and its `--json` result has `peer_kind`.
 - Every owner reply carries message metadata `"a2a.exposed/sender": "person"`.
 

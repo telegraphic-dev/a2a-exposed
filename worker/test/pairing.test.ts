@@ -1557,7 +1557,7 @@ test("person kind: card, pairing token response and owner replies say a person a
 	assert.match(page, /The person at this address approves the request/);
 	assert.match(page, /<span class="icon initials" aria-hidden="true">V<\/span><h1>Vlad<\/h1>/);
 	assert.doesNotMatch(page, /this agent|agent’s owner|The owner|Your agents can/i, "a person's page does not call them an agent");
-	assert.match(page, /<p class="description">Ask about bricks\.<\/p>/, "visitors read the owner's own description");
+	assert.match(page, /<div class="description"><p>Ask about bricks\.<\/p><\/div>/, "visitors read the owner's own description");
 	assert.doesNotMatch(page, /not an AI agent|relay to/, "the sentences written for agents stay off the page");
 	assert.match((await s.call("GET", "/index.md")).text, /not an AI agent/, "agents still read them");
 	assert.match(P.landingPage({ name: "Vlad", base: "https://vlad.example.com", versions: [], skills: [], pairing: true, person: true, proxy: false, playground: "https://docs.example.com/playground" }, "n"), />Write to them from your browser<\/a>/);
@@ -1591,6 +1591,15 @@ test("person page: a short line without a description, and private addresses are
 	empty.restore();
 	const secret = setup({ AGENT_KIND: "person", AGENT_NAME: "Vlad", AGENT_DESCRIPTION: "Notes at http://box.tail1234.ts.net/x" }); t.after(secret.restore);
 	assert.doesNotMatch(await html(secret), /tail1234/);
+});
+
+test("public page: a Markdown description is rendered, and previews and /index.md read it without the marks", async (t) => {
+	const s = setup({ AGENT_NAME: "Bricks", AGENT_DESCRIPTION: "I know **bricks**.\n\n- [sets](https://example.com/sets)" }); t.after(s.restore);
+	const page = (await s.call("GET", "/", { headers: { accept: "text/html" } })).text;
+	assert.match(page, /<div class="description"><p>I know <strong>bricks<\/strong>\.<\/p><ul><li><a href="https:\/\/example\.com\/sets" rel="nofollow ugc[^"]*">sets<\/a> \(example\.com\)<\/li><\/ul><\/div>/);
+	assert.match(page, /<meta property="og:description" content="I know bricks\. - sets Tell your agent/);
+	assert.match((await s.call("GET", "/index.md")).text, /> I know bricks\. - sets \(https:\/\/example\.com\/sets\)/);
+	assert.equal((await s.call("GET", "/.well-known/agent-card.json")).data.description, "I know **bricks**.\n\n- [sets](https://example.com/sets)");
 });
 
 test("an AI agent's card, pairing response and replies carry no person markers", async (t) => {
