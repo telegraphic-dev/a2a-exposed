@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 import { LANDING_SOCIAL_IMAGE } from "../src/landing-social-image.ts";
-import { cachedSocialCard, cardLayout, renderSocialCard, socialCardKey, SOCIAL_CARD_PATH } from "../src/social-card.ts";
-import { SOCIAL_CARD_THEME } from "../src/social-card-theme.ts";
+import { cachedSocialCard, cardLayout, cardProfile, renderSocialCard, socialCardKey, SOCIAL_CARD_PATH } from "../src/social-card.ts";
+import { SOCIAL_CARD_THEME, type SocialCardTheme } from "../src/social-card-theme.ts";
 import { applySocialCardTheme, assertSocialCardTheme } from "../theme-build.mjs";
 
 import worker, { dispatch } from "../src/index.ts";
@@ -65,18 +65,18 @@ test("card layout draws hostnames only, shrinking and then shortening long addre
 });
 
 test("card URL key covers address, pairing state and design", async () => {
-	const k = await socialCardKey("a.example", true);
+	const k = await socialCardKey({ address: "a.example", pairing: true });
 	assert.match(k, /^[0-9a-f]{16}$/);
-	assert.equal(k, await socialCardKey("a.example", true));
-	assert.notEqual(k, await socialCardKey("a.example", false));
-	assert.notEqual(k, await socialCardKey("b.example", true));
+	assert.equal(k, await socialCardKey({ address: "a.example", pairing: true }));
+	assert.notEqual(k, await socialCardKey({ address: "a.example", pairing: false }));
+	assert.notEqual(k, await socialCardKey({ address: "b.example", pairing: true }));
 	assert.ok(SOCIAL_CARD_PATH.test(`/og-card-v2-${k}.png`));
 	for (const p of ["/og-card-v2-.png", `/og-card-v2-${k}.png/x`, `/og-card-v2-${k.toUpperCase()}.png`, "/og-card-v1.png"]) assert.equal(SOCIAL_CARD_PATH.test(p), false, p);
 });
 
 test("rendered card is a bounded 1200×630 PNG that only changes the prompt box and, when pairing is off, the footer", async () => {
-	const on = await renderSocialCard("claudia-de-bot.a2a.exposed", true);
-	const off = await renderSocialCard("claudia-de-bot.a2a.exposed", false);
+	const on = await renderSocialCard({ address: "claudia-de-bot.a2a.exposed", pairing: true });
+	const off = await renderSocialCard({ address: "claudia-de-bot.a2a.exposed", pairing: false });
 	assert.ok(on && off);
 	assert.ok(on.length <= 200_000 && off.length <= 200_000, `${on.length} / ${off.length} bytes`);
 	const pxOn = pixels(on), pxOff = pixels(off);
@@ -87,8 +87,8 @@ test("rendered card is a bounded 1200×630 PNG that only changes the prompt box 
 	let footer = 0;
 	for (let y = FOOTER[1]; y < FOOTER[3]; y++) for (let x = FOOTER[0]; x < FOOTER[2]; x++) { const o = y * STRIDE + x * 3; if (pxOn[o] !== pxOff[o]) footer++; }
 	assert.ok(footer > 500, "the footer text differs when pairing is off");
-	assert.deepEqual(await renderSocialCard("claudia-de-bot.a2a.exposed", true), on, "rendering is deterministic");
-	assert.equal(await renderSocialCard("Evil <b>name</b>", true), null);
+	assert.deepEqual(await renderSocialCard({ address: "claudia-de-bot.a2a.exposed", pairing: true }), on, "rendering is deterministic");
+	assert.equal(await renderSocialCard({ address: "Evil <b>name</b>", pairing: true }), null);
 });
 
 const BASE = "https://alice.agents.example";
@@ -105,7 +105,7 @@ test("self-hosted agents keep the shared card and do not serve per-agent cards",
 	const themed = await call(new Request(`${BASE}/og-card-v1.png?design=brand-1`));
 	assert.equal(themed.status, 200);
 	assert.deepEqual(new Uint8Array(await themed.arrayBuffer()), new Uint8Array(Buffer.from(SOCIAL_CARD_THEME.image, "base64")));
-	const key = await socialCardKey("alice.agents.example", true);
+	const key = await socialCardKey({ address: "alice.agents.example", pairing: true });
 	assert.equal((await call(new Request(`${BASE}/og-card-v2-${key}.png`))).status, 404);
 });
 
@@ -116,7 +116,7 @@ test("hosted agents link and serve their own card; an old key redirects to the c
 	const on = (r: Request) => dispatch(r, ctx({}), execution);
 	const page = await html(on);
 	const url = ogImage(page)!;
-	assert.equal(url, `${BASE}/og-card-v2-${await socialCardKey("alice.agents.example", true)}.png`);
+	assert.equal(url, `${BASE}/og-card-v2-${await socialCardKey({ address: "alice.agents.example", pairing: true })}.png`);
 	assert.match(page, /name="twitter:image" content="https:\/\/alice\.agents\.example\/og-card-v2-[0-9a-f]{16}\.png"/);
 	assert.match(page, /property="og:image:alt" content="Connect your agent to this one. Tell your agent: Connect to alice.agents.example. The owner approves every connection."/);
 
@@ -127,7 +127,7 @@ test("hosted agents link and serve their own card; an old key redirects to the c
 	assert.equal(res.headers.get("x-content-type-options"), "nosniff");
 	const bytes = new Uint8Array(await res.arrayBuffer());
 	assert.equal(res.headers.get("content-length"), String(bytes.length));
-	assert.deepEqual(bytes, await renderSocialCard("alice.agents.example", true));
+	assert.deepEqual(bytes, await renderSocialCard({ address: "alice.agents.example", pairing: true }));
 	const head = await on(new Request(url, { method: "HEAD" }));
 	assert.equal(head.status, 200); assert.equal(await head.text(), ""); assert.equal(head.headers.get("content-length"), String(bytes.length));
 	assert.equal((await on(new Request(url, { method: "POST" }))).status, 404);
@@ -218,7 +218,7 @@ test("WORKER_SOCIAL_CARD refuses a card the Worker could not draw", () => {
 	refused(t => { t.glyphs.sets[0].top = 600; }, /runs off the card/);
 	refused(t => { t.glyphs.footerOff.y = 620; }, /runs off the card/);
 	refused(t => { t.glyphs.sets = [...t.glyphs.sets].reverse(); }, /largest to smallest/);
-	refused(t => { t.glyphs.masks = deflateSync(Buffer.alloc(10)).toString("base64"); }, /does not match/);
+	refused(t => { t.glyphs.masks = deflateSync(Buffer.alloc(10)).toString("base64"); }, /wrong size/);
 	refused(t => { t.glyphs.masks = "not base64!"; }, /not base64/);
 	refused(t => { t.image = Buffer.from("GIF89a").toString("base64"); }, /not a PNG/);
 	refused(t => {
@@ -253,15 +253,104 @@ test("WORKER_SOCIAL_CARD refuses a card the Worker could not draw", () => {
 
 test("a WORKER_SOCIAL_CARD theme changes the drawing and the card URLs", async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "social-card-src-"));
-	fs.copyFileSync(new URL("../src/social-card.ts", import.meta.url), path.join(dir, "social-card.ts"));
+	for (const file of ["social-card.ts", "markdown.ts", "picture-decode.ts"]) fs.copyFileSync(new URL(`../src/${file}`, import.meta.url), path.join(dir, file));
 	fs.writeFileSync(path.join(dir, "social-card-theme.ts"), applySocialCardTheme("/work/src/social-card-theme.ts", themeFile()) || "");
 	const themed = await import(path.join(dir, "social-card.ts"));
 	assert.equal(themed.SOCIAL_CARD_DESIGN, "brand-1");
-	assert.notEqual(await themed.socialCardKey("alice.agents.example", true), await socialCardKey("alice.agents.example", true));
-	const px = pixels((await themed.renderSocialCard("alice.agents.example", true))!);
+	assert.notEqual(await themed.socialCardKey({ address: "alice.agents.example", pairing: true }), await socialCardKey({ address: "alice.agents.example", pairing: true }));
+	const px = pixels((await themed.renderSocialCard({ address: "alice.agents.example", pairing: true }))!);
 	assert.equal(changedOutside(px, [PROMPT_BOX]), 0);
 	let red = 0;
 	for (let y = 334; y < 404; y++) for (let x = 300; x < 1104; x++) { const o = y * STRIDE + x * 3; if (px[o] > 150 && px[o + 1] < 80) red++; }
 	assert.ok(red > 500, "the address is drawn in the theme's colour");
 	assert.equal(greenIn(px, [300, 334, 1104, 404]), 0);
+});
+
+/** A profile whose letters are solid 10×12 blocks (advance 10) and whose picture region is a white 60×60 square with a 40×40 slot. */
+function withProfile(): SocialCardTheme {
+	const chars = " abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:'…ř", n = [...chars].length;
+	const font = { chars, advances: Array(n).fill(640), widths: Array(n).fill(10), height: 12, pad: 0, baseline: 10, masks: deflateSync(Buffer.alloc(n * 120, 255)).toString("base64") };
+	const art = Buffer.alloc(60 * 60 * 4, 255);
+	for (let y = 10; y < 50; y++) art.fill(0, (y * 60 + 10) * 3, (y * 60 + 50) * 3);
+	for (let y = 0; y < 60; y++) for (let x = 0; x < 60; x++) art[60 * 60 * 3 + y * 60 + x] = x >= 10 && x < 50 && y >= 10 && y < 50 ? 255 : 0;
+	return assertSocialCardTheme({ ...JSON.parse(JSON.stringify(SOCIAL_CARD_THEME)), design: "brand-2", profile: {
+		name: { clear: { x0: 80, y0: 200, x1: 500, y1: 260, fill: [1, 2, 3] }, x: 88, right: 388, baseline: 240, minPercent: 50, color: [250, 0, 0], font },
+		description: { x: 88, right: 388, baseline: 450, lineHeight: 20, lines: 2, color: [0, 0, 250], font },
+		picture: { x: 1000, y: 20, width: 60, height: 60, slot: { x: 1010, y: 30, width: 40, height: 40 }, art: deflateSync(art).toString("base64") },
+	} });
+}
+const solid = (width: number, height: number, color: number[]) => ({ width, height, rgb: new Uint8Array(Array.from({ length: width * height }, () => color).flat()) });
+const pixel = (px: Uint8Array, x: number, y: number) => [...px.subarray(y * STRIDE + x * 3, y * STRIDE + x * 3 + 3)];
+
+test("a card profile keeps what the theme's letters can show", () => {
+	const theme = withProfile(), profile = (name: string, description = "") => cardProfile({ name, description }, theme);
+	assert.deepEqual(cardProfile({ name: "Alice", description: "Hi", picture: "https://a.example/p.jpg" }), {}, "the built-in card has no profile");
+	assert.equal(profile("  Alice \u{1F434}  Bot ").name, "Alice Bot", "emoji and extra spaces are dropped");
+	assert.equal(profile("Jir\u030ci").name, "Jiři", "an accent written on its own joins its letter");
+	assert.equal(profile("空のエージェント").name, undefined, "another script keeps the usual heading");
+	assert.equal(profile("Bot 空").name, undefined);
+	assert.equal(profile("\u{1F434}").name, undefined);
+	assert.deepEqual(profile("A", "I am **bold** and [linked](https://x.example).\n\nSecond paragraph").lines, ["I am bold and linked."], "plain text of the first paragraph");
+	assert.deepEqual(profile("A", "one two three four five six seven eight nine ten eleven twelve thirteen").lines, ["one two three four five six", "seven eight nine ten eleven…"]);
+	assert.deepEqual(profile("A", "x".repeat(80)).lines, ["x".repeat(29) + "…"]);
+	assert.equal(profile("A", "").lines, undefined);
+});
+
+test("a theme with a profile draws the name, the description and the picture", async () => {
+	const theme = withProfile(), card = { address: "alice.example", pairing: true };
+	const plain = pixels((await renderSocialCard(card, undefined, theme))!);
+	assert.equal(changedOutside(plain, [PROMPT_BOX]), 0, "nothing to show leaves the card as it was");
+	const px = pixels((await renderSocialCard({ ...card, name: "Alice", lines: ["Hi there.", "Bye."] }, solid(80, 40, [10, 200, 30]), theme))!);
+	assert.deepEqual(pixel(px, 90, 235), [250, 0, 0], "the name line");
+	assert.deepEqual(pixel(px, 88 + 90 - 2, 235), [250, 0, 0], "to Alice. is nine letters");
+	assert.deepEqual(pixel(px, 88 + 90 + 2, 235), [1, 2, 3], "the old heading line is cleared");
+	assert.deepEqual([pixel(px, 90, 445), pixel(px, 90, 465)], [[0, 0, 250], [0, 0, 250]]);
+	assert.deepEqual([pixel(px, 1005, 25), pixel(px, 1030, 50), pixel(px, 1049, 69)], [[255, 255, 255], [10, 200, 30], [10, 200, 30]], "frame and picture");
+	const long = pixels((await renderSocialCard({ ...card, name: "A".repeat(200) }, undefined, theme))!);
+	assert.deepEqual(pixel(long, 200, 237), [250, 0, 0]);
+	assert.deepEqual(pixel(long, 389, 237), [1, 2, 3], "a long name is shortened before its right edge");
+});
+
+test("WORKER_SOCIAL_CARD refuses a broken profile", () => {
+	const refused = (change: (p: any) => void, why: RegExp) => { const t = JSON.parse(JSON.stringify(withProfile())); change(t.profile); assert.throws(() => assertSocialCardTheme(t), why); };
+	refused(p => { delete p.picture; }, /profile must have exactly/);
+	refused(p => { p.name.font.chars = p.name.font.chars.replace("…", "!"); }, /must include "…"/);
+	refused(p => { p.name.font.advances.pop(); }, /one number for each character/);
+	refused(p => { p.description.font.height = 13; }, /masks has the wrong size/);
+	refused(p => { p.picture.slot.x = 0; }, /profile\.picture\.slot\.x/);
+	refused(p => { p.picture.width = 300; }, /profile\.picture\.width/);
+	refused(p => { p.name.right = 100; }, /profile\.name\.right/);
+});
+
+test("hosted cards show the owner's name, description and platform picture, and retry a picture that did not load", async () => {
+	const theme = SOCIAL_CARD_THEME as { profile?: SocialCardTheme["profile"] };
+	theme.profile = withProfile().profile;
+	try {
+		const DB = d1(new URL("../migrations/", import.meta.url));
+		const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR4nGPkOiHHAANMDEgANwcAL9AA+N7B9pMAAAAASUVORK5CYII=", "base64"); // 4×4
+		const asked: string[] = [];
+		let up = false;
+		const controlService = { fetch: async (r: Request) => { asked.push(r.url); return up ? new Response(png) : new Response("no", { status: 503 }); } } as any;
+		const icon = "https://agents.example/api/agent-pictures/1.jpg";
+		const call = (config: Record<string, string>) => (r: Request) => dispatch(r, hostedTenantContext({ DB, TENANT_DOMAIN: "agents.example", CONTROL_SERVICE: controlService } as unknown as WorkerBindings, { id: "tenant-alice", publicUrl: BASE, db: DB, config: { AGENT_NAME: "Alice", ...config } }), execution);
+		const on = call({ AGENT_DESCRIPTION: "I **help**.", AGENT_ICON_URL: icon }), page = await html(on), url = ogImage(page)!;
+		assert.match(page, /property="og:image:alt" content="Connect your agent to Alice\. Tell your agent: Connect to alice\.agents\.example\. I help\. The owner approves every connection\."/);
+		assert.deepEqual(asked, [], "the page itself does not load the picture");
+		const missing = await on(new Request(url));
+		assert.equal(missing.status, 200, "the card is served without its picture");
+		assert.equal(missing.headers.get("cache-control"), "public, max-age=300");
+		up = true;
+		const full = await on(new Request(url));
+		assert.equal(full.headers.get("cache-control"), "public, max-age=3600", "a removed picture leaves shared caches within the hour");
+		assert.notDeepEqual(new Uint8Array(await full.arrayBuffer()), new Uint8Array(await missing.arrayBuffer()));
+		assert.deepEqual(asked, [icon, icon]);
+		assert.notEqual(ogImage(await html(call({ AGENT_DESCRIPTION: "I help.", AGENT_ICON_URL: icon + "?2" }))), url, "a new picture gets a new card address");
+
+		// Any other address could be anyone's server: it is never requested, and the card keeps its drawing.
+		const other = call({ AGENT_ICON_URL: "https://pictures.example.net/a.jpg" });
+		assert.equal((await other(new Request(ogImage(await html(other))!))).headers.get("cache-control"), "public, max-age=3600");
+		assert.equal(asked.length, 2);
+	} finally {
+		delete theme.profile;
+	}
 });

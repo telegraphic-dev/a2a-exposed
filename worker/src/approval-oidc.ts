@@ -3,6 +3,7 @@
 // and the method list includes oidc (or APPROVAL_METHODS was left unset). Password stays the default.
 // The client secret is read from TenantContext and is never logged or placed on the gate object.
 import * as A from "./a2a.ts";
+import { withDeadline } from "./deadline.ts";
 import type { ApprovalOidcGate, TenantContext } from "./tenancy.ts";
 
 export const TXN_TTL_MS = 10 * 60 * 1000;
@@ -246,6 +247,35 @@ async function bindingFetch(binding: NonNullable<ReturnType<TenantContext["contr
 		if (error instanceof TypeError && !signal.aborted) return binding.fetch(req);
 		throw error;
 	}
+}
+
+/** The platform itself serves this address, so it is read over CONTROL_SERVICE and never over the network. */
+export function controlServes(ctx: TenantContext, url: string): boolean {
+	return !!ctx.controlService() && reachesControl(pageHostname(ctx), new URL(url).hostname, ctx.gates.tenantDomains);
+}
+
+const PICTURE_MAX_BYTES = 1_000_000;
+
+/** The bytes of a picture the platform serves (see `controlServes`). Throws when it is missing, too large or slow. */
+export async function controlPicture(ctx: TenantContext, url: string): Promise<Uint8Array> {
+	if (!controlServes(ctx, url)) throw new Error("not a platform picture");
+	return withDeadline(FETCH_MS, async (signal) => {
+		const res = await bindingFetch(ctx.controlService()!, url, { headers: { accept: "image/*" } }, signal);
+		if (res.status !== 200 || !res.body || Number(res.headers.get("content-length") || 0) > PICTURE_MAX_BYTES) {
+			dropBody(res);
+			throw new Error("no picture");
+		}
+		const parts: Uint8Array[] = [];
+		let size = 0;
+		for (const reader = res.body.getReader(); ;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			size += value.length;
+			if (size > PICTURE_MAX_BYTES) { await reader.cancel().catch(() => {}); throw new Error("large"); }
+			parts.push(value);
+		}
+		return new Uint8Array(await new Blob(parts).arrayBuffer());
+	});
 }
 
 async function getJson(ctx: TenantContext, url: string, op: IdpOp): Promise<any> {

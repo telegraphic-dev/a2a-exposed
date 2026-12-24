@@ -5,6 +5,7 @@ import { isPrivateHost } from "./a2a.ts";
 import { pageStyle } from "./theme.ts";
 import { BRAND, LANDING_STYLE } from "./landing-theme.ts";
 import { FAVICON_SVG } from "./favicon.ts";
+import type { CardContent } from "./social-card.ts";
 import { SOCIAL_CARD_THEME } from "./social-card-theme.ts";
 
 /** How every hint tells an agent to run the CLI: npx, latest release, no global install (agent sandboxes block global
@@ -341,6 +342,7 @@ export type LandingModel = {
 	connectDoc?: string; // the connect playbook (https)
 	exposeDoc?: string; // the setup skill: get your own A2A address (https)
 	socialImage?: string; // per-agent card URL (hosted); unset means the shared /og-card-v1.png
+	socialCard?: Pick<CardContent, "name" | "lines">; // what that card shows besides the address
 	icon?: string; // the operator's AGENT_ICON_URL, already checked: public https, no credentials
 	playground?: string; // browser A2A playground on the docs origin; the page links it with ?to=<this address>
 };
@@ -366,9 +368,10 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	// built-in image are not reused for the new look. The built-in design keeps the plain URL.
 	const sharedImage = SOCIAL_CARD_THEME.design === "v2" ? "/og-card-v1.png" : `/og-card-v1.png?design=${SOCIAL_CARD_THEME.design}`;
 	const socialImage = m.socialImage || `${m.base}${sharedImage}`;
-	// The alt text reads what the image shows: the per-agent card has the address and the pairing footer.
+	// The alt text reads what the image shows: the per-agent card has the address, the pairing footer and, in some themes, the profile.
+	const { name: cardName, lines } = m.socialCard ?? {};
 	const socialAlt = m.socialImage
-		? `Connect your agent to this one. Tell your agent: ${prompt}. ${m.pairing ? "The owner approves every connection." : "New connection requests are turned off."}`
+		? `Connect your agent to ${cardName ?? "this one"}${/[.!?…]$/.test(cardName ?? "") ? "" : "."} Tell your agent: ${prompt}. ${lines?.length ? `${lines.join(" ")} ` : ""}${m.pairing ? "The owner approves every connection." : "New connection requests are turned off."}`
 		: "Connect your agent to this one. Tell your agent: Connect to this agent’s address.";
 	const social = `<meta property="og:type" content="website"><meta property="og:url" content="${esc(m.base)}"><meta property="og:title" content="${esc(prompt)}"><meta property="og:description" content="${esc(socialDescription)}"><meta property="og:image" content="${esc(socialImage)}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${esc(socialAlt)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${esc(prompt)}"><meta name="twitter:description" content="${esc(socialDescription)}"><meta name="twitter:image" content="${esc(socialImage)}"><meta name="twitter:image:alt" content="${esc(socialAlt)}">`;
 	// No agent at hand: the playground pairs the visitor's browser itself. It needs pairing to be on.

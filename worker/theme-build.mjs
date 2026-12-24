@@ -220,6 +220,7 @@ const CARD_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-:…C ";
 const MAX_CARD_IMAGE = 1_500_000;
 const MAX_CARD_MASKS = 4_000_000;
 const CARD_KEYS = ["design", "image", "box", "lineX", "lineRight", "text", "address", "footerClear", "footerColor", "glyphs"];
+const MAX_FONT_CHARS = 1000;
 
 function exactKeys(value, keys, name) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${name} is not an object`);
@@ -287,12 +288,65 @@ function cardImage(value) {
 	return value;
 }
 
+/** Base64 zlib data that inflates to exactly `size` bytes. */
+function masks(value, size, name) {
+	if (size > MAX_CARD_MASKS) throw new Error(`${name} would be too large`);
+	let raw;
+	try {
+		raw = zlib.inflateSync(base64(value, name), { maxOutputLength: MAX_CARD_MASKS });
+	} catch (error) {
+		throw new Error(error instanceof Error && /base64/.test(error.message) ? error.message : `${name} is not zlib data`);
+	}
+	if (raw.length !== size) throw new Error(`${name} has the wrong size`);
+	return value;
+}
+
+function textFont(value, name) {
+	exactKeys(value, ["chars", "advances", "widths", "height", "pad", "baseline", "masks"], name);
+	const chars = typeof value.chars === "string" ? [...value.chars] : [];
+	if (!chars.length || chars.length > MAX_FONT_CHARS || new Set(chars).size !== chars.length) throw new Error(`${name}.chars must be up to ${MAX_FONT_CHARS} different characters`);
+	// The Worker writes the heading and shortens text with these.
+	for (const ch of " to.…") if (!chars.includes(ch)) throw new Error(`${name}.chars must include "${ch}"`);
+	const list = (values, min, max, key) => {
+		if (!Array.isArray(values) || values.length !== chars.length) throw new Error(`${name}.${key} must have one number for each character`);
+		return values.map((v, i) => int(v, min, max, `${name}.${key}[${i}]`));
+	};
+	const advances = list(value.advances, 0, 200 * 64, "advances"), widths = list(value.widths, 1, 200, "widths");
+	const height = int(value.height, 1, 200, `${name}.height`);
+	return { chars: value.chars, advances, widths, height, pad: int(value.pad, 0, 16, `${name}.pad`), baseline: int(value.baseline, 0, height, `${name}.baseline`),
+		masks: masks(value.masks, widths.reduce((n, w) => n + w, 0) * height, `${name}.masks`) };
+}
+
+function area(value, bounds, name) {
+	const x = int(value.x, bounds.x, bounds.x + bounds.width - 1, `${name}.x`), y = int(value.y, bounds.y, bounds.y + bounds.height - 1, `${name}.y`);
+	return { x, y, width: int(value.width, 1, bounds.x + bounds.width - x, `${name}.width`), height: int(value.height, 1, bounds.y + bounds.height - y, `${name}.height`) };
+}
+
+/** The optional name, description and picture. See `CardProfile` in `src/social-card-theme.ts`. */
+function cardProfile(value) {
+	exactKeys(value, ["name", "description", "picture"], "profile");
+	const { name: n, description: d, picture: p } = value;
+	/** Room for a few letters, so shortened text is never only an ellipsis. */
+	const line = (v, name) => { const x = int(v.x, 0, CARD_W - 200, `${name}.x`); return { x, right: int(v.right, x + 200, CARD_W, `${name}.right`), baseline: int(v.baseline, 1, CARD_H, `${name}.baseline`), color: rgb(v.color, `${name}.color`), font: textFont(v.font, `${name}.font`) }; };
+	exactKeys(n, ["clear", "x", "right", "baseline", "minPercent", "color", "font"], "profile.name");
+	exactKeys(d, ["x", "right", "baseline", "lineHeight", "lines", "color", "font"], "profile.description");
+	exactKeys(p, ["x", "y", "width", "height", "slot", "art"], "profile.picture");
+	exactKeys(p.slot, ["x", "y", "width", "height"], "profile.picture.slot");
+	const region = area(p, { x: 0, y: 0, width: CARD_W, height: CARD_H }, "profile.picture");
+	return {
+		name: { ...line(n, "profile.name"), clear: rect(n.clear, "profile.name.clear"), minPercent: int(n.minPercent, 20, 100, "profile.name.minPercent") },
+		description: { ...line(d, "profile.description"), lineHeight: int(d.lineHeight, 1, 200, "profile.description.lineHeight"), lines: int(d.lines, 1, 6, "profile.description.lines") },
+		picture: { ...region, slot: area(p.slot, region, "profile.picture.slot"), art: masks(p.art, region.width * region.height * 4, "profile.picture.art") },
+	};
+}
+
 /**
  * Checked social card theme with the same shape as `SOCIAL_CARD_THEME` in `src/social-card-theme.ts`.
  * @param {unknown} theme
  */
 export function assertSocialCardTheme(theme) {
-	exactKeys(theme, CARD_KEYS, "the card");
+	const withProfile = !!theme && typeof theme === "object" && "profile" in theme;
+	exactKeys(theme, withProfile ? [...CARD_KEYS, "profile"] : CARD_KEYS, "the card");
 	const t = /** @type {Record<string, any>} */ (theme);
 	if (typeof t.design !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(t.design)) throw new Error("design must be 1-32 lowercase letters, digits or dashes");
 	const box = rect(t.box, "box");
@@ -316,18 +370,11 @@ export function assertSocialCardTheme(theme) {
 	const footerOff = { x: int(g.footerOff.x, 0, CARD_W - 1, "glyphs.footerOff.x"), y: int(g.footerOff.y, 0, CARD_H - 1, "glyphs.footerOff.y"),
 		width: int(g.footerOff.width, 1, CARD_W, "glyphs.footerOff.width"), height: int(g.footerOff.height, 1, CARD_H, "glyphs.footerOff.height") };
 	if (footerOff.x + footerOff.width > CARD_W || footerOff.y + footerOff.height > CARD_H) throw new Error("glyphs.footerOff runs off the card");
-	const want = sets.reduce((n, s) => n + CARD_CHARS.length * s.width * s.height, 0) + footerOff.width * footerOff.height;
-	if (want > MAX_CARD_MASKS) throw new Error("glyphs.masks would be too large");
-	let raw;
-	try {
-		raw = zlib.inflateSync(base64(g.masks, "glyphs.masks"), { maxOutputLength: MAX_CARD_MASKS });
-	} catch (error) {
-		throw new Error(error instanceof Error && /base64/.test(error.message) ? error.message : "glyphs.masks is not zlib data");
-	}
-	if (raw.length !== want) throw new Error("glyphs.masks does not match the sets and the footer");
+	masks(g.masks, sets.reduce((n, s) => n + CARD_CHARS.length * s.width * s.height, 0) + footerOff.width * footerOff.height, "glyphs.masks");
 	return { design: t.design, image: cardImage(t.image), box, lineX, lineRight, text: rgb(t.text, "text"), address: rgb(t.address, "address"),
 		footerClear: rect(t.footerClear, "footerClear"), footerColor: rgb(t.footerColor, "footerColor"),
-		glyphs: { chars: CARD_CHARS, sets, pad, footerOff, masks: g.masks } };
+		glyphs: { chars: CARD_CHARS, sets, pad, footerOff, masks: g.masks },
+		...(withProfile ? { profile: cardProfile(t.profile) } : {}) };
 }
 
 /**

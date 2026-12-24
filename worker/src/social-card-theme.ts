@@ -12,6 +12,36 @@ export type Rgb = readonly [number, number, number];
 export type Rect = { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number; readonly fill: Rgb };
 export type GlyphSet = { readonly size: number; readonly advance: number; readonly width: number; readonly height: number; readonly top: number };
 
+/** A proportional font as alpha masks. Glyph `i` of `chars` is a `widths[i]`×`height` cell with its origin at (`pad`, `baseline`). */
+export type TextFont = {
+	readonly chars: string;
+	/** In 1/64 px. */
+	readonly advances: readonly number[];
+	readonly widths: readonly number[];
+	readonly height: number;
+	readonly pad: number;
+	readonly baseline: number;
+	/** Base64 zlib: every cell in `chars` order. */
+	readonly masks: string;
+};
+
+/** Where the owner's picture goes. The region `x, y, width, height` is redrawn from `art`; the picture fills `slot` inside it. */
+export type PictureSlot = {
+	readonly x: number; readonly y: number; readonly width: number; readonly height: number;
+	readonly slot: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+	/** Base64 zlib: the region's RGB rows with the picture area black, then its alpha rows (how much of the picture shows). */
+	readonly art: string;
+};
+
+/** Optional: a card that also shows who the agent is. Without it, only the address and the footer change. */
+export type CardProfile = {
+	/** Second heading line, "to <name>.", in place of the one in the image. Shrinks to `minPercent` of its size, then is shortened. */
+	readonly name: { readonly clear: Rect; readonly x: number; readonly right: number; readonly baseline: number; readonly minPercent: number; readonly color: Rgb; readonly font: TextFont };
+	/** The first paragraph of the description, on at most `lines` lines. */
+	readonly description: { readonly x: number; readonly right: number; readonly baseline: number; readonly lineHeight: number; readonly lines: number; readonly color: Rgb; readonly font: TextFont };
+	readonly picture: PictureSlot;
+};
+
 export type SocialCardTheme = {
 	/** Part of every per-agent card URL key: a new design gets new URLs, so caches and social platforms refetch. */
 	readonly design: string;
@@ -37,6 +67,7 @@ export type SocialCardTheme = {
 		/** Base64 zlib: every set's masks in `sets` order, then the footer mask. */
 		readonly masks: string;
 	};
+	readonly profile?: CardProfile;
 };
 
 export const SOCIAL_CARD_THEME: SocialCardTheme = {

@@ -22,6 +22,21 @@ address, footer {font, size, tracking, x, y, height, text}, footerClear, footerC
               "x": 88, "y": 530, "height": 32, "text": "New connection requests are turned off."},
    "footerClear": {"x0": 84, "y0": 526, "x1": 548, "y1": 564, "fill": [253, 252, 250]}, "footerColor": [92, 98, 108]}
 
+An optional "profile" also shows the agent's name, the start of its description and its picture:
+
+  "profile": {
+    "name": {"clear": {...}, "x": 88, "right": 930, "baseline": 246, "minPercent": 60, "color": [28, 31, 38],
+             "fonts": ["fonts/shantell-sans-latin-700-normal.woff2", "fonts/shantell-sans-latin-ext-700-normal.woff2"],
+             "size": 60, "tracking": -1.2},
+    "description": {"x": 88, "right": 1112, "baseline": 466, "lineHeight": 34, "lines": 2, "color": [74, 79, 89],
+                    "fonts": [...], "size": 26, "tracking": 0},
+    "picture": {"x": 900, "y": 40, "width": 240, "height": 200, "slot": {"x": 966, "y": 66, "width": 146, "height": 146},
+                "black": "picture-black.png", "white": "picture-white.png"}}
+
+"clear" covers the second heading line of the base image, which becomes "to <name>.". A character comes from the first
+font that has it. "black" and "white" are the whole card with the picture's area filled in that colour, both drawn
+with the frame around the picture; outside the region they must equal the base image.
+
 Then build with WORKER_SOCIAL_CARD=<out.json> npx cf build in worker/. The box must be one flat colour in the
 base image, and "Connect to " plus a shortened address must fit between lineX and lineRight at the smallest size.
 
@@ -30,13 +45,15 @@ at x=117, and the footer is 500 at 17px with 0.75px tracking at (89, 545). Only 
 Worker colours them at render time.
 """
 import base64, io, json, os, sys, zlib
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 # Hostname characters, the ellipsis for very long addresses, and the "Connect to " words.
 CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-:…C "
 SIZES = (30, 25, 20)  # integer advances (0.6 em): 18, 15 and 12 px
 PAD = 4  # ink may overhang the advance box
 CENTER_Y = 371.4  # x-height centre of the prompt line; fitted pixel-for-pixel to the shared card
+# Names and descriptions: Latin letters of most European languages and common punctuation. Fonts may lack some.
+TEXT_CHARS = [chr(c) for r in ((0x20, 0x7F), (0xA1, 0xAD), (0xAE, 0x180), (0x218, 0x21C)) for c in range(*r)] + list("ẞ–—‘’‚“”„•…‹›€™→")
 FOOTER_OFF = "New connection requests are turned off."
 
 
@@ -80,6 +97,52 @@ def footer_mask(font_path, size=17, tracking=0.75, x=89, y=545, height=30, text=
 	return {"x": x - PAD, "y": y, "width": width, "height": height, "mask": img.tobytes()}
 
 
+def text_font(font_paths, size, tracking=0):
+	"""Proportional glyph cells for TEXT_CHARS (TextFont in social-card-theme.ts)."""
+	fonts = [ImageFont.truetype(p, size, layout_engine=ImageFont.Layout.BASIC) for p in font_paths]
+	missing = [bytes(f.getmask("\uffff")) for f in fonts]
+	ascent = max(f.getmetrics()[0] for f in fonts)
+	height = ascent + max(f.getmetrics()[1] for f in fonts) + 2 * PAD
+	chars, advances, widths, masks = "", [], [], bytearray()
+	for ch in TEXT_CHARS:
+		font = next((f for f, none in zip(fonts, missing) if bytes(f.getmask(ch)) != none), None)
+		if not font:
+			continue
+		advance = font.getlength(ch) + tracking
+		width = max(1, int(max(advance, font.getbbox(ch, anchor="ls")[2]) + 1) + 2 * PAD)
+		cell = Image.new("L", (width, height), 0)
+		ImageDraw.Draw(cell).text((PAD, PAD + ascent), ch, font=font, fill=255, anchor="ls")
+		chars += ch
+		advances.append(max(0, round(advance * 64)))
+		widths.append(width)
+		masks += cell.tobytes()
+	return {"chars": chars, "advances": advances, "widths": widths, "height": height, "pad": PAD, "baseline": PAD + ascent,
+		"masks": base64.b64encode(zlib.compress(bytes(masks), 9)).decode()}
+
+
+def picture_art(p, base, rel):
+	"""The picture region as "what is there without a picture" and "how much of the picture shows" (PictureSlot)."""
+	black, white = (Image.open(rel(p[k])).convert("RGB") for k in ("black", "white"))
+	box = (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
+	for img in (black, white):
+		outside = ImageChops.difference(img, base)
+		outside.paste((0, 0, 0), box)
+		assert outside.getbbox() is None, "the picture images must equal the base image outside the region"
+	alpha = ImageChops.difference(white, black).convert("L")
+	s = p["slot"]
+	inside = alpha.copy()
+	inside.paste(0, (s["x"], s["y"], s["x"] + s["width"], s["y"] + s["height"]))
+	assert inside.getbbox() is None, "the picture must stay inside its slot"
+	art = black.crop(box).tobytes() + alpha.crop(box).tobytes()
+	return {**{k: p[k] for k in ("x", "y", "width", "height", "slot")}, "art": base64.b64encode(zlib.compress(art, 9)).decode()}
+
+
+def profile(c, base, rel):
+	def text(t):
+		return {**{k: v for k, v in t.items() if k not in ("fonts", "size", "tracking")}, "font": text_font([rel(f) for f in t["fonts"]], t["size"], t.get("tracking", 0))}
+	return {"name": text(c["name"]), "description": text(c["description"]), "picture": picture_art(c["picture"], base, rel)}
+
+
 def theme(config_path, out_path):
 	"""Whole social card theme for WORKER_SOCIAL_CARD; the Worker build checks it again."""
 	with open(config_path) as f:
@@ -108,6 +171,8 @@ def theme(config_path, out_path):
 			"masks": base64.b64encode(zlib.compress(blob, 9)).decode(),
 		},
 	}
+	if "profile" in c:
+		out["profile"] = profile(c["profile"], img, rel)
 	with open(out_path, "w") as f:
 		json.dump(out, f, ensure_ascii=False)
 		f.write("\n")

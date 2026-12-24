@@ -6,7 +6,7 @@ import { OWNER_TRUST_OPTIONS, currentTrustFields, readPeerTrust, trustFields, va
 import * as PeerWake from "./peer-wake-policy.ts";
 import { messageEventTarget, messageEventIdentity, messageEventStatement, flushMessageEvents, taskReplyEventIdentity, taskReplyEventStatements } from "./message-events.ts";
 import { SOCIAL_CARD_THEME } from "./social-card-theme.ts";
-import { SOCIAL_CARD_PATH, cardLayout, socialCardKey, socialCardPng } from "./social-card.ts";
+import { type CardContent, SOCIAL_CARD_PATH, cardLayout, cardProfile, socialCardKey, socialCardPng } from "./social-card.ts";
 import { LANDING_WEBMCP_SCRIPT } from "./landing-webmcp.ts";
 // a2a-exposed Worker: public A2A endpoint (JSON-RPC; A2A 1.0 primary, 0.3 compatible),
 // D1-backed inbox, wake webhooks (presets), and an owner API for the local CLI.
@@ -4430,33 +4430,44 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 	// The card's sentences about a person are written for agents. Visitors get the owner's own text, scrubbed like the card.
 	const person = Person.isPerson(ctx.AGENT_KIND);
 	const description = person && !proxyMode(ctx) ? F.scrubText((ctx.AGENT_DESCRIPTION || "").trim(), { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") }) : model.description;
+	const social = await socialCardFor(ctx, model.pairing);
 	const page = P.landingPage({ name: model.name, description, card,
 		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, person, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
 		playground: ctx.gates.browserPlayground ? links.playground : undefined,
-		socialImage: (await socialCardFor(ctx, model.pairing))?.url, icon }, nonce);
+		socialImage: social?.url, socialCard: social?.content, icon }, nonce);
 	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce, icon), ...discovery } });
 }
 
 /** Hosted agents link a card drawn with their own address; self-host and undrawable addresses keep the shared card.
- *  The URL hashes everything the image shows, so a changed address, pairing state or design gets a new URL. */
-async function socialCardFor(ctx: TenantContext, pairing: boolean): Promise<{ url: string; address: string } | undefined> {
+ *  The URL hashes everything the image shows, so a changed address, profile, pairing state or design gets a new URL.
+ *  Name, description and picture are the owner's own settings, scrubbed like the card, never an upstream card's. */
+async function socialCardFor(ctx: TenantContext, pairing: boolean): Promise<{ url: string; content: CardContent } | undefined> {
 	if (ctx.mode !== "host") return undefined;
 	const base = ctx.PUBLIC_URL.replace(/\/$/, "");
 	const address = base.replace(/^https?:\/\//, "");
 	if (!cardLayout(address)) return undefined;
-	return { url: `${base}/og-card-v2-${await socialCardKey(address, pairing)}.png`, address };
+	const o: F.RewriteOptions = { publicBase: base, upstreamOrigins: upstreamOrigins(ctx, undefined) };
+	const icon = httpsPublicUrl(ctx.AGENT_ICON_URL, o);
+	const content: CardContent = { address, pairing, ...cardProfile({
+		name: F.scrubText((ctx.AGENT_NAME || "").trim(), o), description: F.scrubText((ctx.AGENT_DESCRIPTION || "").trim(), o),
+		picture: icon && O.controlServes(ctx, icon) ? icon : undefined,
+	}) };
+	return { url: `${base}/og-card-v2-${await socialCardKey(content)}.png`, content };
 }
 
-/** GET|HEAD /og-card-v2-<key>.png. An old key (the pairing state or design changed) redirects to the current card. */
+/** GET|HEAD /og-card-v2-<key>.png. An old key (the profile, pairing state or design changed) redirects to the current card. */
 async function socialCard(req: Request, ctx: TenantContext, key: string): Promise<Response> {
-	const pairing = pairingOn(ctx);
-	const current = await socialCardFor(ctx, pairing);
+	const current = await socialCardFor(ctx, pairingOn(ctx));
 	if (!current) return json({ error: "not found" }, 404);
 	if (!current.url.endsWith(`-${key}.png`)) return new Response(null, { status: 302, headers: { location: current.url, "cache-control": "no-store" } });
-	const png = await socialCardPng(current.address, pairing);
+	const { png, complete } = await socialCardPng(current.content, (url) => O.controlPicture(ctx, url));
 	if (!png) return json({ error: "not found" }, 404);
+	const profile = current.content.name || current.content.lines || current.content.picture;
 	return new Response(req.method === "HEAD" ? null : png, { headers: {
-		"content-type": "image/png", "content-length": String(png.length), "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff",
+		"content-type": "image/png", "content-length": String(png.length), "x-content-type-options": "nosniff",
+		// An hour when it shows what the owner wrote or uploaded, so a removed picture or name also leaves shared caches.
+		// Minutes when the picture did not load: ask again soon.
+		"cache-control": !complete ? "public, max-age=300" : profile ? "public, max-age=3600" : "public, max-age=31536000, immutable",
 	} });
 }
 
