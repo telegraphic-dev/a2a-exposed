@@ -168,7 +168,10 @@ provenance, and creates a GitHub release with categorized notes from merged PR
 titles and labels using `.github/release.yml`. The `skip-release-notes` label excludes internal
 and staging work from public notes. CLI publishing uses the configured
 `NPM_TOKEN` secret; control-core uses npm trusted publishing. Prereleases use `next`, stable releases
-use `latest`. No credentials are needed to prepare or validate release changes.
+use `latest`. After the release, a stable tag asks `telegraphic-dev/a2a-exposed-site` to open its
+pin pull request (`repository_dispatch` type `oss-release`) when the `site-dispatch` environment has
+`SITE_DISPATCH_TOKEN`; without it the job leaves a notice and passes. No credentials are needed to
+prepare or validate release changes.
 
 ## QA
 

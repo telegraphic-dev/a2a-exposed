@@ -229,3 +229,30 @@ jobs:
       dry_run: false
     secrets:
       CLH_TOKEN: ${{ secrets.CLH_TOKEN }}
+
+  # Asks telegraphic-dev/a2a-exposed-site to open its pin pull request (its bump-oss.yml).
+  # SITE_DISPATCH_TOKEN is a fine-grained token on that one repository with Contents read and
+  # write, which repository_dispatch needs. It lives in the site-dispatch environment, which
+  # should allow only v* tags. Without the token this job leaves a notice and passes, and the
+  # site's "Bump OSS pin" workflow can be run by hand.
+  notify-site:
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    environment: site-dispatch
+    permissions: {}
+    steps:
+      - name: Dispatch oss-release to the site
+        env:
+          SITE_DISPATCH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$TAG is not a stable vMAJOR.MINOR.PATCH tag; the site pins stable releases only"; exit 0
+          fi
+          if [ -z "$SITE_DISPATCH_TOKEN" ]; then
+            echo "::notice::SITE_DISPATCH_TOKEN is not set. Run the site's Bump OSS pin workflow by hand for $TAG."; exit 0
+          fi
+          GH_TOKEN="$SITE_DISPATCH_TOKEN" gh api repos/telegraphic-dev/a2a-exposed-site/dispatches \
+            -f event_type=oss-release -f "client_payload[version]=$TAG"
+          echo "Asked the site to pin $TAG"

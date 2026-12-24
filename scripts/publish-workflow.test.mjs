@@ -125,3 +125,19 @@ test("the reusable skills publish workflow pins every action by commit SHA", () 
 		assert.doesNotMatch(text, /continue-on-error/, file);
 	}
 });
+
+test("publish workflow asks the site to pin a stable release only after the GitHub release", () => {
+	const notify = jobBlock("notify-site");
+	assert.match(notify, /needs:\s*\[build, release\]/);
+	assert.match(notify, /environment:\s*site-dispatch/);
+	assert.match(notify, /permissions:\s*\{\}/);
+	assert.doesNotMatch(notify, /actions\/checkout/);
+	assert.match(notify, /SITE_DISPATCH_TOKEN:\s*\$\{\{\s*secrets\.SITE_DISPATCH_TOKEN\s*\}\}/);
+	assert.doesNotMatch(notify, /if:.*secrets\./);
+	assert.match(notify, /\^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$/);
+	assert.match(notify, /-z "\$SITE_DISPATCH_TOKEN"[\s\S]*exit 0/);
+	assert.match(notify, /repos\/telegraphic-dev\/a2a-exposed-site\/dispatches/);
+	assert.match(notify, /event_type=oss-release/);
+	assert.match(notify, /client_payload\[version\]=\$TAG/);
+});
+
