@@ -389,6 +389,9 @@ test("Tasks: send returns a handle for 7 days that ends with an answer or a ques
 	const read = (await s.tool(jane.access_token, "check_reply")).content[0].text, write = (await s.tool(jane.access_token, "send", { text: "x" })).content[0].text;
 	assert.match(write, /ended this connection\. Nothing was sent\./);
 	assert.match(read, /ended this connection\.$/, "a check sends nothing, so it does not say so");
+	const left = (await s.owner("GET", "/owner/inbox?all=1")).data.find((row: any) => row.taskId === id);
+	assert.equal(left.continuation.kind, "visitor", "a removed visitor's task gives no hint to announce an address");
+	assert.match(left.continuation.next, /was removed/);
 });
 
 test("check_reply waits for an answer that arrives meanwhile", async (t) => {

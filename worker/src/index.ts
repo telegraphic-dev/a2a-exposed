@@ -2350,8 +2350,9 @@ const VISITOR_NEXT = "Answer with reply. This is a person who chats from an MCP 
 
 /** Reads never pair or revive a revoked return token. A claimed card is only a human-reviewable suggestion. */
 async function continuationGuide(ctx: TenantContext, label: string, rawCard?: string): Promise<Json> {
-	const encrypted: Json = await ctx.DB.prepare("SELECT sealed_requester, source FROM peers WHERE label=? AND revoked_at IS NULL").bind(label).first();
-	if (encrypted?.source === "visitor") return { kind: "visitor", next: VISITOR_NEXT };
+	const visitor: Json = await ctx.DB.prepare("SELECT revoked_at FROM peers WHERE label=? AND source='visitor'").bind(label).first();
+	if (visitor) return { kind: "visitor", next: visitor.revoked_at ? "This visitor was removed, so they can't read an answer. There is nothing to send or pair with." : VISITOR_NEXT };
+	const encrypted: Json = await ctx.DB.prepare("SELECT sealed_requester FROM peers WHERE label=? AND revoked_at IS NULL").bind(label).first();
  if (encrypted?.sealed_requester) return { kind: "local-encrypted", next: "This peer uses local encryption. Read local history, then select an existing pinned alias with peers list --json in the original config directory and continue with send and the same context id. If no pinned outbound alias exists, select the existing local ID with keys status --json, verify the peer URL with its owner, and ask your human before running connect <peer URL> --sealed-key-id <id> --alias ALIAS --no-wait. This reverse pairing needs owner approval; do not pair automatically or create replacement keys. Server callback availability does not describe local credentials." };
 	const callback = await replyPeer(ctx, label);
 	if (callback) return { kind: "send", alias: callback.alias, next: "Read history, then continue with send and the same context id. For the CLI, select a local alias with peers list --json." };
