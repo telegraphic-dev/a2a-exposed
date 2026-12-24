@@ -1,39 +1,105 @@
 // Per-agent social card: the shared 1200×630 card with this agent's address in the prompt box and, when new
-// connection requests are off, the matching footer. No image library: the shared PNG is inflated with the
+// connection requests are off, the matching footer. A theme with a `profile` also shows the owner's picture, the
+// agent's name in the heading and the start of its description. No image library: the shared PNG is inflated with the
 // platform DecompressionStream, glyph masks are blended in, and the result is deflated again.
 //
-// Only hostname characters are drawn; any other address keeps the shared card, so peer- or owner-chosen text never
-// reaches the image. A long address is drawn smaller, then shortened in the middle. Rendering costs tens of
-// milliseconds of CPU, so hosted.ts serves the response through cachedSocialCard (below) by its content-addressed URL.
-import { type GlyphSet, type Rect, type Rgb, SOCIAL_CARD_THEME as T } from "./social-card-theme.ts";
+// The address must be a plain hostname; any other keeps the shared card. A long address is drawn smaller, then
+// shortened in the middle. Name and description use the theme's own letters; text in another script is left out, so
+// the card never shows empty boxes. Rendering costs tens of milliseconds of CPU, so hosted.ts serves the response
+// through cachedSocialCard (below) by its content-addressed URL.
+import { markdownText } from "./markdown.ts";
+import { decodePicture, decodePng, type Pixels } from "./picture-decode.ts";
+import { type GlyphSet, type PictureSlot, type Rect, type Rgb, SOCIAL_CARD_THEME, type SocialCardTheme, type TextFont } from "./social-card-theme.ts";
 
+const T = SOCIAL_CARD_THEME;
 /** Bump the theme's design when the drawing changes, so cached cards and social-platform copies are replaced. */
 export const SOCIAL_CARD_DESIGN = T.design;
 const W = 1200, H = 630, BPP = 3, STRIDE = W * BPP;
-const BOX = T.box; // prompt box interior, inside its border
-const LINE_X = T.lineX, LINE_RIGHT = T.lineRight; // the prompt origin and the last usable column
-const FOOTER_CLEAR = T.footerClear;
-const TEXT = T.text, ADDRESS = T.address, FOOTER = T.footerColor;
-const { chars: GLYPH_CHARS, sets: GLYPH_SETS, pad: GLYPH_PAD, footerOff: FOOTER_OFF, masks: GLYPH_MASKS } = T.glyphs;
 const PREFIX = "Connect to ";
 const HOST = /^[a-z0-9.:-]+$/;
 
 export type CardText = { size: number; address: string };
 
 /** The prompt line layout: the largest size that fits, else the smallest with a middle ellipsis. Null if not drawable. */
-export function cardLayout(address: string): CardText | null {
+export function cardLayout(address: string, theme: SocialCardTheme = T): CardText | null {
 	if (!address || address.length > 253 || !HOST.test(address)) return null;
-	const room = (s: GlyphSet) => Math.floor((LINE_RIGHT - LINE_X) / s.advance) - PREFIX.length;
-	for (const s of GLYPH_SETS) if (address.length <= room(s)) return { size: s.size, address };
-	const n = room(GLYPH_SETS[GLYPH_SETS.length - 1]) - 1;
+	const { sets } = theme.glyphs;
+	const room = (s: GlyphSet) => Math.floor((theme.lineRight - theme.lineX) / s.advance) - PREFIX.length;
+	for (const s of sets) if (address.length <= room(s)) return { size: s.size, address };
+	const n = room(sets[sets.length - 1]) - 1;
 	const head = Math.ceil(n / 2), tail = n - head;
-	return { size: GLYPH_SETS[GLYPH_SETS.length - 1].size, address: `${address.slice(0, head)}…${address.slice(-tail)}` };
+	return { size: sets[sets.length - 1].size, address: `${address.slice(0, head)}…${address.slice(-tail)}` };
 }
 
-/** Short content hash for the image URL: the same address, pairing state and design always give the same URL. */
-export async function socialCardKey(address: string, pairing: boolean): Promise<string> {
-	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${SOCIAL_CARD_DESIGN}\n${address}\n${pairing ? 1 : 0}`));
+/** What one card shows. `name`, `lines` and `picture` are set only when the theme draws them (see `cardProfile`). */
+export type CardContent = { address: string; pairing: boolean; name?: string; lines?: string[]; picture?: string };
+
+/** Short content hash for the image URL: the same content and design always give the same URL. */
+export async function socialCardKey(c: CardContent): Promise<string> {
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(contentKey(c)));
 	return [...new Uint8Array(digest).slice(0, 8)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function contentKey(c: CardContent): string {
+	const profile = c.name || c.lines?.length || c.picture ? `\n${JSON.stringify([c.name ?? "", c.lines ?? [], c.picture ?? ""])}` : "";
+	return `${SOCIAL_CARD_DESIGN}\n${c.address}\n${c.pairing ? 1 : 0}${profile}`;
+}
+
+/** The profile parts this theme can draw: the name, the first paragraph of the description on a few lines, the picture URL. */
+export function cardProfile(input: { name?: string; description?: string; picture?: string }, theme: SocialCardTheme = T): Pick<CardContent, "name" | "lines" | "picture"> {
+	const p = theme.profile;
+	if (!p) return {};
+	const paragraph = (input.description ?? "").replace(/\r\n?/g, "\n").trim().split(/\n[ \t]*\n/, 1)[0];
+	const text = drawable(p.description.font, markdownText(paragraph));
+	return { name: drawable(p.name.font, input.name ?? ""), lines: text ? wrap(p.description.font, text, p.description.right - p.description.x, p.description.lines) : undefined, picture: input.picture };
+}
+
+/** One line of text in the font's own characters. Emoji and rare signs are dropped; a letter the font lacks means no text at all. */
+function drawable(font: TextFont, source: string): string | undefined {
+	const has = glyphIndex(font);
+	let out = "";
+	for (const ch of source.slice(0, 2000).normalize("NFC").replace(/\s+/g, " ")) {
+		if (has.has(ch)) out += ch;
+		else if (/[\p{L}\p{N}\p{M}]/u.test(ch) && !/[\ufe00-\ufe0f\u20e3]/.test(ch)) return undefined;
+	}
+	out = out.replace(/ +/g, " ").trim();
+	return /[\p{L}\p{N}]/u.test(out) ? out : undefined;
+}
+
+const indexes = new WeakMap<TextFont, Map<string, number>>();
+function glyphIndex(font: TextFont): Map<string, number> {
+	let index = indexes.get(font);
+	if (!index) indexes.set(font, index = new Map([...font.chars].map((ch, i) => [ch, i])));
+	return index;
+}
+
+/** Width in pixels. Advances are stored in 1/64 px. */
+function measure(font: TextFont, text: string): number {
+	const index = glyphIndex(font);
+	let w = 0;
+	for (const ch of text) w += font.advances[index.get(ch)!];
+	return w / 64;
+}
+
+/** `text` shortened to `room` pixels with an ellipsis, after a whole word unless that loses half of what fits. */
+function shorten(font: TextFont, text: string, room: number): string {
+	const chars = [...text];
+	while (chars.length && measure(font, chars.join("").trimEnd() + "…") > room) chars.pop();
+	const cut = chars.join(""), word = text[cut.length] === " " ? cut.length : cut.lastIndexOf(" ");
+	return (word > cut.length / 2 ? cut.slice(0, word) : cut).replace(/[\s.,;:!?(–—-]+$/, "") + "…";
+}
+
+function wrap(font: TextFont, text: string, room: number, max: number): string[] {
+	const lines: string[] = [], words = text.split(" ");
+	let line = "";
+	while (words.length) {
+		const next = line ? `${line} ${words[0]}` : words[0];
+		if (measure(font, next) <= room) { line = next; words.shift(); }
+		else if (lines.length === max - 1) return [...lines, shorten(font, [line, ...words].filter(Boolean).join(" "), room)];
+		else if (line) { lines.push(line); line = ""; }
+		else return [...lines, shorten(font, words[0], room)]; // one word wider than the card
+	}
+	return line ? [...lines, line] : lines;
 }
 
 export const SOCIAL_CARD_PATH = /^\/og-card-v2-([0-9a-f]{16})\.png$/;
@@ -46,36 +112,23 @@ function b64(s: string): Uint8Array {
 	return Uint8Array.from(atob(s), c => c.charCodeAt(0));
 }
 
-let basePixels: Promise<Uint8Array> | undefined;
-let glyphMasks: Promise<Uint8Array> | undefined;
-
-/** Unfiltered RGB rows of the shared card (8-bit, colour type 2, not interlaced). */
-async function decodeBase(): Promise<Uint8Array> {
-	const png = b64(T.image);
-	const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-	const idat: Uint8Array[] = [];
-	for (let i = 8; i < png.length;) {
-		const len = view.getUint32(i), type = String.fromCharCode(...png.subarray(i + 4, i + 8));
-		if (type === "IHDR" && (view.getUint32(i + 8) !== W || view.getUint32(i + 12) !== H || png[i + 16] !== 8 || png[i + 17] !== 2 || png[i + 20] !== 0)) throw new Error("unexpected base card format");
-		if (type === "IDAT") idat.push(png.subarray(i + 8, i + 8 + len));
-		i += 12 + len;
+/** Decoded theme assets, kept for the isolate. A failed decode is not kept, so the next request tries again. */
+const assets = new Map<string, Promise<Uint8Array>>();
+function asset(source: string, decode: (bytes: Uint8Array) => Promise<Uint8Array>): Promise<Uint8Array> {
+	let made = assets.get(source);
+	if (!made) {
+		made = decode(b64(source));
+		made.catch(() => assets.delete(source));
+		assets.set(source, made);
 	}
-	const raw = await pipe(concat(idat), new DecompressionStream("deflate"));
-	const out = new Uint8Array(H * STRIDE);
-	for (let y = 0; y < H; y++) {
-		const f = raw[y * (STRIDE + 1)], src = y * (STRIDE + 1) + 1, row = y * STRIDE, up = row - STRIDE;
-		for (let x = 0; x < STRIDE; x++) {
-			const a = x >= BPP ? out[row + x - BPP] : 0, b = y ? out[up + x] : 0, c = y && x >= BPP ? out[up + x - BPP] : 0;
-			let p = raw[src + x];
-			if (f === 1) p += a;
-			else if (f === 2) p += b;
-			else if (f === 3) p += (a + b) >> 1;
-			else if (f === 4) { const q = a + b - c, pa = Math.abs(q - a), pb = Math.abs(q - b), pc = Math.abs(q - c); p += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
-			out[row + x] = p;
-		}
-	}
-	return out;
+	return made;
 }
+const inflated = (source: string) => asset(source, bytes => pipe(bytes, new DecompressionStream("deflate")));
+const baseCard = (source: string) => asset(source, async bytes => {
+	const { width, height, rgb } = await decodePng(bytes);
+	if (width !== W || height !== H) throw new Error("unexpected base card format");
+	return rgb;
+});
 
 function concat(parts: Uint8Array[]): Uint8Array {
 	const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -133,48 +186,118 @@ async function encode(px: Uint8Array): Promise<Uint8Array> {
 		chunk("IDAT", await pipe(raw, new CompressionStream("deflate"))), chunk("IEND", new Uint8Array())]);
 }
 
+/** Text in a proportional font with its origin at (x, baseline), scaled down by `scale` (at most 1). */
+async function drawText(px: Uint8Array, font: TextFont, text: string, x: number, baseline: number, color: Rgb, scale = 1) {
+	const masks = await inflated(font.masks), index = glyphIndex(font), h = font.height;
+	const w = Math.ceil(measure(font, text)) + 2 * font.pad + Math.max(...font.widths);
+	const line = new Uint8Array(w * h), offsets: number[] = [];
+	font.widths.reduce((o, cell, i) => { offsets[i] = o; return o + cell * h; }, 0);
+	let pen = 0;
+	for (const ch of text) {
+		const g = index.get(ch)!, cell = font.widths[g], left = Math.round(pen / 64);
+		for (let gy = 0; gy < h; gy++) for (let gx = 0; gx < cell; gx++) {
+			const a = masks[offsets[g] + gy * cell + gx], i = gy * w + left + gx;
+			if (a > line[i]) line[i] = a;
+		}
+		pen += font.advances[g];
+	}
+	const left = Math.round(x - font.pad * scale), top = Math.round(baseline - font.baseline * scale);
+	if (scale === 1) return blend(px, line, 0, w, h, left, top, color);
+	const sw = Math.floor(w * scale), sh = Math.floor(h * scale);
+	blend(px, resize(line, w, h, 1, { x: 0, y: 0, width: sw / scale, height: sh / scale }, sw, sh), 0, sw, sh, left, top, color);
+}
+
+/** Area-averaged `width`×`height` copy of the source rectangle `from`. */
+function resize(src: Uint8Array, sw: number, sh: number, channels: number, from: { x: number; y: number; width: number; height: number }, width: number, height: number): Uint8Array {
+	/** For each target pixel: the source pixels it covers and how much of each. */
+	const spans = (start: number, size: number, target: number, limit: number) => Array.from({ length: target }, (_, i) => {
+		const a = start + (i * size) / target, b = start + ((i + 1) * size) / target, out: [number, number][] = [];
+		for (let s = Math.floor(a); s < b; s++) out.push([Math.min(limit - 1, Math.max(0, s)), (Math.min(b, s + 1) - Math.max(a, s)) / (b - a)]);
+		return out;
+	});
+	const xs = spans(from.x, from.width, width, sw), ys = spans(from.y, from.height, height, sh), out = new Uint8Array(width * height * channels);
+	for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) for (let k = 0; k < channels; k++) {
+		let v = 0;
+		for (const [sy, wy] of ys[y]) for (const [sx, wx] of xs[x]) v += src[(sy * sw + sx) * channels + k] * wy * wx;
+		out[(y * width + x) * channels + k] = Math.round(v);
+	}
+	return out;
+}
+
+/** Replace the slot's area with its drawing (frame and all) and let the picture, cropped to the slot's shape, show through. */
+async function drawPicture(px: Uint8Array, p: PictureSlot, picture: Pixels) {
+	const art = await inflated(p.art), alpha = p.width * p.height * BPP, { slot } = p;
+	const fit = Math.min(picture.width / slot.width, picture.height / slot.height), width = slot.width * fit, height = slot.height * fit;
+	const scaled = resize(picture.rgb, picture.width, picture.height, BPP, { x: (picture.width - width) / 2, y: (picture.height - height) / 2, width, height }, slot.width, slot.height);
+	for (let y = 0; y < p.height; y++) for (let x = 0; x < p.width; x++) {
+		const i = y * p.width + x, to = (p.y + y) * STRIDE + (p.x + x) * BPP, sx = p.x + x - slot.x, sy = p.y + y - slot.y;
+		const a = sx >= 0 && sy >= 0 && sx < slot.width && sy < slot.height ? art[alpha + i] : 0;
+		for (let k = 0; k < BPP; k++) px[to + k] = Math.min(255, art[i * BPP + k] + (a ? Math.round((scaled[(sy * slot.width + sx) * BPP + k] * a) / 255) : 0));
+	}
+}
+
 const rendered = new Map<string, Promise<Uint8Array | null>>();
 
-/** renderSocialCard, memoized per isolate for a few cards so concurrent cache misses draw once. */
-export function socialCardPng(address: string, pairing: boolean): Promise<Uint8Array | null> {
-	const key = `${address}\n${pairing ? 1 : 0}`;
+/**
+ * renderSocialCard, memoized per isolate for a few cards so concurrent cache misses draw once.
+ * `complete` is false when the card has a picture that could not be loaded or read: the card is drawn without it, and
+ * the caller must let caches ask again.
+ */
+export async function socialCardPng(content: CardContent, load: (url: string) => Promise<Uint8Array>): Promise<{ png: Uint8Array | null; complete: boolean }> {
+	const key = contentKey(content);
 	let png = rendered.get(key);
 	if (!png) {
-		png = renderSocialCard(address, pairing);
+		png = (async () => renderSocialCard(content, content.picture ? await decodePicture(await load(content.picture)) : undefined))();
 		png.catch(() => rendered.delete(key));
 		if (rendered.size >= 8) rendered.delete(rendered.keys().next().value!);
 		rendered.set(key, png);
 	}
-	return png;
+	// The picture behind an address can go away, so a card with one is shared only while it is being drawn.
+	if (content.picture) { const drop = () => { if (rendered.get(key) === png) rendered.delete(key); }; png.then(drop, drop); }
+	try {
+		return { png: await png, complete: true };
+	} catch (error) {
+		if (!content.picture) throw error;
+		return { png: await renderSocialCard(content), complete: false };
+	}
 }
 
 /** The per-agent card as PNG bytes, or null when the address cannot be drawn (the caller serves the shared card). */
-export async function renderSocialCard(address: string, pairing: boolean): Promise<Uint8Array | null> {
-	const layout = cardLayout(address);
+export async function renderSocialCard(content: CardContent, picture?: Pixels, theme: SocialCardTheme = T): Promise<Uint8Array | null> {
+	const layout = cardLayout(content.address, theme);
 	if (!layout) return null;
-	// A failed decode is not kept, so the next request tries again instead of failing for the isolate's life.
-	basePixels ??= decodeBase().catch(e => { basePixels = undefined; throw e; });
-	glyphMasks ??= pipe(b64(GLYPH_MASKS), new DecompressionStream("deflate")).catch(e => { glyphMasks = undefined; throw e; });
-	const [base, masks] = await Promise.all([basePixels, glyphMasks]);
+	const { chars, sets, pad, footerOff, masks: packed } = theme.glyphs;
+	const [base, masks] = await Promise.all([baseCard(theme.image), inflated(packed)]);
 	const px = base.slice();
-	fill(px, BOX);
+	fill(px, theme.box);
 	let offset = 0;
-	for (const s of GLYPH_SETS) {
+	for (const s of sets) {
 		const cell = s.width * s.height;
 		if (s.size === layout.size) {
 			const line = PREFIX + layout.address;
 			for (let i = 0; i < line.length; i++) {
-				const g = GLYPH_CHARS.indexOf(line[i]);
+				const g = chars.indexOf(line[i]);
 				if (g < 0) return null;
-				blend(px, masks, offset + g * cell, s.width, s.height, LINE_X + i * s.advance - GLYPH_PAD, s.top, i < PREFIX.length ? TEXT : ADDRESS);
+				blend(px, masks, offset + g * cell, s.width, s.height, theme.lineX + i * s.advance - pad, s.top, i < PREFIX.length ? theme.text : theme.address);
 			}
 		}
-		offset += GLYPH_CHARS.length * cell;
+		offset += chars.length * cell;
 	}
-	if (!pairing) {
-		fill(px, FOOTER_CLEAR);
-		blend(px, masks, offset, FOOTER_OFF.width, FOOTER_OFF.height, FOOTER_OFF.x, FOOTER_OFF.y, FOOTER);
+	if (!content.pairing) {
+		fill(px, theme.footerClear);
+		blend(px, masks, offset, footerOff.width, footerOff.height, footerOff.x, footerOff.y, theme.footerColor);
 	}
+	const p = theme.profile;
+	if (p && picture) await drawPicture(px, p.picture, picture); // first: a long name may run into the redrawn region
+	if (p && content.name) {
+		const { font, x, right, baseline, clear, color } = p.name, room = right - x, smallest = p.name.minPercent / 100;
+		let line = `to ${content.name}${/[.!?…]$/.test(content.name) ? "" : "."}`;
+		if (measure(font, line) * smallest > room) line = shorten(font, `to ${content.name}`, room / smallest);
+		fill(px, clear);
+		await drawText(px, font, line, x, baseline, color, Math.min(1, room / measure(font, line)));
+	}
+	if (p && content.lines) for (const [i, line] of content.lines.slice(0, p.description.lines).entries())
+		await drawText(px, p.description.font, line, p.description.x, p.description.baseline + i * p.description.lineHeight, p.description.color);
 	return encode(px);
 }
 
