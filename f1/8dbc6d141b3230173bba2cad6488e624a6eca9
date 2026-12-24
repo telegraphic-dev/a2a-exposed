@@ -1,0 +1,18 @@
+.github/workflows/publish.yml
+  h_bde3a12a8163e7 232-258
+AGENTS.md
+  h_bde3a12a8163e7 171-174
+scripts/publish-workflow.test.mjs
+  h_bde3a12a8163e7 128-143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f18dbc6d141b3230173bba2cad6488e624a6eca9",
+  "prompts": {},
+  "humans": {
+    "h_bde3a12a8163e7": {
+      "author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
