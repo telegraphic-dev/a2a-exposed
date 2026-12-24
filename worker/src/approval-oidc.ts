@@ -274,9 +274,12 @@ async function discover(ctx: TenantContext, issuer: string): Promise<Discovery> 
 const VISITOR_SCOPE = "visitor";
 const VISITOR_SUBJECT = /^visitor_[a-f0-9]{64}$/;
 
+/** Marks a visitor's sign-in, so its page keeps its wording after the stored row is used up. It only picks the wording. */
+const VISITOR_STATE = "visitor-";
+
 /** Which kind of sign-in a callback belongs to, or null when its state is unknown. */
 export async function oidcKind(ctx: TenantContext, state: string): Promise<string | null> {
-	return (await ctx.DB.prepare("SELECT kind FROM oidc_txns WHERE state = ?").bind(state).first<{ kind: string }>())?.kind ?? null;
+	return (await ctx.DB.prepare("SELECT kind FROM oidc_txns WHERE state = ?").bind(state).first<{ kind: string }>())?.kind ?? (state.startsWith(VISITOR_STATE) ? "visitor" : null);
 }
 
 /** Begin a sign-in. `userCode` is stored with the state and is not put on the identity provider's URL. */
@@ -294,7 +297,7 @@ export async function startOidc(ctx: TenantContext, o: {
 		return { ok: false, error: "The identity provider's sign-in address is not on the issuer origin. Nothing was approved.", reason: "endpoint_origin" };
 	}
 	const { verifier, challenge } = await pkce();
-	const state = b64url(crypto.getRandomValues(new Uint8Array(32)));
+	const state = (o.kind === "visitor" ? VISITOR_STATE : "") + b64url(crypto.getRandomValues(new Uint8Array(32)));
 	const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
 	const bind = b64url(crypto.getRandomValues(new Uint8Array(32)));
 	const bindHash = await A.sha256(bind);

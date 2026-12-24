@@ -35,6 +35,7 @@ import * as D from "./discovery.ts";
 import { SKILLS } from "./skills-index.ts";
 import * as M from "./mcp.ts";
 import * as V from "./mcp-visitor.ts";
+import * as VE from "./visitor-events.ts";
 import portableSkills from "./mcp-portable-skills-catalog.json" with { type: "json" };
 import { servePortableSkills, SKILLS_CAPABILITIES, SKILLS_METHODS, type SkillCatalog } from "./mcp-skills.ts";
 import { directoryLabel, lookupDirectory, pinDirectoryRegion, tenantFromHost, tenantRegion } from "./directory.ts";
@@ -693,6 +694,7 @@ async function flushDue(ctx: TenantContext, ectx: ExecutionContext) {
 export async function cronFlush(ctx: TenantContext, ectx: ExecutionContext): Promise<void> {
 	await flushDue(ctx, ectx);
 	await flushMessageEvents(ctx);
+	await flushVisitorEvents(ctx);
 	const now = Date.now();
 	await ctx.DB.batch([
 		ctx.DB.prepare("DELETE FROM wake_receipts WHERE expires_ms <= ?").bind(now - 6 * Receipts.RECEIPT_TTL),
@@ -703,6 +705,7 @@ export async function cronFlush(ctx: TenantContext, ectx: ExecutionContext): Pro
   ctx.DB.prepare("DELETE FROM settings WHERE key GLOB 'peer_wake_policy:*' AND substr(key,18) NOT IN (SELECT 'inbound:' || wake_policy_id FROM peers WHERE revoked_at IS NULL UNION SELECT 'outbound:' || wake_policy_id FROM outbound_peers)"),
 		...pairingCleanup(ctx, now),
 		ctx.DB.prepare("DELETE FROM oauth_codes WHERE expires_ms < ?").bind(now),
+		ctx.DB.prepare("DELETE FROM visitor_event_subs WHERE expires_ms < ?").bind(now),
 	]);
 }
 
@@ -743,7 +746,9 @@ export async function nextCronAt(ctx: TenantContext, now = Date.now()): Promise<
 	const codes = await minMs(ctx, "SELECT MIN(expires_ms) AS t FROM oauth_codes", (t) => t + 1);
 	const oidc = await minMs(ctx, "SELECT MIN(expires_ms) AS t FROM oidc_txns", (t) => t + 1);
 	const oidcConfirm = await minMs(ctx, "SELECT MIN(expires_ms) AS t FROM oidc_confirmations", (t) => t + 1);
-	for (const t of [rate, budget, devices, pairing, codes, oidc, oidcConfirm]) if (t != null) times.push(t);
+	const visitorEvents = await minMs(ctx, "SELECT MIN(next_ms) AS t FROM visitor_event_outbox", (t) => t);
+	const visitorSubs = await minMs(ctx, "SELECT MIN(expires_ms) AS t FROM visitor_event_subs", (t) => t + 1);
+	for (const t of [rate, budget, devices, pairing, codes, oidc, oidcConfirm, visitorEvents, visitorSubs]) if (t != null) times.push(t);
 	if (!times.length) return null;
 	return Math.min(...times);
 }
@@ -2387,7 +2392,7 @@ async function deliverReplyMessage(ctx: TenantContext, ectx: ExecutionContext, t
 	};
 	const visitor = await ctx.DB.prepare("SELECT 1 FROM peers WHERE label = ? AND source = 'visitor'").bind(task._peer).first();
 	if (visitor) return { status: "stored-only", method: "stored", taskId: task.id, state,
-		detail: "Stored for this visitor. A person reads it in their MCP app, which checks for replies itself.",
+		detail: "Stored for this visitor. A person reads it in their MCP app, which checks for replies itself or asked to be told.",
 		next: "Nothing else to do: there is no address to pair with or send to. The visitor writes again when they want to continue." };
 	const exact = await replyPeer(ctx, task._peer);
 	const fallback = exact ? null : await replyFallbackPeer(ctx, task._peer);
@@ -3106,11 +3111,14 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 			if (state === "completed" || b.artifact) t.artifacts.push({ artifactId: A.newId(), name: b.artifactName || "response", parts: [{ kind: "text", text: b.text }] });
 			t.history.push(msg);
 			t.status = { state, timestamp: now, message: msg };
+			const eventId = crypto.randomUUID(), event = VE.eventBody(eventId, t, b.text, now);
 			await ctx.DB.batch([saveTaskStmt(ctx, t), msgStmt(ctx, t, msg),
+				...(event ? [VE.enqueueStmt(ctx.DB, t._peer, t.contextId, eventId, event)] : []),
 				histStmt(ctx, t.contextId, { dir: "out", peer: t._peer, taskId: t.id, role: "agent", state, text: b.text,
 					...(ownerWait || forced ? { data: { ...(ownerWait ? { ownerWait } : {}), ...(forced ? { forced: true, previousState, state } : {}) } } : {}), ...(forced ? { event: "forced" } : {}) })]);
 			await ackPendingWakes(ctx, [{ taskId: t.id, contextId: t.contextId }]);
 			if (state !== "working") await endBusyAfterReply(ctx, t.contextId, t._peer);
+			if (event) ectx.waitUntil(flushVisitorEvents(ctx).catch((e) => log("visitor_event_failed", { error: String(e).slice(0, 200) })));
 			let delivery: ReplyDelivery;
 			try { delivery = await withDeadline(18000, (signal) => deliverReplyMessage(ctx, ectx, t, msg, state, b.text, signal)); }
 			catch {
@@ -3529,6 +3537,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
     ctx.DB.prepare("DELETE FROM peer_wake_batch WHERE context_id = ?").bind(c),
 				ctx.DB.prepare("DELETE FROM mcp_observations WHERE context_id = ?").bind(c),
 				ctx.DB.prepare("DELETE FROM mcp_tasks WHERE source_id IN (SELECT id FROM tasks WHERE context_id = ?)").bind(c),
+				ctx.DB.prepare("DELETE FROM visitor_event_outbox WHERE conversation_id = ?").bind(c),
 				ctx.DB.prepare("DELETE FROM messages WHERE context_id = ?").bind(c),
 				ctx.DB.prepare("DELETE FROM tasks WHERE context_id = ?").bind(c),
 				ctx.DB.prepare("DELETE FROM history WHERE context_id = ?").bind(c),
@@ -4880,7 +4889,7 @@ async function visitorAuthorize(req: Request, ctx: TenantContext, url: URL, c: A
 	const show = (status: number, text = "", confirmToken = "") => o.page(status, V.visitorBody({ agentName: ctx.AGENT_NAME || "this agent", person: Person.isPerson(ctx.AGENT_KIND),
 		csrf: o.csrf, clientName: c.client!.client_name || "", clientIdHost: c.client!.cimd ? new URL(c.client!.client_id).host : undefined,
 		redirectUri: c.redirect!, params: c.params, name, approval: policy === "ask", ownerUrl: ownerSignInUrl(ctx, c.params),
-		...(accounts ? confirmToken ? { confirmToken } : { signIn: O.approvalPolicy(ctx.gates.approvalOidc).label } : {}),
+		...(accounts ? { [confirmToken ? "signedInWith" : "signIn"]: O.approvalPolicy(ctx.gates.approvalOidc).label, confirmToken } : {}),
 		...(text ? { notice: { kind: "error" as const, text } } : {}) }), [new URL(c.redirect!).origin, ...(accounts ? oidcFormOrigins(ctx) : [])]);
 	if (req.method === "GET") return show(200);
 	const reqOrigin = req.headers.get("origin");
@@ -4975,7 +4984,9 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 			if (!c.fatal && !c.error && c.redirect && c.client) return await visitorPage(400, c, { signIn: O.approvalPolicy(ctx.gates.approvalOidc).label,
 				notice: { kind: "error", text: `${done.reason === "cancelled" ? "Sign-in was cancelled." : "Sign-in didn't finish."} Nothing was shared. Sign in again, or choose Cancel to go back to your app.` } });
 		}
-		return fail(400, visitor ? "This sign-in expired or was started in another browser. Nothing was shared. Start connecting again from your app." : done.error, true);
+		if (!visitor) return fail(400, done.error, true);
+		return fail(400, ["state", "binding", "expired"].includes(done.reason) ? "This sign-in expired, was already used or was started in another browser. Nothing was shared. Start connecting again from your app."
+			: "Sign-in for visitors isn't available right now. Nothing was shared. Try again later from your app.", true);
 	}
 	const c = await checkAuthorize(ctx, storedParams(done.payload), clientIp(req));
 	if (c.fatal || c.error || !c.redirect || !c.client) return fail(400, "This connection can no longer be approved. Start again from the MCP client.", true);
@@ -5954,6 +5965,51 @@ async function runVisitorTool(ctx: TenantContext, ectx: ExecutionContext, name: 
 	return { text: M.toolText(`Sent to ${agent}. The answer comes later: read it with check_reply and this conversationId.`, view), structuredContent: view, taskId: sent.id };
 }
 
+/** One signed callback to a visitor's app: a public https address, checked like a peer's, and no redirects. */
+async function postVisitorCallback(ctx: TenantContext, url: string, init: { headers: Record<string, string>; body: string }): Promise<{ status: number; text: string } | { refused: string }> {
+	const why = peerUrlProblem(url);
+	if (why) return { refused: why };
+	const { timeoutMs, responseBytes } = VE.LIMITS;
+	const res = await fetchCheckedPeer(url, { method: "POST", ...init, signal: AbortSignal.timeout(timeoutMs) }, { ...egressDeps(ctx), timeoutMs, maxBodyBytes: responseBytes });
+	return "refused" in res ? res : { status: res.response.status, text: await res.response.text() };
+}
+
+/** Send the answers that visitors' apps asked to be told about. With visitors off, they are dropped. */
+async function flushVisitorEvents(ctx: TenantContext): Promise<void> {
+	if (ctx.status !== "active" || (await visitorPolicy(ctx)) === "off") {
+		await ctx.DB.prepare("DELETE FROM visitor_event_outbox").run(); // left behind, they would keep the alarm due
+		return;
+	}
+	await VE.flush({ db: ctx.DB, post: (url, init) => postVisitorCallback(ctx, url, init), open: (aad, sealed) => openPeerSecret(ctx, aad, sealed) });
+}
+
+/** events/list, events/subscribe and events/unsubscribe of a visitor's grant. */
+async function visitorEvents(ctx: TenantContext, ectx: ExecutionContext, grant: Json, method: string, params: Json): Promise<{ error?: [number, string, Json?]; result?: Json }> {
+	const host: VE.Host = {
+		db: ctx.DB, grant: grant.label, origin: ctx.PUBLIC_URL ? new URL(ctx.PUBLIC_URL).origin : "",
+		seal: async (aad, text) => {
+			const key = await ctx.peerKey();
+			if (!key) throw new VE.EventError(-32603, "This inbox cannot store a callback.");
+			return await M.sealPeerTokenWithKey(key, aad, text);
+		},
+		post: (url, init) => postVisitorCallback(ctx, url, init),
+		allowed: async () => {
+			try { return await visitorPeer(ctx, ectx, grant, await visitorPolicy(ctx)); }
+			catch (e) {
+				if (e instanceof ToolError) throw new VE.EventError(VE.ERR.FORBIDDEN, e.message, { reason: e.code || "forbidden" });
+				throw e;
+			}
+		},
+		ownsConversation: async (peer, id) => !!(await ctx.DB.prepare("SELECT 1 FROM tasks WHERE peer = ? AND context_id = ? LIMIT 1").bind(peer, id).first()),
+		mayCheck: async (peer) => (await bump(ctx, `vis:event:${peer}`, 60)) <= VE.LIMITS.checksPerMinute && (await bump(ctx, "vis:event", 60)) <= VE.LIMITS.checksPerMinuteTotal,
+	};
+	try { return { result: await VE.eventMethod(host, ctx.AGENT_NAME || "the agent", method, params) }; }
+	catch (e) {
+		if (e instanceof VE.EventError) return { error: [e.code, e.message, e.data] };
+		throw e;
+	}
+}
+
 const VISITOR_TASKS: McpTasks.Follow = { ttlMs: V.TASK_TTL_MS, finished: (row) => V.replied(V.rowReply(row).status), view: V.rowReply };
 
 /** One tools/call from a visitor. `follow` answers send with a Tasks handle that ends with the reply. */
@@ -6071,9 +6127,13 @@ async function handleMcp(req: Request, ctx: TenantContext, ectx: ExecutionContex
                 throw e;
             }
         }
+		if (visitor && VE.isEventMethod(msg.method)) {
+			const e = await visitorEvents(ctx, ectx, grant, msg.method, params);
+			return e.error ? rpcError(id, e.error[0], e.error[1], 200, e.error[2]) : done(e.result!);
+		}
 		switch (msg.method) {
 			case "server/discover":
-				return done({ supportedVersions: M.PROTOCOL_VERSIONS, capabilities: visitor ? { tools: {}, extensions: { [McpTasks.EXTENSION]: {} } }
+				return done({ supportedVersions: M.PROTOCOL_VERSIONS, capabilities: visitor ? { tools: {}, events: {}, extensions: { [McpTasks.EXTENSION]: {}, [VE.EXTENSION]: {} } }
 					: { tools: {}, ...SKILLS_CAPABILITIES, extensions: { ...SKILLS_CAPABILITIES.extensions, [McpTasks.EXTENSION]: {} } }, instructions, ttlMs: M.LIST_TTL_MS, cacheScope: "private" });
 			case "tools/list":
 				return done({ tools, ttlMs: M.LIST_TTL_MS, cacheScope: "private" });
@@ -6103,11 +6163,15 @@ async function handleMcp(req: Request, ctx: TenantContext, ectx: ExecutionContex
 
 	// ---- 2025-11-25 / 2025-06-18 / 2025-03-26: initialize handshake (no header = 2025-03-26)
 	if (pv && !M.LEGACY_VERSIONS.includes(pv)) return unsupportedVersion(id, pv);
+	if (visitor && VE.isEventMethod(msg.method)) {
+		const e = await visitorEvents(ctx, ectx, grant, msg.method, params);
+		return e.error ? rpcError(id, e.error[0], e.error[1], 200, e.error[2]) : rpcResult(id, e.result!);
+	}
 	switch (msg.method) {
 		case "initialize": {
 			const want = String(params.protocolVersion || "");
 			return rpcResult(id, { protocolVersion: M.LEGACY_VERSIONS.includes(want) ? want : M.LEGACY_VERSIONS[0],
-				capabilities: { tools: { listChanged: false } }, serverInfo: serverInfo(ctx), instructions });
+				capabilities: { tools: { listChanged: false }, ...(visitor ? { events: {} } : {}) }, serverInfo: serverInfo(ctx), instructions });
 		}
 		case "ping": return rpcResult(id, {});
 		case "tools/list": return rpcResult(id, { tools });
@@ -6287,7 +6351,7 @@ export async function dispatch(req: Request, ctx: TenantContext, ectx: Execution
 	const res = noindex(ctx, await handle(req, ctx, ectx));
 	// A diagnostic probe must not flush/consume pending inbox wakes as a side effect.
 	if (!NO_FLUSH.has(req) && !((req.method === "POST" && /^\/owner\/wake\/test(?:\/|$)/.test(new URL(req.url).pathname)) || (["GET", "HEAD"].includes(req.method) && new URL(req.url).pathname === "/owner/upgrade-status") || (["GET", "HEAD", "POST"].includes(req.method) && /^\/owner\/wake\/(?:status|receipts|peers)(?:\/|$)/.test(new URL(req.url).pathname))))
-		ectx.waitUntil(flushDue(ctx, ectx).catch((e) => log("flush_failed", { error: String(e).slice(0, 200) })));
+		ectx.waitUntil(flushDue(ctx, ectx).then(() => flushVisitorEvents(ctx)).catch((e) => log("flush_failed", { error: String(e).slice(0, 200) })));
 	return res;
 }
 

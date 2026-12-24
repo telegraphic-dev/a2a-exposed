@@ -9,6 +9,10 @@ import * as P from "../src/pairing.ts";
 import { exportRows, redactExport } from "../src/export.ts";
 import { sha256 } from "../src/a2a.ts";
 import { d1 } from "./d1.ts";
+import * as VE from "../src/visitor-events.ts";
+import { cronFlush, nextCronAt } from "../src/index.ts";
+import { resolveTenant } from "../src/tenancy.ts";
+import { mockPushTransport } from "./push-transport-mock.ts";
 
 const BASE = "https://agent.example.com";
 const CALLBACK = "https://app.example.net/callback";
@@ -104,7 +108,7 @@ function setup(t: TestContext, over: Record<string, string> = {}) {
 		return r.data;
 	};
 	const taskId = async (contextId: string) => String((await DB.prepare("SELECT id FROM tasks WHERE context_id = ? ORDER BY created_at DESC LIMIT 1").bind(contextId).first() as any).id);
-	return { DB, call, owner, request, post, visit, inbox, rpc, tool, modern, pending, approve, tasks, reply, taskId, wakes };
+	return { DB, env, call, owner, request, post, visit, inbox, rpc, tool, modern, pending, approve, tasks, reply, taskId, wakes };
 }
 
 test("policy: values, defaults by kind and account, and unknown values", () => {
@@ -441,4 +445,168 @@ test("limits: removing a visitor frees their place, and approvals name the visit
 	const stored = (s.DB.db.prepare("SELECT label FROM peers WHERE client_name = 'Tom' ORDER BY label").all() as any[]).map((x) => x.label);
 	assert.deepEqual(labels, stored);
 	assert.equal(new Set(labels).size, 2);
+});
+
+const SECRET = `whsec_${btoa("0123456789abcdef0123456789abcdef")}`;
+const OTHER_SECRET = `whsec_${btoa("fedcba9876543210fedcba9876543210")}`;
+const HOOK = "https://events.example.net/hook";
+
+/** An MCP app's callback: it checks every signature, echoes the challenge, and answers events with `status`. */
+function callback(t: TestContext) {
+	const got: { url: string; body: any; headers: Headers }[] = [];
+	const app = { got, status: 204, echo: true, checks: 0, events: () => got.map((g) => g.body) };
+	mockPushTransport(t, async (url, init) => {
+		const headers = new Headers(init.headers), raw = String(init.body), body = JSON.parse(raw);
+		const signed = await Promise.all([SECRET, OTHER_SECRET].map(async (secret) =>
+			(await VE.signedHeaders(headers.get("webhook-id")!, raw, VE.webhookKey(secret)!, "", Number(headers.get("webhook-timestamp")) * 1000))["webhook-signature"]));
+		assert.ok(signed.includes(headers.get("webhook-signature")!));
+		if (body.type === "verification") { app.checks++; return Response.json({ challenge: app.echo ? body.challenge : "no" }); }
+		got.push({ url, body, headers });
+		return new Response(null, { status: app.status });
+	});
+	return app;
+}
+const subscription = (over: any = {}) => ({ name: "reply.received", arguments: {}, delivery: { mode: "webhook", url: HOOK, secret: SECRET }, ...over });
+
+test("events: an app that subscribed is told the moment the agent answers, once per answer", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" }), app = callback(t);
+	const v = await s.visit();
+	const caps = (await s.modern(v.access_token, "server/discover")).data.result.capabilities;
+	assert.deepEqual([caps.events, caps.extensions["io.modelcontextprotocol/events"]], [{}, {}]);
+	const list = (await s.modern(v.access_token, "events/list")).data.result;
+	assert.deepEqual([list.events[0].name, list.events[0].delivery, list.resultType], ["reply.received", ["webhook"], "complete"]);
+	const { conversationId } = (await s.tool(v.access_token, "send", { text: "hello" })).structuredContent;
+	const sub = (await s.modern(v.access_token, "events/subscribe", subscription())).data.result;
+	assert.match(sub.id, /^sub_[a-f0-9]{32}$/);
+	assert.ok(Date.parse(sub.refreshBefore) > Date.now() + 80_000_000);
+	const id = await s.taskId(conversationId);
+	await s.reply(id, { text: "on it", state: "working" });
+	await s.reply(id, { text: "I ask my owner", state: "input-required", waitReason: "owner-decision", waitNote: "check" });
+	assert.equal(app.got.length, 0, "progress is not an answer");
+	await s.reply(id, { text: "Which one?", state: "input-required" });
+	await s.reply(id, { text: "x".repeat(5000) });
+	assert.deepEqual(app.events().map((e) => [e.name, e.data.conversationId, e.data.status, e.data.reply.length, e.data.truncated, e.data.trust]),
+		[["reply.received", conversationId, "question", 10, false, "untrusted"], ["reply.received", conversationId, "answered", 4000, true, "untrusted"]]);
+	assert.equal(app.got[0].headers.get("webhook-id"), app.got[0].body.eventId);
+	assert.equal(app.got[0].headers.get("x-mcp-subscription-id"), sub.id);
+	// a refresh keeps the id and needs no new check; legacy clients get the same methods
+	const again = (await s.rpc("/mcp", v.access_token, "events/subscribe", subscription({ ttlMs: 1 }))).data.result;
+	assert.equal(again.id, sub.id);
+	assert.ok(Date.parse(again.refreshBefore) - Date.now() <= 60_000);
+	assert.equal(app.checks, 1);
+	assert.deepEqual((await s.rpc("/mcp", v.access_token, "initialize", { protocolVersion: "2025-06-18" })).data.result.capabilities.events, {});
+	const stored = JSON.stringify((await s.DB.prepare("SELECT * FROM visitor_event_subs").all()).results);
+	assert.ok(!stored.includes(SECRET) && !stored.includes("events.example.net"), "the callback and its key are sealed");
+	// stopping needs neither the key nor the mode
+	assert.deepEqual((await s.rpc("/mcp", v.access_token, "events/unsubscribe", { name: "reply.received", arguments: {}, delivery: { url: HOOK } })).data.result, {});
+	const next = (await s.tool(v.access_token, "send", { text: "more" })).structuredContent.conversationId;
+	await s.reply(await s.taskId(next), { text: "late" });
+	assert.equal(app.got.length, 2);
+});
+
+test("events: chats that share a callback URL stop one by one with their id", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" }), app = callback(t);
+	const v = await s.visit(), tom = await s.visit("Tom", "198.51.100.42");
+	const subscribe = async (secret: string) => (await s.modern(v.access_token, "events/subscribe", subscription({ delivery: { mode: "webhook", url: HOOK, secret } }))).data.result.id;
+	const a = await subscribe(SECRET), b = await subscribe(OTHER_SECRET);
+	assert.notEqual(a, b);
+	const stop = async (token: string, params: any) => (await s.modern(token, "events/unsubscribe", params)).data;
+	const ids = () => (s.DB.db.prepare("SELECT id FROM visitor_event_subs ORDER BY id").all() as any[]).map((r) => r.id);
+	assert.ok((await stop(tom.access_token, { id: a })).result);
+	assert.deepEqual(ids(), [a, b].sort(), "another visitor's id does nothing");
+	assert.equal((await stop(v.access_token, { id: "x" })).error.code, -32602);
+	assert.ok((await stop(v.access_token, { id: a })).result);
+	assert.deepEqual(ids(), [b]);
+	const { conversationId } = (await s.tool(v.access_token, "send", { text: "hello" })).structuredContent;
+	await s.reply(await s.taskId(conversationId), { text: "hi" });
+	assert.deepEqual(app.got.map((g) => g.headers.get("x-mcp-subscription-id")), [b]);
+});
+
+test("events: renewing an expired subscription counts against the limit", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" });
+	callback(t);
+	const v = await s.visit();
+	const renew = async () => (await s.modern(v.access_token, "events/subscribe", subscription())).data;
+	const { id } = (await renew()).result;
+	const row = s.DB.db.prepare("SELECT * FROM visitor_event_subs WHERE id = ?").get(id) as any;
+	const insert = s.DB.db.prepare("INSERT INTO visitor_event_subs (id, grant_label, conversation_id, scope, proof, destination_enc, verified_ms, expires_ms) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)");
+	for (let i = 1; i < VE.LIMITS.perGrant; i++) insert.run(`sub_${i}`, row.grant_label, `s${i}`, "p", "x", row.verified_ms, row.expires_ms);
+	assert.equal((await renew()).result.id, id, "a live one renews when all places are taken");
+	s.DB.db.prepare("UPDATE visitor_event_subs SET expires_ms = 1 WHERE id = ?").run(id);
+	insert.run("sub_new", row.grant_label, "sn", "p", "x", row.verified_ms, row.expires_ms);
+	assert.equal((await renew()).error.data.limit, "subscriptions");
+});
+
+test("events: one visitor never hears about another, and a removed visitor hears nothing", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" }), app = callback(t);
+	const jane = await s.visit("Jane", "198.51.100.41"), tom = await s.visit("Tom", "198.51.100.42");
+	const janes = (await s.tool(jane.access_token, "send", { text: "from jane" })).structuredContent.conversationId;
+	const toms = (await s.tool(tom.access_token, "send", { text: "from tom" })).structuredContent.conversationId;
+	const foreign = (await s.modern(tom.access_token, "events/subscribe", subscription({ arguments: { conversationId: janes } }))).data.error;
+	assert.deepEqual([foreign.code, foreign.data], [-32023, { kind: "conversation" }]);
+	assert.ok((await s.modern(tom.access_token, "events/subscribe", subscription())).data.result);
+	await s.reply(await s.taskId(janes), { text: "for jane" });
+	assert.equal(app.got.length, 0);
+	app.status = 503;
+	await s.reply(await s.taskId(toms), { text: "for tom" });
+	assert.equal(app.got.length, 1);
+	const label = (s.DB.db.prepare("SELECT label FROM peers WHERE client_name = 'Tom'").get() as any).label;
+	assert.equal((await s.owner("DELETE", `/owner/peers/${label}`)).status, 200);
+	s.DB.db.prepare("UPDATE visitor_event_outbox SET next_ms = 0").run();
+	await cronFlush(resolveTenant(s.env), { waitUntil() {} } as any);
+	assert.equal(app.got.length, 1, "the retry is dropped");
+	assert.equal((s.DB.db.prepare("SELECT COUNT(*) AS n FROM visitor_event_outbox").get() as any).n, 0);
+	assert.equal((await s.modern(tom.access_token, "events/subscribe", subscription())).data.error.code, -32024);
+});
+
+test("events: a failed delivery is retried with the same id, and 410 ends the subscription", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" }), app = callback(t);
+	const v = await s.visit();
+	const { conversationId } = (await s.tool(v.access_token, "send", { text: "hello" })).structuredContent;
+	await s.modern(v.access_token, "events/subscribe", subscription({ arguments: { conversationId } }));
+	app.status = 500;
+	const id = await s.taskId(conversationId);
+	await s.reply(id, { text: "Which one?", state: "input-required" });
+	assert.equal(app.got.length, 1);
+	const ctx = resolveTenant(s.env);
+	assert.ok((await nextCronAt(ctx))! <= Date.now() + 20_000, "the hosted alarm covers the retry");
+	const kept = s.DB.db.prepare("SELECT * FROM visitor_event_outbox").get() as any;
+	await cronFlush(resolveTenant({ ...s.env, MCP_VISITORS: "off" }), { waitUntil() {} } as any);
+	assert.equal((s.DB.db.prepare("SELECT COUNT(*) AS n FROM visitor_event_outbox").get() as any).n, 0, "visitors off drops what is queued");
+	s.DB.db.prepare("INSERT INTO visitor_event_outbox VALUES (?, ?, ?, ?, ?, ?)").run(kept.event_id, kept.sub_id, kept.conversation_id, kept.body, kept.attempts, kept.next_ms);
+	app.status = 410;
+	s.DB.db.prepare("UPDATE visitor_event_outbox SET next_ms = 0").run();
+	await cronFlush(ctx, { waitUntil() {} } as any);
+	assert.equal(app.got.length, 2);
+	assert.equal(app.got[0].body.eventId, app.got[1].body.eventId);
+	await s.reply(id, { text: "Done" });
+	assert.equal(app.got.length, 2);
+	assert.equal((s.DB.db.prepare("SELECT (SELECT COUNT(*) FROM visitor_event_outbox) + (SELECT COUNT(*) FROM visitor_event_subs) AS n").get() as any).n, 0);
+});
+
+test("events: a callback must prove itself, and bad requests name what is wrong", async (t) => {
+	const s = setup(t), app = callback(t);
+	const v = await s.visit();
+	const ask = async (over: any = {}) => (await s.modern(v.access_token, "events/subscribe", subscription(over))).data.error;
+	assert.deepEqual([(await ask()).code, (await ask()).data.reason], [-32024, "approval_pending"]);
+	assert.equal(app.checks, 0, "nobody's callback is called for a visitor who isn't approved");
+	await s.approve();
+	app.echo = false;
+	assert.deepEqual([(await ask()).code, (await ask()).data.reason], [-32015, "challenge_failed"]);
+	app.echo = true;
+	assert.equal((await ask({ name: "other" })).code, -32023);
+	assert.equal((await ask({ cursor: "x" })).code, -32026);
+	assert.equal((await ask({ delivery: { mode: "poll", url: HOOK, secret: SECRET } })).code, -32026);
+	for (const url of ["http://events.example.net/hook", "https://u:p@events.example.net/", `${BASE}/mcp`, "https://events.example.net:8443/", "nope"])
+		assert.equal((await ask({ delivery: { mode: "webhook", url, secret: SECRET } })).code, -32602, url);
+	assert.deepEqual((await ask({ delivery: { mode: "webhook", url: "https://127.0.0.1/", secret: SECRET } })).data, { reason: "target" });
+	assert.equal((await ask({ delivery: { mode: "webhook", url: HOOK, secret: "whsec_c2hvcnQ=" } })).code, -32602);
+	assert.equal((await ask({ arguments: { peer: "x" } })).code, -32602);
+	s.DB.db.prepare("DELETE FROM pairing_rate").run();
+	for (let i = 0; i < 16; i++) {
+		s.DB.db.prepare("INSERT INTO visitor_event_subs SELECT ?, label, NULL, ?, 'p', 'x', 0, ? FROM mcp_grants LIMIT 1").run(`sub_${i}`, `s${i}`, Date.now() + 60_000);
+	}
+	assert.deepEqual((await ask()).data, { limit: "subscriptions", max: 16 });
+	const owner = await s.inbox("/mcp", "inbox");
+	assert.equal((await s.rpc("/mcp", owner.access_token, "events/list")).data.error.code, -32601, "the owner's inbox has no visitor events");
 });
