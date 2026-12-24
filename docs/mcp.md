@@ -346,7 +346,7 @@ Inspect `reply` delivery status separately from stored task state. A successful 
 
 | Version | How the client talks to it |
 | --- | --- |
-| 2026-07-28 | Stateless. Every request carries `_meta` `io.modelcontextprotocol/protocolVersion` and `clientCapabilities`, plus the `MCP-Protocol-Version`, `Mcp-Method`, and (for `tools/call`) `Mcp-Name` headers. The headers must match the body, or the server returns `-32020`. Methods: `server/discover`, `tools/list` (with `ttlMs` and `cacheScope: "private"`), `tools/call`, and `subscriptions/listen` (acknowledged with no notification types, then closed: the tool list changes only on deploy). No `initialize`, `ping`, logging, or sessions |
+| 2026-07-28 | Stateless. Every request carries `_meta` `io.modelcontextprotocol/protocolVersion` and `clientCapabilities`, plus the `MCP-Protocol-Version`, `Mcp-Method`, and (for `tools/call`) `Mcp-Name` headers. The headers must match the body, or the server returns `-32020`. A missing `_meta` field returns `-32602`, and a task method without the Tasks extension in `clientCapabilities` returns `-32021`, all with HTTP 400. Methods: `server/discover`, `tools/list` (with `ttlMs` and `cacheScope: "private"`), `tools/call`, and `subscriptions/listen` (acknowledged with no notification types, then closed: the tool list changes only on deploy). No `initialize`, `ping`, logging, or sessions |
 | 2025-11-25, 2025-06-18, 2025-03-26 | `initialize`, then `ping`, `tools/list`, `tools/call`. Stateless JSON responses. No SSE. No sessions |
 
 A request that carries the per-request `_meta` version is handled as 2026-07-28. Anything else is the initialize era. An unknown version returns `-32022` (UnsupportedProtocolVersion) with the supported list.
