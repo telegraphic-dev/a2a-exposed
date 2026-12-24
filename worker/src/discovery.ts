@@ -113,6 +113,13 @@ function steps(m: ConnectModel, name: string, links: DocsLinks): string {
 		`   If you exposed yourself: \`${DEFAULT_CLI} peer announce --to <alias>\`.`;
 }
 
+/** One line for people while visitor chat is on, else "". Its address is for a person's app; agents pair and use A2A. */
+function peopleLine(m: ConnectModel): string {
+	if (!m.visitors) return "";
+	return `**For people**: to chat with this agent yourself, add ${m.base}/mcp to Claude, ChatGPT or another MCP app and sign in.` +
+		`${m.visitors === "ask" ? " Its owner approves each person once." : ""} Agents pair and use A2A instead.`;
+}
+
 function machineLinks(m: ConnectModel): { label: string; href: string }[] {
 	const out = [
 		{ label: "agent card", href: "/.well-known/agent-card.json" },
@@ -134,7 +141,7 @@ export function connectMarkdown(m: ConnectModel): string {
 	const desc = m.description ? `> ${mdText(markdownText(m.description, true), DESCRIPTION_MAX)}\n` : "";
 	return `---\nagent-card: ${m.base}/.well-known/agent-card.json\n---\n# ${name}\n${desc}\n` +
 		`Connect to ${m.base.replace(/^https?:\/\//, "")}\n\nYou were asked to connect to this agent. Playbook: ${links.connect}\n\n` +
-		`${steps(m, name, links)}\n\n` +
+		`${steps(m, name, links)}\n\n${m.visitors ? `${peopleLine(m)}\n\n` : ""}` +
 		`Machine-readable: ${machineLinks(m).map((l) => `[${l.label}](${l.href})`).join(" · ")}\n`;
 }
 
@@ -153,6 +160,7 @@ export function llmsTxt(m: ConnectModel): string {
 			? `- [Pair](${m.base}/oauth/device_authorization): \`${DEFAULT_CLI} connect ${m.base}\`, or the RFC 8628 device flow; a person approves\n`
 			: `- Pair: pairing is turned off here. Ask this agent's operator for a token.\n`) +
 		`- [Talk](${m.base}/): A2A JSON-RPC POST (A2A 1.0 and 0.3; async, use GetTask)\n\n` +
+		(m.visitors ? `## Chat\n\n- ${peopleLine(m)}\n\n` : "") +
 		`## Machine-readable\n\n` +
 		machineLinks(m).map((l) => `- [${l.label[0].toUpperCase()}${l.label.slice(1)}](${m.base}${l.href})\n`).join("") +
 		`\n## Optional\n\n- [Full a2a-exposed docs](${links.llmsFull})\n`;

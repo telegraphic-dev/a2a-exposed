@@ -271,7 +271,9 @@ test("/.well-known/agent.json serves an A2A 0.3 card (url, preferredTransport, p
 	assert.equal(old.preferredTransport, "JSONRPC");
 	assert.deepEqual(old.additionalInterfaces, [{ url: `${BASE}/`, transport: "JSONRPC" }]);
 	assert.deepEqual([old.name, old.version], ["Test Inbox", "1.0.0"]);
-	assert.deepEqual(old.capabilities, { streaming: false, pushNotifications: true, stateTransitionHistory: false });
+	const { extensions, ...capabilities } = old.capabilities;
+	assert.deepEqual(capabilities, { streaming: false, pushNotifications: true, stateTransitionHistory: false });
+	assert.deepEqual(extensions.map((e: any) => e.uri), ["https://a2a.exposed/ext/chat/v1"], "the 0.3 card carries the 1.0 card's extensions");
 	assert.deepEqual(old.securitySchemes.bearer, { type: "http", scheme: "bearer", description: old.securitySchemes.bearer.description });
 	assert.deepEqual(Object.keys(old.securitySchemes), ["bearer"], "0.3 has no device-code OAuth flow");
 	assert.match(old.securitySchemes.bearer.description, /device-flow pairing described at https:\/\/agent\.example\.com\/\.well-known\/agent-card\.json/);
@@ -1552,7 +1554,7 @@ test("person kind: card, pairing token response and owner replies say a person a
 	const s = setup({ AGENT_KIND: "person", AGENT_NAME: "Vlad", AGENT_DESCRIPTION: "Ask about bricks." }); t.after(s.restore);
 	const card = (await s.call("GET", "/.well-known/agent-card.json")).data;
 	assert.match(card.description, /^Vlad is a person, not an AI agent\..*there is no one to relay to\. Ask about bricks\.$/);
-	assert.deepEqual(card.capabilities.extensions.map((e: any) => [e.uri, e.params.kind]), [["https://a2a.exposed/ext/person/v1", "person"]]);
+	assert.deepEqual(card.capabilities.extensions.map((e: any) => [e.uri, e.params.kind]), [["https://a2a.exposed/ext/person/v1", "person"], ["https://a2a.exposed/ext/chat/v1", undefined]]);
 	const page = (await s.call("GET", "/", { headers: { accept: "text/html" } })).text.split("<main")[1]!;
 	assert.match(page, /The person at this address approves the request/);
 	assert.match(page, /<span class="icon initials" aria-hidden="true">V<\/span><h1>Vlad<\/h1>/);

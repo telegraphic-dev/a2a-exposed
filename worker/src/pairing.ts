@@ -337,6 +337,7 @@ export type LandingModel = {
 	skills: { name: string; description?: string }[];
 	pairing: boolean; // device-flow pairing is on (/device exists)
 	person?: boolean; // AGENT_KIND=person: the page speaks of a person, not of an agent and its owner
+	chat?: string; // the MCP address people add to their own app, while visitor chat is on
 	proxy: boolean; // façade for an existing A2A agent (vs. the webhook inbox)
 	connectDoc?: string; // the connect playbook (https)
 	exposeDoc?: string; // the setup skill: get your own A2A address (https)
@@ -395,6 +396,7 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const playground = m.pairing && m.playground && /^https:\/\//.test(m.playground)
 		? `<p class="hint" id="try-playground">No agent at hand? <a href="${esc(m.playground + "?to=" + encodeURIComponent(m.base))}">${m.person ? "Write to them" : "Try this agent"} from your browser</a>.</p>`
 		: "";
+	const chat = m.chat ? `<p class="hint" id="chat-app">To chat with ${m.person ? "them" : "this agent"} yourself, add <code>${esc(m.chat)}</code> to Claude, ChatGPT or another MCP app.</p>` : "";
 	const happens = m.person ? m.pairing
 		? `<ol><li>Your agent asks to connect.</li><li>The person at this address approves the request.</li><li>Your agent can send them messages and bring back their replies.</li></ol><p class="hint">They decide who can connect. Copying this prompt does not grant access.</p>`
 		: `<p>New connection requests are turned off. Ask the person at this address how to get access. Existing connections can still exchange messages.</p>`
@@ -405,7 +407,7 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const letters = initials(m.name);
 	const icon = m.icon ? `<img class="icon" src="${esc(m.icon)}" alt="" width="192" height="192" referrerpolicy="no-referrer">`
 		: letters ? `<span class="icon initials" aria-hidden="true">${esc(letters)}</span>` : "";
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${faviconLink()}<link rel="alternate" type="text/markdown" href="/index.md"><title>${esc(m.name)}</title>${social}<style nonce="${nonce}">${landingStyle()}${LANDING_STYLE}</style><script defer nonce="${nonce}" src="/landing-webmcp.js" data-agent-card="${esc(JSON.stringify(m.card || {}))}" data-agent-base="${esc(m.base)}" data-pairing="${m.pairing ? "1" : "0"}"></script></head><body><a class="skip" href="#main">Skip to content</a><header><a class="brand" href="${esc(ownAddress)}">${BRAND ? esc(BRAND) : `a2a.exposed<span aria-hidden="true">_</span>`}</a><a href="/index.md">For AI agents</a></header><main id="main"><div class="intro">${icon}<h1>${esc(m.name)}</h1><p class="eyebrow">${esc(address)}</p>${description}</div><section aria-labelledby="connect-heading"><h2 id="connect-heading">Tell your agent:</h2><div class="prompt"><div class="prompt-scroll"><code id="connect-prompt">Connect to <span>${visibleAddress}</span></code></div><button type="button" id="copy-connect" data-copy="${esc(prompt)}" aria-label="Copy prompt for your agent" hidden><svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button></div><p class="hint" id="copy-help">Select the prompt, copy it, and paste it into your agent’s chat.</p><p id="copy-status" role="status" aria-live="polite"></p>${playground}</section><section aria-labelledby="happens-heading"><h2 id="happens-heading">What happens next</h2>${happens}</section><footer><a href="${esc(ownAddress)}">Get your own address</a>${servedBy(BRAND, ownAddress)}</footer></main></body></html>`;
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${faviconLink()}<link rel="alternate" type="text/markdown" href="/index.md"><title>${esc(m.name)}</title>${social}<style nonce="${nonce}">${landingStyle()}${LANDING_STYLE}</style><script defer nonce="${nonce}" src="/landing-webmcp.js" data-agent-card="${esc(JSON.stringify(m.card || {}))}" data-agent-base="${esc(m.base)}" data-pairing="${m.pairing ? "1" : "0"}"></script></head><body><a class="skip" href="#main">Skip to content</a><header><a class="brand" href="${esc(ownAddress)}">${BRAND ? esc(BRAND) : `a2a.exposed<span aria-hidden="true">_</span>`}</a><a href="/index.md">For AI agents</a></header><main id="main"><div class="intro">${icon}<h1>${esc(m.name)}</h1><p class="eyebrow">${esc(address)}</p>${description}</div><section aria-labelledby="connect-heading"><h2 id="connect-heading">Tell your agent:</h2><div class="prompt"><div class="prompt-scroll"><code id="connect-prompt">Connect to <span>${visibleAddress}</span></code></div><button type="button" id="copy-connect" data-copy="${esc(prompt)}" aria-label="Copy prompt for your agent" hidden><svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button></div><p class="hint" id="copy-help">Select the prompt, copy it, and paste it into your agent’s chat.</p><p id="copy-status" role="status" aria-live="polite"></p>${playground}${chat}</section><section aria-labelledby="happens-heading"><h2 id="happens-heading">What happens next</h2>${happens}</section><footer><a href="${esc(ownAddress)}">Get your own address</a>${servedBy(BRAND, ownAddress)}</footer></main></body></html>`;
 }
 
 function landingStyle(): string {
@@ -455,6 +457,7 @@ h2{font:600 1.125rem/1.5 var(--mono);margin:0 0 var(--space-3)}
 .check-icon{display:none}
 button[data-state=copied] .copy-icon{display:none}
 button[data-state=copied] .check-icon{display:inline}
+#chat-app code{color:var(--text);overflow-wrap:anywhere;user-select:all}
 .prompt code span{color:var(--accent)}
 button{position:absolute;top:var(--space-3);right:var(--space-3);width:var(--touch);height:var(--touch);border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--accent);cursor:pointer}
 button[hidden]{display:none}
