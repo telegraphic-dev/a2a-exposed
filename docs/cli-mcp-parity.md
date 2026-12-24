@@ -142,6 +142,6 @@ stdio server. See [encrypted messages from a cloud MCP client](mcp.md#encrypted-
 Committed-message source/incarnation reads are owner API and hosted owner-RPC reads only;
 the staging outbound reply binding is hosted owner RPC only. There is no CLI command or MCP tool for these reads. The optional callback library is not
 an MCP Events subscription endpoint. See [message events](message-events.md). Visitors of `/mcp` have
-one, for replies only ([Instant replies](mcp.md#instant-replies)).
+one, for replies only ([Reply notifications](mcp.md#reply-notifications)).
 
 Outbound reply waiting: CLI `poll`, skill `list_outbound` then `wait_outbound`, self-hosted MCP Tasks V2; hosted integration requires the separately reviewed released library pin.

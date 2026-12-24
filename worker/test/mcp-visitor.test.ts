@@ -202,12 +202,19 @@ test("ask: nothing is sent before the approval; approved once, a visitor chats a
 	assert.equal(delivery.status, "stored-only");
 	assert.match(delivery.detail, /visitor/);
 	assert.doesNotMatch(delivery.next, /connect|Pair back/);
+	const listed = (await s.owner("GET", "/owner/inbox?all=1")).data.find((row: any) => row.taskId === id);
+	assert.equal(listed.continuation.kind, "visitor");
+	assert.doesNotMatch(listed.continuation.next, /announce|pair back|peers list/i, "a visitor has no address to announce");
 	const question = (await s.tool(jane.access_token, "check_reply", { conversationId })).structuredContent;
 	assert.deepEqual(question, { conversationId, status: "question", messages: [{ from: "you", text: "hello" }, { from: "agent", text: "Which day?" }] });
 	await s.tool(jane.access_token, "send", { text: "Monday", conversationId });
 	assert.equal(await s.taskId(conversationId), id, "the answer continues the same task");
 	await s.reply(id, { text: "Booked." });
 	assert.equal((await s.tool(jane.access_token, "check_reply", { conversationId })).structuredContent.status, "answered");
+	const closed = await s.owner("POST", `/owner/tasks/${id}/reply`, { text: "One more thing." });
+	assert.equal(closed.data.code, "task_closed");
+	assert.match(closed.data.error, /A visitor has no address to send to/);
+	assert.doesNotMatch(closed.data.error, /announce|token list/);
 	await s.tool(jane.access_token, "send", { text: "Thanks, one more", conversationId });
 	assert.notEqual(await s.taskId(conversationId), id, "a finished task is not reopened");
 
@@ -379,6 +386,9 @@ test("Tasks: send returns a handle for 7 days that ends with an answer or a ques
 	assert.match((await get(second.taskId, eve.access_token)).error.message, /Unknown or expired/);
 	await s.owner("DELETE", "/owner/peers/visitor-Jane-Doe");
 	assert.match((await get(second.taskId)).error.message, /ended this connection/, "a removed visitor reads no stored answer");
+	const read = (await s.tool(jane.access_token, "check_reply")).content[0].text, write = (await s.tool(jane.access_token, "send", { text: "x" })).content[0].text;
+	assert.match(write, /ended this connection\. Nothing was sent\./);
+	assert.match(read, /ended this connection\.$/, "a check sends nothing, so it does not say so");
 });
 
 test("check_reply waits for an answer that arrives meanwhile", async (t) => {

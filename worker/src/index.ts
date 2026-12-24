@@ -2345,9 +2345,13 @@ async function storedOnlyNext(ctx: TenantContext, label: string, proofFailedAlia
 	return String(guide.next || "");
 }
 
+/** A visitor reads answers in their own app, so there is nothing to announce, pair or send to. */
+const VISITOR_NEXT = "Answer with reply. This is a person who chats from an MCP app: they read the answer there, and there is no address to pair with or send to. They write again when they want to continue.";
+
 /** Reads never pair or revive a revoked return token. A claimed card is only a human-reviewable suggestion. */
 async function continuationGuide(ctx: TenantContext, label: string, rawCard?: string): Promise<Json> {
-	const encrypted: Json = await ctx.DB.prepare("SELECT sealed_requester FROM peers WHERE label=? AND revoked_at IS NULL").bind(label).first();
+	const encrypted: Json = await ctx.DB.prepare("SELECT sealed_requester, source FROM peers WHERE label=? AND revoked_at IS NULL").bind(label).first();
+	if (encrypted?.source === "visitor") return { kind: "visitor", next: VISITOR_NEXT };
  if (encrypted?.sealed_requester) return { kind: "local-encrypted", next: "This peer uses local encryption. Read local history, then select an existing pinned alias with peers list --json in the original config directory and continue with send and the same context id. If no pinned outbound alias exists, select the existing local ID with keys status --json, verify the peer URL with its owner, and ask your human before running connect <peer URL> --sealed-key-id <id> --alias ALIAS --no-wait. This reverse pairing needs owner approval; do not pair automatically or create replacement keys. Server callback availability does not describe local credentials." };
 	const callback = await replyPeer(ctx, label);
 	if (callback) return { kind: "send", alias: callback.alias, next: "Read history, then continue with send and the same context id. For the CLI, select a local alias with peers list --json." };
@@ -3078,8 +3082,11 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 			}
 			if (previous) return json({ error: "this reply is already being delivered; retry to read its result" }, 409);
 			if (A.TERMINAL.has(t.status.state) && !b.force) {
-				const callback = await replyPeer(ctx, t._peer);
-				const next = callback
+				const visitor = await ctx.DB.prepare("SELECT 1 FROM peers WHERE label = ? AND source = 'visitor'").bind(t._peer).first();
+				const callback = visitor ? null : await replyPeer(ctx, t._peer);
+				const next = visitor
+					? "A visitor has no address to send to. They write again when they want to continue."
+					: callback
 					? `Continue with send and the same context id; select an outbound alias with peers list --json (MCP: list_peers).`
 					: `No usable outbound callback is stored. Run ${cliCommand(ctx)} token list --json (MCP: list_peers) for pair-back guidance. Ask your human before pairing back; if no callback address is listed, ask the peer owner to run peer announce --to ALIAS on their side, using their outbound alias for this inbox.`;
 				return json({ error: `task is already ${t.status.state}; this task is closed. Read ${cliCommand(ctx)} history ${t.contextId} --from ${t._peer} first. ${next} No message was sent.`, code: "task_closed", state: t.status.state }, 409);
@@ -4989,7 +4996,7 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 			: "Sign-in for visitors isn't available right now. Nothing was shared. Try again later from your app.", true);
 	}
 	const c = await checkAuthorize(ctx, storedParams(done.payload), clientIp(req));
-	if (c.fatal || c.error || !c.redirect || !c.client) return fail(400, "This connection can no longer be approved. Start again from the MCP client.", true);
+	if (c.fatal || c.error || !c.redirect || !c.client) return fail(400, visitor ? "This connection can't be finished any more. Nothing was shared. Start again from your app." : "This connection can no longer be approved. Start again from the MCP client.", true);
 	const clientName = String(done.payload.clientName || c.client.client_name || "");
 	const confirmToken = await O.createOidcConfirmation(ctx, {
 		kind: callback.kind, subject: done.subject, userCode: null,
@@ -5900,16 +5907,17 @@ async function visitorConversation(ctx: TenantContext, peer: string, contextId?:
 }
 
 /** The peer a visitor writes as, or why they can't write or read now. */
-async function visitorPeer(ctx: TenantContext, ectx: ExecutionContext, grant: Json, policy: V.VisitorPolicy): Promise<{ label: string; hash: string }> {
+async function visitorPeer(ctx: TenantContext, ectx: ExecutionContext, grant: Json, policy: V.VisitorPolicy, sending = false): Promise<{ label: string; hash: string }> {
 	const agent = ctx.AGENT_NAME || "this agent";
-	if (policy === "off") throw new ToolError(`${agent} doesn't take messages from visitors any more. Nothing was sent.`, "visitors_off");
+	const unsent = sending ? " Nothing was sent." : "";
+	if (policy === "off") throw new ToolError(`${agent} doesn't take messages from visitors any more.${unsent}`, "visitors_off");
 	const access = await visitorAccess(ctx, grant, policy);
 	if (access.state === "active") return access;
-	if (access.state === "denied") throw new ToolError(`The owner of ${agent} declined this connection. Nothing was sent.`, "visitor_denied");
-	if (access.state === "ended") throw new ToolError(`The owner of ${agent} ended this connection. Nothing was sent.`, "visitor_ended");
+	if (access.state === "denied") throw new ToolError(`The owner of ${agent} declined this connection.${unsent}`, "visitor_denied");
+	if (access.state === "ended") throw new ToolError(`The owner of ${agent} ended this connection.${unsent}`, "visitor_ended");
 	const row = access.ask ? await visitorRequest(ctx, ectx, grant) : null;
-	if (!row) throw new ToolError(`${agent} can't take new visitors right now. Nothing was sent. Try again later.`, "visitors_full");
-	throw new ToolError(`Waiting for the owner of ${agent} to approve this connection. Nothing was sent. If the user knows the owner, they can give them the code ${P.formatUserCode(row.user_code)}. Send the message again after the approval.`, "approval_pending");
+	if (!row) throw new ToolError(`${agent} can't take new visitors right now.${unsent} Try again later.`, "visitors_full");
+	throw new ToolError(`Waiting for the owner of ${agent} to approve this connection.${unsent} If the user knows the owner, they can give them the code ${P.formatUserCode(row.user_code)}. ${sending ? "Send the message again after the approval." : "Try again after the approval."}`, "approval_pending");
 }
 
 /** Tools a visitor may call (scope `chat`). They read and write only the visitor's own conversations. */
@@ -5917,7 +5925,7 @@ async function runVisitorTool(ctx: TenantContext, ectx: ExecutionContext, name: 
 	const policy = await visitorPolicy(ctx), agent = ctx.AGENT_NAME || "the agent";
 	const wanted = argStr(a, "conversationId", false);
 	if (wanted) { try { A.checkId(wanted, "conversationId"); } catch { throw new ToolError("conversationId is invalid"); } }
-	const peer = await visitorPeer(ctx, ectx, grant, policy);
+	const peer = await visitorPeer(ctx, ectx, grant, policy, name === "send");
 	if (name === "check_reply") {
 		const until = Date.now() + Math.min(Math.max(Number(a.waitSeconds) || 0, 0), V.LIMITS.waitS) * 1000;
 		let c = await visitorConversation(ctx, peer.label, wanted);
