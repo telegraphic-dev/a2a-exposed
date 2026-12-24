@@ -167,6 +167,11 @@ test("sign-in: a visitor who cancels can sign in again or go back to the app", a
 	const { back } = await s.signIn((await s.request()).q, {}, "signin", "code=c", () => { (s.ctx.gates as any).approvalOidc = { ...gate, clientId: "" }; });
 	assert.match(back.text, /isn&#39;t available right now\. Nothing was shared/);
 	assert.doesNotMatch(back.text, /another browser|not configured/);
+	// the owner turned visitor chat off while the visitor was signing in
+	(s.ctx.gates as any).approvalOidc = gate;
+	const late = await s.signIn((await s.request()).q, { sub: JANE, name: "Jane", visitor: true }, "signin", "code=c", () => { (s.ctx as any).MCP_VISITORS = "off"; });
+	assert.equal(late.back.status, 400);
+	assert.match(late.back.text, /This connection can&#39;t be finished any more\. Nothing was shared\. Start again from your app\./);
 });
 
 test("sign-in: a proof belongs to one connection", async (t) => {
