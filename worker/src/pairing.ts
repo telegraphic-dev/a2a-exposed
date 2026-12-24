@@ -353,6 +353,18 @@ export function initials(name: string): string {
 	return words.slice(0, 2).map((word) => /^.\p{M}*/u.exec(word)![0].toLocaleUpperCase("en")).join("");
 }
 
+/** X refuses a longer image description. */
+const SOCIAL_ALT_MAX = 420;
+
+/** `text` in at most `max` characters: whole sentences when they fill half of it, else whole words and an ellipsis. */
+function clip(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const sentences = /^.*(?:[.!?…](?=\s)|[。！？])/su.exec(text.slice(0, max + 1))?.[0] ?? "";
+	if (sentences.length >= max / 2 && sentences.length <= max) return sentences;
+	const cut = text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, ""), word = text[cut.length] === " " ? cut.length : cut.lastIndexOf(" ");
+	return (word > cut.length / 2 ? cut.slice(0, word) : cut).replace(/[\s.,;:!?(–—-]+$/, "") + "…";
+}
+
 /** Public HTML is for people; protocol and connection instructions live in the Markdown representation. */
 export function landingPage(m: LandingModel, nonce: string): string {
 	const address = m.base.replace(/^https?:\/\//, "");
@@ -370,11 +382,13 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const sharedImage = SOCIAL_CARD_THEME.design === "v2" ? "/og-card-v1.png" : `/og-card-v1.png?design=${SOCIAL_CARD_THEME.design}`;
 	const socialImage = m.socialImage || `${m.base}${sharedImage}`;
 	// The alt text says what the image is about: the per-agent card has the address, the pairing footer and, in some themes, the
-	// profile. Name and description are given in full here, also where the image shortens them or lacks the letters.
+	// profile. The name and first paragraph do not depend on the image's letters or line widths, only on X's limit for alt text.
 	const sentence = (s: string) => /[.!?…。！？]$/.test(s) ? s : `${s}.`;
 	const { name: altName, description: altText } = m.socialAlt ?? {};
+	const altStart = `Connect your agent to ${sentence(clip(altName ?? "this one", 120))} Tell your agent: ${prompt}. `;
+	const altRoom = SOCIAL_ALT_MAX - altStart.length - approval.length - 2;
 	const socialAlt = m.socialImage
-		? `Connect your agent to ${sentence(altName ?? "this one")} Tell your agent: ${prompt}. ${altText ? `${sentence(altText)} ` : ""}${approval}`
+		? `${altStart}${altText && altRoom >= 40 ? `${sentence(clip(altText, altRoom))} ` : ""}${approval}`
 		: "Connect your agent to this one. Tell your agent: Connect to this agent’s address.";
 	const social = `<meta property="og:type" content="website"><meta property="og:url" content="${esc(m.base)}"><meta property="og:title" content="${esc(prompt)}"><meta property="og:description" content="${esc(socialDescription)}"><meta property="og:image" content="${esc(socialImage)}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${esc(socialAlt)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${esc(prompt)}"><meta name="twitter:description" content="${esc(socialDescription)}"><meta name="twitter:image" content="${esc(socialImage)}"><meta name="twitter:image:alt" content="${esc(socialAlt)}">`;
 	// No agent at hand: the playground pairs the visitor's browser itself. It needs pairing to be on.
