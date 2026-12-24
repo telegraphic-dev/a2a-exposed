@@ -151,8 +151,16 @@ test("the agent card, index.md, llms.txt and the public page name /mcp for peopl
 		assert.ok(!JSON.stringify([card.supportedInterfaces, card.additionalInterfaces]).includes("/mcp"), "not an A2A interface");
 	}
 	for (const doc of [on.index, on.llms]) assert.match(doc, /\*\*For people\*\*: [^\n]*add https:\/\/agent\.example\.com\/mcp to Claude[^\n]*approves each person once/);
-	assert.match(on.page, /id="chat-app">[^<]*<code>https:\/\/agent\.example\.com\/mcp<\/code>/);
-	assert.doesNotMatch((await documents(setup(t, { MCP_VISITORS: "open" }))).index, /approves each person/);
+	assert.match(on.page, /What happens next.*Or chat yourself<\/h2><p>Add <code>https:\/\/agent\.example\.com\/mcp<\/code>[^<]*sign in\. The owner approves each person once\.<\/p>/s);
+	const open = await documents(setup(t, { MCP_VISITORS: "open" }));
+	for (const doc of [open.index, open.page]) assert.doesNotMatch(doc, /approves? each person/);
+	const people = setup(t, { MCP_VISITORS: "ask", AGENT_KIND: "person" }), person = await documents(people);
+	assert.match(chat(person.cards[0])[0].description, /chat with this person/);
+	for (const doc of [person.index, person.llms, (await people.call("GET", "/auth.md")).text]) {
+		assert.match(doc, /chat with this person[^\n]*They approve each person once\./);
+		assert.doesNotMatch(doc, /chat with this agent|Its owner approves/);
+	}
+	assert.match(person.page, /Or chat with them yourself<\/h2>[^\n]*They approve each person once\./);
 	for (const env of [{ MCP_VISITORS: "off" }, { MCP: "off" }]) {
 		const off = await documents(setup(t, env));
 		for (const card of off.cards) assert.deepEqual(chat(card), []);
