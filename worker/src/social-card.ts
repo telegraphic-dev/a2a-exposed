@@ -4,7 +4,7 @@
 // platform DecompressionStream, glyph masks are blended in, and the result is deflated again.
 //
 // The address must be a plain hostname; any other keeps the shared card. A long address is drawn smaller, then
-// shortened in the middle. Name and description use the theme's own letters; text in another script is left out, so
+// shortened in the middle. Name and description use the theme's own letters; words in another script are left out, so
 // the card never shows empty boxes. Rendering costs tens of milliseconds of CPU, so hosted.ts serves the response
 // through cachedSocialCard (below) by its content-addressed URL.
 import { markdownText } from "./markdown.ts";
@@ -49,20 +49,37 @@ function contentKey(c: CardContent): string {
 export function cardProfile(input: { name?: string; description?: string; picture?: string }, theme: SocialCardTheme = T): Pick<CardContent, "name" | "lines" | "picture"> {
 	const p = theme.profile;
 	if (!p) return {};
-	const paragraph = (input.description ?? "").replace(/\r\n?/g, "\n").trim().split(/\n[ \t]*\n/, 1)[0];
-	const text = drawable(p.description.font, markdownText(paragraph));
+	const text = drawable(p.description.font, firstParagraph(input.description ?? ""));
 	return { name: drawable(p.name.font, input.name ?? ""), lines: text ? wrap(p.description.font, text, p.description.right - p.description.x, p.description.lines) : undefined, picture: input.picture };
 }
 
-/** One line of text in the font's own characters. Emoji and rare signs are dropped; a letter the font lacks means no text at all. */
+/** What the card says about the agent, in full: the alt text is not limited to the theme's letters or line widths. Undefined when the theme shows no profile. */
+export function cardAlt(input: { name?: string; description?: string }, theme: SocialCardTheme = T): { name?: string; description?: string } | undefined {
+	return theme.profile && { name: input.name?.replace(/\s+/g, " ").trim() || undefined, description: firstParagraph(input.description ?? "") || undefined };
+}
+
+/** The first paragraph of Markdown as one line of plain text. */
+function firstParagraph(source: string): string {
+	return markdownText(source.replace(/\r\n?/g, "\n").trim().split(/\n[ \t]*\n/, 1)[0]);
+}
+
+/**
+ * One line of text in the font's own characters. Emoji and rare signs are dropped, and so is a whole word with a letter
+ * the font lacks. When that is more than half of the words, the rest would not make sense: no text at all.
+ */
 function drawable(font: TextFont, source: string): string | undefined {
 	const has = glyphIndex(font);
-	let out = "";
-	for (const ch of source.slice(0, 2000).normalize("NFC").replace(/\s+/g, " ")) {
-		if (has.has(ch)) out += ch;
-		else if (/[\p{L}\p{N}\p{M}]/u.test(ch) && !/[\ufe00-\ufe0f\u20e3]/.test(ch)) return undefined;
+	const kept: string[] = [];
+	let words = 0, dropped = 0;
+	for (const word of source.slice(0, 2000).normalize("NFC").split(/\s+/)) {
+		const chars = [...word];
+		if (/[\p{L}\p{N}]/u.test(word)) words++;
+		if (chars.some(ch => !has.has(ch) && /[\p{L}\p{N}\p{M}]/u.test(ch) && !/[\ufe00-\ufe0f\u20e3]/.test(ch))) dropped++;
+		else kept.push(chars.filter(ch => has.has(ch)).join(""));
 	}
-	out = out.replace(/ +/g, " ").trim();
+	if (dropped * 2 > words) return undefined;
+	let out = kept.filter(Boolean).join(" ");
+	if (dropped) out = out.replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, ""); // a separator whose other side is gone
 	return /[\p{L}\p{N}]/u.test(out) ? out : undefined;
 }
 
