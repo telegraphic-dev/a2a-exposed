@@ -4,8 +4,8 @@
 // platform DecompressionStream, glyph masks are blended in, and the result is deflated again.
 //
 // The address must be a plain hostname; any other keeps the shared card. A long address is drawn smaller, then
-// shortened in the middle. Name and description use the theme's own letters; text in another script is left out, so
-// the card never shows empty boxes. Rendering costs tens of milliseconds of CPU, so hosted.ts serves the response
+// shortened in the middle. Name and description use the theme's own letters; words in another script are left out
+// (see `drawable`), so the card never shows empty boxes. Rendering costs tens of milliseconds of CPU, so hosted.ts serves the response
 // through cachedSocialCard (below) by its content-addressed URL.
 import { markdownText } from "./markdown.ts";
 import { decodePicture, decodePng, type Pixels } from "./picture-decode.ts";
@@ -49,21 +49,51 @@ function contentKey(c: CardContent): string {
 export function cardProfile(input: { name?: string; description?: string; picture?: string }, theme: SocialCardTheme = T): Pick<CardContent, "name" | "lines" | "picture"> {
 	const p = theme.profile;
 	if (!p) return {};
-	const paragraph = (input.description ?? "").replace(/\r\n?/g, "\n").trim().split(/\n[ \t]*\n/, 1)[0];
-	const text = drawable(p.description.font, markdownText(paragraph));
+	const text = drawable(p.description.font, firstParagraph(input.description ?? ""), true);
 	return { name: drawable(p.name.font, input.name ?? ""), lines: text ? wrap(p.description.font, text, p.description.right - p.description.x, p.description.lines) : undefined, picture: input.picture };
 }
 
-/** One line of text in the font's own characters. Emoji and rare signs are dropped; a letter the font lacks means no text at all. */
-function drawable(font: TextFont, source: string): string | undefined {
-	const has = glyphIndex(font);
-	let out = "";
-	for (const ch of source.slice(0, 2000).normalize("NFC").replace(/\s+/g, " ")) {
-		if (has.has(ch)) out += ch;
-		else if (/[\p{L}\p{N}\p{M}]/u.test(ch) && !/[\ufe00-\ufe0f\u20e3]/.test(ch)) return undefined;
-	}
-	out = out.replace(/ +/g, " ").trim();
-	return /[\p{L}\p{N}]/u.test(out) ? out : undefined;
+/** What the card says about the agent, in full: the alt text is not limited to the theme's letters or line widths. Undefined when the theme shows no profile. */
+export function cardAlt(input: { name?: string; description?: string }, theme: SocialCardTheme = T): { name?: string; description?: string } | undefined {
+	return theme.profile && { name: input.name?.replace(/\s+/g, " ").trim() || undefined, description: firstParagraph(input.description ?? "") || undefined };
+}
+
+/** The first paragraph of Markdown as one line of plain text. */
+function firstParagraph(source: string): string {
+	return markdownText(source.replace(/\r\n?/g, "\n").trim().split(/\n[ \t]*\n/, 1)[0]);
+}
+
+/**
+ * One line of text in the font's own characters. Emoji and rare signs are dropped. Words with letters the font lacks are
+ * dropped only at the start or end, where the rest still reads as written: in `prose` they must be whole sentences, or
+ * set off by a dash or brackets ("Supports English, not 日本語." must not lose its last word). Otherwise: no text at all.
+ */
+function drawable(font: TextFont, source: string, prose = false): string | undefined {
+	const has = glyphIndex(font), letter = /[\p{L}\p{N}]/u, dash = /^[–—-]+$/;
+	const words = source.slice(0, 2000).normalize("NFC").split(/\s+/).map(raw => {
+		const chars = [...raw];
+		const lacks = chars.some(ch => !has.has(ch) && /[\p{L}\p{N}\p{M}]/u.test(ch) && !/[\ufe00-\ufe0f\u20e3]/.test(ch));
+		return { raw, lacks, text: chars.filter(ch => has.has(ch)).join("") };
+	}).filter(w => w.lacks || w.text || dash.test(w.raw));
+	const drawn = (list: typeof words) => list.map(w => w.text).filter(Boolean).join(" ");
+	const shown = (w: typeof words[number]) => !w.lacks && letter.test(w.text);
+	const first = words.findIndex(shown), last = words.findLastIndex(shown);
+	if (first < 0) return undefined;
+	const lacking = words.filter(w => w.lacks);
+	if (!lacking.length) return drawn(words);
+	if (lacking.length * 2 > words.filter(w => w.lacks || shown(w)).length) return undefined;
+	if (lacking.some(w => /\p{L}/u.test(w.text)) || words.slice(first, last + 1).some(w => w.lacks)) return undefined;
+	const head = words.slice(0, first), tail = words.slice(last + 1), cutHead = head.some(w => w.lacks), cutTail = tail.some(w => w.lacks);
+	const ends = /[.!?…。！？]$/;
+	if (cutTail && /[?!？！]["'”’»)]*$/.test(tail[tail.length - 1].raw) && !ends.test(words[last].raw)) return undefined; // the kept words were part of that question
+	if (prose && cutHead && !dash.test(head[head.length - 1].raw) && !/[.!?…。！？)]$/.test(head[head.length - 1].raw)) return undefined;
+	if (prose && cutTail && !dash.test(tail[0].raw) && !tail[0].raw.startsWith("(") && !ends.test(words[last].raw)) return undefined;
+	const kept = words.slice(cutHead ? first : 0, cutTail ? last + 1 : undefined), written = kept.map(w => w.raw).join(" ");
+	if (written.split("(").length !== written.split(")").length) return undefined; // cut inside brackets
+	let out = drawn(kept);
+	if (cutHead) out = out.replace(/^[\s,;:–—-]+/, "");
+	if (cutTail) out = out.replace(/[\s,;:–—-]+$/, "");
+	return out;
 }
 
 const indexes = new WeakMap<TextFont, Map<string, number>>();

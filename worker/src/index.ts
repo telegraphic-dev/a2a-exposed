@@ -6,7 +6,7 @@ import { OWNER_TRUST_OPTIONS, currentTrustFields, readPeerTrust, trustFields, va
 import * as PeerWake from "./peer-wake-policy.ts";
 import { messageEventTarget, messageEventIdentity, messageEventStatement, flushMessageEvents, taskReplyEventIdentity, taskReplyEventStatements } from "./message-events.ts";
 import { SOCIAL_CARD_THEME } from "./social-card-theme.ts";
-import { type CardContent, SOCIAL_CARD_PATH, cardLayout, cardProfile, socialCardKey, socialCardPng } from "./social-card.ts";
+import { type CardContent, SOCIAL_CARD_PATH, cardAlt, cardLayout, cardProfile, socialCardKey, socialCardPng } from "./social-card.ts";
 import { LANDING_WEBMCP_SCRIPT } from "./landing-webmcp.ts";
 // a2a-exposed Worker: public A2A endpoint (JSON-RPC; A2A 1.0 primary, 0.3 compatible),
 // D1-backed inbox, wake webhooks (presets), and an owner API for the local CLI.
@@ -4442,25 +4442,23 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 	const page = P.landingPage({ name: model.name, description, card,
 		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, person, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
 		playground: ctx.gates.browserPlayground ? links.playground : undefined,
-		socialImage: social?.url, socialCard: social?.content, icon }, nonce);
+		socialImage: social?.url, socialAlt: social?.alt, icon }, nonce);
 	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce, icon), ...discovery } });
 }
 
 /** Hosted agents link a card drawn with their own address; self-host and undrawable addresses keep the shared card.
  *  The URL hashes everything the image shows, so a changed address, profile, pairing state or design gets a new URL.
  *  Name, description and picture are the owner's own settings, scrubbed like the card, never an upstream card's. */
-async function socialCardFor(ctx: TenantContext, pairing: boolean): Promise<{ url: string; content: CardContent } | undefined> {
+async function socialCardFor(ctx: TenantContext, pairing: boolean): Promise<{ url: string; content: CardContent; alt: ReturnType<typeof cardAlt> } | undefined> {
 	if (ctx.mode !== "host") return undefined;
 	const base = ctx.PUBLIC_URL.replace(/\/$/, "");
 	const address = base.replace(/^https?:\/\//, "");
 	if (!cardLayout(address)) return undefined;
 	const o: F.RewriteOptions = { publicBase: base, upstreamOrigins: upstreamOrigins(ctx, undefined) };
 	const icon = httpsPublicUrl(ctx.AGENT_ICON_URL, o);
-	const content: CardContent = { address, pairing, ...cardProfile({
-		name: F.scrubText((ctx.AGENT_NAME || "").trim(), o), description: F.scrubText((ctx.AGENT_DESCRIPTION || "").trim(), o),
-		picture: icon && O.controlServes(ctx, icon) ? icon : undefined,
-	}) };
-	return { url: `${base}/og-card-v2-${await socialCardKey(content)}.png`, content };
+	const own = { name: F.scrubText((ctx.AGENT_NAME || "").trim(), o), description: F.scrubText((ctx.AGENT_DESCRIPTION || "").trim(), o) };
+	const content: CardContent = { address, pairing, ...cardProfile({ ...own, picture: icon && O.controlServes(ctx, icon) ? icon : undefined }) };
+	return { url: `${base}/og-card-v2-${await socialCardKey(content)}.png`, content, alt: cardAlt(own) };
 }
 
 /** GET|HEAD /og-card-v2-<key>.png. An old key (the profile, pairing state or design changed) redirects to the current card. */

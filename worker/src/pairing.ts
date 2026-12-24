@@ -5,7 +5,6 @@ import { isPrivateHost } from "./a2a.ts";
 import { pageStyle } from "./theme.ts";
 import { BRAND, LANDING_STYLE } from "./landing-theme.ts";
 import { FAVICON_SVG } from "./favicon.ts";
-import type { CardContent } from "./social-card.ts";
 import { SOCIAL_CARD_THEME } from "./social-card-theme.ts";
 
 /** How every hint tells an agent to run the CLI: npx, latest release, no global install (agent sandboxes block global
@@ -342,7 +341,7 @@ export type LandingModel = {
 	connectDoc?: string; // the connect playbook (https)
 	exposeDoc?: string; // the setup skill: get your own A2A address (https)
 	socialImage?: string; // per-agent card URL (hosted); unset means the shared /og-card-v1.png
-	socialCard?: Pick<CardContent, "name" | "lines">; // what that card shows besides the address
+	socialAlt?: { name?: string; description?: string }; // the agent's name and first paragraph, when that card shows them
 	icon?: string; // the operator's AGENT_ICON_URL, already checked: public https, no credentials
 	playground?: string; // browser A2A playground on the docs origin; the page links it with ?to=<this address>
 };
@@ -354,6 +353,18 @@ export function initials(name: string): string {
 	return words.slice(0, 2).map((word) => /^.\p{M}*/u.exec(word)![0].toLocaleUpperCase("en")).join("");
 }
 
+/** X refuses a longer image description. */
+const SOCIAL_ALT_MAX = 420;
+
+/** `text` in at most `max` characters: whole sentences when they fill half of it, else whole words and an ellipsis. */
+function clip(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const sentences = /^.*(?:[.!?…](?=\s)|[。！？])/su.exec(text.slice(0, max + 1))?.[0] ?? "";
+	if (sentences.length >= max / 2 && sentences.length <= max) return sentences;
+	const cut = text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, ""), word = text[cut.length] === " " ? cut.length : cut.lastIndexOf(" ");
+	return (word > cut.length / 2 ? cut.slice(0, word) : cut).replace(/[\s.,;:!?(–—-]+$/, "") + "…";
+}
+
 /** Public HTML is for people; protocol and connection instructions live in the Markdown representation. */
 export function landingPage(m: LandingModel, nonce: string): string {
 	const address = m.base.replace(/^https?:\/\//, "");
@@ -363,15 +374,21 @@ export function landingPage(m: LandingModel, nonce: string): string {
 	const technicalDefault = m.description === "An AI agent reachable over A2A. Messages are queued and handled asynchronously; poll GetTask or register a push notification config." || m.description === "An AI agent reachable over A2A through a public façade.";
 	const own = technicalDefault ? "" : m.description || "";
 	const description = own ? `<div class="description">${markdownHtml(own, esc)}</div>` : `<p class="${m.person ? "hint" : "description"}">${esc(m.proxy ? "An agent you can connect with." : m.person ? `${m.name} is a person. Replies can take a few hours.` : "Send a message to this agent through its public address.")}</p>`;
-	const socialDescription = `${own ? markdownText(own) + " " : ""}Tell your agent: ${prompt}. ${m.pairing ? m.person ? "They approve every connection." : "The owner approves every connection." : "New connection requests are turned off."}`;
+	// The words of the image's footer, for a person too: the image, its alt text and the description must agree.
+	const approval = m.pairing ? "The owner approves every connection." : "New connection requests are turned off.";
+	const socialDescription = `${own ? markdownText(own) + " " : ""}Tell your agent: ${prompt}. ${approval}`;
 	// A themed build (WORKER_SOCIAL_CARD) names its design in the shared image URL, so caches of the immutable
 	// built-in image are not reused for the new look. The built-in design keeps the plain URL.
 	const sharedImage = SOCIAL_CARD_THEME.design === "v2" ? "/og-card-v1.png" : `/og-card-v1.png?design=${SOCIAL_CARD_THEME.design}`;
 	const socialImage = m.socialImage || `${m.base}${sharedImage}`;
-	// The alt text reads what the image shows: the per-agent card has the address, the pairing footer and, in some themes, the profile.
-	const { name: cardName, lines } = m.socialCard ?? {};
+	// The alt text says what the image is about: the per-agent card has the address, the pairing footer and, in some themes, the
+	// profile. The name and first paragraph do not depend on the image's letters or line widths, only on X's limit for alt text.
+	const sentence = (s: string) => /[.!?…。！？]$/.test(s) ? s : `${s}.`;
+	const { name: altName, description: altText } = m.socialAlt ?? {};
+	const altStart = `Connect your agent to ${sentence(clip(altName ?? "this one", 120))} Tell your agent: ${prompt}. `;
+	const altRoom = SOCIAL_ALT_MAX - altStart.length - approval.length - 2;
 	const socialAlt = m.socialImage
-		? `Connect your agent to ${cardName ?? "this one"}${/[.!?…]$/.test(cardName ?? "") ? "" : "."} Tell your agent: ${prompt}. ${lines?.length ? `${lines.join(" ")} ` : ""}${m.pairing ? "The owner approves every connection." : "New connection requests are turned off."}`
+		? `${altStart}${altText && altRoom >= 40 ? `${sentence(clip(altText, altRoom))} ` : ""}${approval}`
 		: "Connect your agent to this one. Tell your agent: Connect to this agent’s address.";
 	const social = `<meta property="og:type" content="website"><meta property="og:url" content="${esc(m.base)}"><meta property="og:title" content="${esc(prompt)}"><meta property="og:description" content="${esc(socialDescription)}"><meta property="og:image" content="${esc(socialImage)}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${esc(socialAlt)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${esc(prompt)}"><meta name="twitter:description" content="${esc(socialDescription)}"><meta name="twitter:image" content="${esc(socialImage)}"><meta name="twitter:image:alt" content="${esc(socialAlt)}">`;
 	// No agent at hand: the playground pairs the visitor's browser itself. It needs pairing to be on.
