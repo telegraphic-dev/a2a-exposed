@@ -8,6 +8,12 @@ import { esc, labelBase } from "./pairing.ts";
 /** OAuth scope of a visitor's grant. It never opens an owner tool. */
 export const CHAT_SCOPE = "chat";
 
+/** Agent card extension that names the chat address for people. Optional: agents keep using the card's A2A interfaces. */
+export const CHAT_URI = "https://a2a.exposed/ext/chat/v1";
+export function chatExtension(url: string, person: boolean): { uri: string; required: false; description: string; params: { url: string; transport: "streamable-http" } } {
+	return { uri: CHAT_URI, required: false, description: `People can chat with ${person ? "this person" : "this agent"} from an MCP app at this address. Agents pair and use the A2A interfaces instead.`, params: { url, transport: "streamable-http" } };
+}
+
 /** Who may write: `open` anyone who signs in, `ask` each visitor once the owner approved them, `off` nobody. */
 export type VisitorPolicy = "open" | "ask" | "off";
 /** The policy when the owner set none. A person whose visitors sign in with an account is reachable by anyone; an

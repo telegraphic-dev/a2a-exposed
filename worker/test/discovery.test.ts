@@ -107,7 +107,7 @@ test("connectMarkdown and llmsTxt: hostile card text stays one escaped line", ()
 		assert.equal(doc.split("\n").filter((l) => l === "---").length, doc.startsWith("---") ? 2 : 0, "no injected front matter");
 		assert.ok(doc.includes("\\<script\\>") && doc.includes("\\[click\\]"));
 	}
-	const long = D.connectMarkdown(model({ name: "n".repeat(500), description: "d".repeat(5000) }));
+	const long = D.connectMarkdown(model({ name: "n".repeat(500), description: "d".repeat(5000), mcp: true, visitors: "ask" }));
 	assert.ok(new TextEncoder().encode(long).length < 3072);
 	assert.ok(long.includes("…"));
 	assert.equal(D.mdText("claudia-de-bot my_agent", 100), "claudia-de-bot my_agent", "hyphens and underscores stay readable");

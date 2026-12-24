@@ -2057,6 +2057,7 @@ async function publicCard(ctx: TenantContext): Promise<Json> {
   const row: Json = await ctx.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(SealedKeys.SEALED_KEY_SETTING).first();
   if (row) extensions.push({ uri: SealedKeys.SEALED_URI, required: false, description: "Local encrypted CLI draft", params: { pairingBundle: JSON.parse(row.value), cliSeal: true } });
  }
+	if ((await visitorPolicy(ctx)) !== "off") extensions.push(V.chatExtension(oauthUrls(ctx).mcp, Person.isPerson(ctx.AGENT_KIND)));
 	const forward = await activeForward(ctx);
 	if (forward) extensions.push(Addr.movedExtension(forward.cardUrl, new Date(forward.untilMs).toISOString()));
 	if (!extensions.length) return card;
@@ -4404,7 +4405,7 @@ async function connectModel(ctx: TenantContext): Promise<{ card: any; model: D.C
 	const card: any = await publicCard(ctx);
 	const visitors = await visitorPolicy(ctx);
 	return { card, model: { name: String(card.name || ctx.AGENT_NAME || "A2A agent"), description: typeof card.description === "string" ? card.description : undefined,
-		base: ctx.PUBLIC_URL.replace(/\/$/, ""), docs: D.docsOrigin(ctx.DISCOVERY_DOCS_ORIGIN), pairing: pairingOn(ctx), oauthMetadata: pairingOn(ctx) || mcpOn(ctx), mcp: mcpOn(ctx), ...(visitors === "off" ? {} : { visitors }),
+		base: ctx.PUBLIC_URL.replace(/\/$/, ""), docs: D.docsOrigin(ctx.DISCOVERY_DOCS_ORIGIN), pairing: pairingOn(ctx), oauthMetadata: pairingOn(ctx) || mcpOn(ctx), mcp: mcpOn(ctx), person: Person.isPerson(ctx.AGENT_KIND), ...(visitors === "off" ? {} : { visitors }),
 		...registrationModel(ctx) } };
 }
 
@@ -4440,7 +4441,7 @@ async function landing(req: Request, ctx: TenantContext, url: URL): Promise<Resp
 	const description = person && !proxyMode(ctx) ? F.scrubText((ctx.AGENT_DESCRIPTION || "").trim(), { publicBase: ctx.PUBLIC_URL.replace(/\/$/, "") }) : model.description;
 	const social = await socialCardFor(ctx, model.pairing);
 	const page = P.landingPage({ name: model.name, description, card,
-		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, person, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
+		base: ctx.PUBLIC_URL, versions, skills, pairing: model.pairing, person, chat: model.visitors ? { url: `${model.base}/mcp`, ask: model.visitors === "ask" } : undefined, proxy: proxyMode(ctx), connectDoc: links.connect, exposeDoc: links.exposeYourself,
 		playground: ctx.gates.browserPlayground ? links.playground : undefined,
 		socialImage: social?.url, socialAlt: social?.alt, icon }, nonce);
 	return new Response(req.method === "HEAD" ? null : page, { status: 200, headers: { ...P.landingHeaders(nonce, icon), ...discovery } });

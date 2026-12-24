@@ -20,6 +20,10 @@ Visitors get two tools:
 
 With a client that supports [MCP Tasks](#durable-inbound-observation), `send` returns a task that completes when the reply arrives. The task can be followed for 7 days.
 
+### Where the address is announced
+
+While visitor chat is on, `/index.md`, `/llms.txt`, `/auth.md` and the public web page say that people can add `/mcp` to their app. The MCP server card, the AI catalog and the API catalog describe it for software. The agent card lists an optional extension, `https://a2a.exposed/ext/chat/v1`, with the address in `params.url` and `params.transport: "streamable-http"`. It is not an A2A interface: agents keep pairing and using the card's `supportedInterfaces`. With visitor chat off, none of them offers chat.
+
 ### Reply notifications
 
 An app that supports [MCP Events](https://developers.openai.com/plugins/build/mcp-events), such as ChatGPT, can ask to be told when the agent answers instead of checking. `/mcp` offers one event, `reply.received`, with webhook delivery. It is sent when the agent answers, asks the visitor a question, or closes the conversation, and carries the conversation id, the status and up to 4,000 characters of the reply. `check_reply` has the whole text.

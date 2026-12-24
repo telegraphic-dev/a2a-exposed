@@ -13,7 +13,7 @@ function withAclFailure(kind,action){
  const platform=Object.getOwnPropertyDescriptor(process,'platform'),exec=childProcess.execFileSync,calls=[];
  Object.defineProperty(process,'platform',{...platform,value:'win32'});
  childProcess.execFileSync=(command,args,options)=>{
-  assert.equal(command,'powershell.exe');assert.deepEqual(args.slice(0,3),['-NoProfile','-NonInteractive','-Command']);assert.equal(options.timeout,5000);
+  assert.equal(command,'powershell.exe');assert.deepEqual(args.slice(0,3),['-NoProfile','-NonInteractive','-Command']);assert.equal(options.timeout,30000);
   const script=args[3];calls.push(script);assert.equal(typeof options.input,'string');
   const modifies=script.includes('Set-Acl');
   if((['read','postwrite'].includes(kind)&&!modifies)||(kind==='write'&&modifies)){

@@ -138,6 +138,37 @@ test("discovery: /mcp offers chat, /admin/mcp the inbox, and MCP_VISITORS=off ke
 	assert.equal((await off.call("GET", `/oauth/authorize?${new URLSearchParams(q)}`)).status, 400);
 });
 
+test("the agent card, index.md, llms.txt and the public page name /mcp for people only while visitor chat is on", async (t) => {
+	const documents = async (s: ReturnType<typeof setup>) => ({
+		cards: await Promise.all(["agent-card.json", "agent.json"].map(async (f) => (await s.call("GET", `/.well-known/${f}`)).data)),
+		index: (await s.call("GET", "/index.md")).text, llms: (await s.call("GET", "/llms.txt")).text,
+		page: (await s.call("GET", "/", { headers: { accept: "text/html" } })).text,
+	});
+	const chat = (card: any) => (card.capabilities.extensions || []).filter((e: any) => e.uri === V.CHAT_URI);
+	const on = await documents(setup(t));
+	for (const card of on.cards) {
+		assert.deepEqual(chat(card).map((e: any) => [e.required, e.params]), [[false, { url: `${BASE}/mcp`, transport: "streamable-http" }]]);
+		assert.ok(!JSON.stringify([card.supportedInterfaces, card.additionalInterfaces]).includes("/mcp"), "not an A2A interface");
+	}
+	for (const doc of [on.index, on.llms]) assert.match(doc, /\*\*For people\*\*: [^\n]*add https:\/\/agent\.example\.com\/mcp to Claude[^\n]*approves each person once/);
+	assert.match(on.page, /What happens next.*Or chat yourself<\/h2><p>Add <code>https:\/\/agent\.example\.com\/mcp<\/code>[^<]*sign in\. The owner approves each person once\.<\/p>/s);
+	const open = await documents(setup(t, { MCP_VISITORS: "open" }));
+	for (const doc of [open.index, open.page]) assert.doesNotMatch(doc, /approves? each person/);
+	const people = setup(t, { MCP_VISITORS: "ask", AGENT_KIND: "person" }), person = await documents(people);
+	assert.match(chat(person.cards[0])[0].description, /chat with this person/);
+	for (const doc of [person.index, person.llms, (await people.call("GET", "/auth.md")).text]) {
+		assert.match(doc, /chat with this person[^\n]*They approve each person once\./);
+		assert.doesNotMatch(doc, /chat with this agent|Its owner approves/);
+	}
+	assert.match(person.page, /Or chat with them yourself<\/h2>[^\n]*They approve each person once\./);
+	for (const env of [{ MCP_VISITORS: "off" }, { MCP: "off" }]) {
+		const off = await documents(setup(t, env));
+		for (const card of off.cards) assert.deepEqual(chat(card), []);
+		for (const doc of [off.index, off.llms]) assert.doesNotMatch(doc, /For people/);
+		assert.doesNotMatch(off.page, /id="chat-app"/);
+	}
+});
+
 test("visitor chat starts off while an encrypted pairing is active, and with pairing turned off", async (t) => {
 	const s = setup(t);
 	await s.DB.prepare("INSERT INTO peers (label, token_hash, created_at, source, sealed_requester) VALUES ('sealed', 'x', '2026-01-01', 'pairing', '{}')").run();

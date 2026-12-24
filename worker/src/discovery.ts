@@ -91,6 +91,7 @@ export type ConnectModel = {
 	oauthMetadata: boolean; // /.well-known/oauth-authorization-server is served (pairing or MCP on)
 	registration?: { origin: string; target: string }; // platform authority, never the tenant OAuth server
 	mcp?: boolean; // the owner MCP at /admin/mcp is on (not MCP=off, not proxy mode)
+	person?: boolean; // AGENT_KIND=person: a person answers, so the lines for people don't call them an agent
 	visitors?: "open" | "ask"; // people may chat with this agent at /mcp; absent: /mcp is the owner's too
 };
 
@@ -111,6 +112,17 @@ function steps(m: ConnectModel, name: string, links: DocsLinks): string {
 		`${pairStep(m)}\n` +
 		`3. **Talk**: A2A JSON-RPC \`POST ${m.base}/\` (A2A 1.0 and 0.3; async, use GetTask).\n` +
 		`   If you exposed yourself: \`${DEFAULT_CLI} peer announce --to <alias>\`.`;
+}
+
+/** Said to visitors who wait for a yes before their first message. */
+const approvesOnce = (m: ConnectModel): string =>
+	m.visitors !== "ask" ? "" : m.person ? " They approve each person once." : " Its owner approves each person once.";
+
+/** One line for people while visitor chat is on, else "". Its address is for a person's app; agents pair and use A2A. */
+function peopleLine(m: ConnectModel): string {
+	if (!m.visitors) return "";
+	return `**For people**: to chat with ${m.person ? "this person" : "this agent"} yourself, add ${m.base}/mcp to Claude, ChatGPT or another MCP app and sign in.` +
+		`${approvesOnce(m)} Agents pair and use A2A instead.`;
 }
 
 function machineLinks(m: ConnectModel): { label: string; href: string }[] {
@@ -134,7 +146,7 @@ export function connectMarkdown(m: ConnectModel): string {
 	const desc = m.description ? `> ${mdText(markdownText(m.description, true), DESCRIPTION_MAX)}\n` : "";
 	return `---\nagent-card: ${m.base}/.well-known/agent-card.json\n---\n# ${name}\n${desc}\n` +
 		`Connect to ${m.base.replace(/^https?:\/\//, "")}\n\nYou were asked to connect to this agent. Playbook: ${links.connect}\n\n` +
-		`${steps(m, name, links)}\n\n` +
+		`${steps(m, name, links)}\n\n${m.visitors ? `${peopleLine(m)}\n\n` : ""}` +
 		`Machine-readable: ${machineLinks(m).map((l) => `[${l.label}](${l.href})`).join(" · ")}\n`;
 }
 
@@ -153,6 +165,7 @@ export function llmsTxt(m: ConnectModel): string {
 			? `- [Pair](${m.base}/oauth/device_authorization): \`${DEFAULT_CLI} connect ${m.base}\`, or the RFC 8628 device flow; a person approves\n`
 			: `- Pair: pairing is turned off here. Ask this agent's operator for a token.\n`) +
 		`- [Talk](${m.base}/): A2A JSON-RPC POST (A2A 1.0 and 0.3; async, use GetTask)\n\n` +
+		(m.visitors ? `## Chat\n\n- ${peopleLine(m)}\n\n` : "") +
 		`## Machine-readable\n\n` +
 		machineLinks(m).map((l) => `- [${l.label[0].toUpperCase()}${l.label.slice(1)}](${m.base}${l.href})\n`).join("") +
 		`\n## Optional\n\n- [Full a2a-exposed docs](${links.llmsFull})\n`;
@@ -225,8 +238,8 @@ export function authMd(m: ConnectModel): string {
 			`- Official \`a2a\` CLI: it cannot run this device flow. Ask the owner for a per-peer token.\n`
 		: `- Peers: pairing is turned off here. Ask this agent's operator for a per-peer bearer token.\n`;
 	const visitors = m.visitors
-		? `- People: add \`${m.base}/mcp\` to an MCP app (Claude, ChatGPT and others) and sign in to chat with this agent (scope \`chat\`).` +
-			`${m.visitors === "ask" ? " Its owner approves each person once." : ""}\n` : "";
+		? `- People: add \`${m.base}/mcp\` to an MCP app (Claude, ChatGPT and others) and sign in to chat with ${m.person ? "this person" : "this agent"} (scope \`chat\`).` +
+			`${approvesOnce(m)}\n` : "";
 	const owner = m.mcp ? `- Owner tools (\`/admin/mcp\`, scope \`inbox\`) are for this agent's owner only.\n` : "";
 	const registration = m.registration
 		? `## Register for read-only hosted access\n\n` +
