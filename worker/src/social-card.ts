@@ -4,8 +4,8 @@
 // platform DecompressionStream, glyph masks are blended in, and the result is deflated again.
 //
 // The address must be a plain hostname; any other keeps the shared card. A long address is drawn smaller, then
-// shortened in the middle. Name and description use the theme's own letters; words in another script are left out, so
-// the card never shows empty boxes. Rendering costs tens of milliseconds of CPU, so hosted.ts serves the response
+// shortened in the middle. Name and description use the theme's own letters; words in another script are left out at
+// the start or end, else the whole text is, so the card never shows empty boxes. Rendering costs tens of milliseconds of CPU, so hosted.ts serves the response
 // through cachedSocialCard (below) by its content-addressed URL.
 import { markdownText } from "./markdown.ts";
 import { decodePicture, decodePng, type Pixels } from "./picture-decode.ts";
@@ -49,7 +49,7 @@ function contentKey(c: CardContent): string {
 export function cardProfile(input: { name?: string; description?: string; picture?: string }, theme: SocialCardTheme = T): Pick<CardContent, "name" | "lines" | "picture"> {
 	const p = theme.profile;
 	if (!p) return {};
-	const text = drawable(p.description.font, firstParagraph(input.description ?? ""));
+	const text = drawable(p.description.font, firstParagraph(input.description ?? ""), true);
 	return { name: drawable(p.name.font, input.name ?? ""), lines: text ? wrap(p.description.font, text, p.description.right - p.description.x, p.description.lines) : undefined, picture: input.picture };
 }
 
@@ -63,23 +63,54 @@ function firstParagraph(source: string): string {
 	return markdownText(source.replace(/\r\n?/g, "\n").trim().split(/\n[ \t]*\n/, 1)[0]);
 }
 
+const SEPARATOR = ",;:–—|/·•&+、，；：-";
+const LEADING_SEPARATORS = new RegExp(`^[\\s${SEPARATOR}]+`), TRAILING_SEPARATORS = new RegExp(`[\\s${SEPARATOR}]+$`);
+const CLOSERS = "[)\\]\"'”’“»]*";
+const SENTENCE_END = new RegExp(`[.!?…。！？]${CLOSERS}$`), QUESTION_OR_CALL = new RegExp(`[!?！？]${CLOSERS}$`);
+
+/** Every bracket and quote opened in the text is closed in it too. */
+function balanced(text: string): boolean {
+	const count = (re: RegExp) => text.match(re)?.length ?? 0;
+	return count(/\(/g) === count(/\)/g) && count(/\[/g) === count(/\]/g) && count(/["„“”«»]/g) % 2 === 0;
+}
+
 /**
- * One line of text in the font's own characters. Emoji and rare signs are dropped, and so is a whole word with a letter
- * the font lacks. When that is more than half of the words, the rest would not make sense: no text at all.
+ * One line of text in the font's own characters, or undefined when it cannot be shown without changing what it says.
+ * Emoji and rare signs are dropped. Words with a letter the font lacks are dropped only at the start or end, with the
+ * separators that joined them. No text at all when such a word is in the middle, is partly drawable, or is one of more
+ * than half of the words, or when the cut takes a closing "?" or "!" or splits brackets or quotes. `prose` (the
+ * description) is cut only at a separator or between sentences, so no half sentence is left.
  */
-function drawable(font: TextFont, source: string): string | undefined {
+function drawable(font: TextFont, source: string, prose = false): string | undefined {
 	const has = glyphIndex(font);
-	const kept: string[] = [];
-	let words = 0, dropped = 0;
-	for (const word of source.slice(0, 2000).normalize("NFC").split(/\s+/)) {
-		const chars = [...word];
-		if (/[\p{L}\p{N}]/u.test(word)) words++;
-		if (chars.some(ch => !has.has(ch) && /[\p{L}\p{N}\p{M}]/u.test(ch) && !/[\ufe00-\ufe0f\u20e3]/.test(ch))) dropped++;
-		else kept.push(chars.filter(ch => has.has(ch)).join(""));
+	const words = source.slice(0, 2000).normalize("NFC").trim().split(/\s+/).map(text => {
+		const chars = [...text], letters = chars.filter(ch => /[\p{L}\p{N}]/u.test(ch));
+		const missing = chars.some(ch => !has.has(ch) && /[\p{L}\p{N}\p{M}]/u.test(ch) && !/[\ufe00-\ufe0f\u20e3]/.test(ch));
+		return { text, out: chars.filter(ch => has.has(ch)).join(""), missing, word: letters.length > 0, partly: missing && letters.some(ch => has.has(ch)) };
+	});
+	const shown = (part: typeof words) => part.map(w => w.out).filter(Boolean).join(" ");
+	const missing = words.filter(w => w.missing).length;
+	let out = shown(words);
+	if (missing) {
+		if (missing * 2 > words.filter(w => w.word).length || words.some(w => w.partly)) return undefined;
+		const readable = (w: typeof words[number]) => w.word && !w.missing;
+		let from = words.findIndex(readable), to = words.findLastIndex(readable) + 1;
+		if (words.slice(from, to).some(w => w.missing)) return undefined;
+		// Signs before the first or after the last readable word go only together with a dropped word on that side.
+		if (!words.slice(0, from).some(w => w.missing)) from = 0;
+		if (!words.slice(to).some(w => w.missing)) to = words.length;
+		const source = (part: typeof words) => part.map(w => w.text).join(" ");
+		const before = source(words.slice(0, from)), kept = source(words.slice(from, to)), after = source(words.slice(to));
+		if (!balanced(before) || !balanced(after)) return undefined;
+		if (after && !SENTENCE_END.test(kept)) {
+			if (QUESTION_OR_CALL.test(after)) return undefined;
+			if (prose && !TRAILING_SEPARATORS.test(kept) && !LEADING_SEPARATORS.test(after)) return undefined;
+		}
+		if (prose && before && !SENTENCE_END.test(before) && !TRAILING_SEPARATORS.test(before)) return undefined;
+		out = shown(words.slice(from, to));
+		if (before) out = out.replace(LEADING_SEPARATORS, "");
+		if (after) out = out.replace(TRAILING_SEPARATORS, "");
 	}
-	if (dropped * 2 > words) return undefined;
-	let out = kept.filter(Boolean).join(" ");
-	if (dropped) out = out.replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, ""); // a separator whose other side is gone
 	return /[\p{L}\p{N}]/u.test(out) ? out : undefined;
 }
 

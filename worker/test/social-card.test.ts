@@ -6,6 +6,7 @@ import path from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 import { LANDING_SOCIAL_IMAGE } from "../src/landing-social-image.ts";
 import { cachedSocialCard, cardAlt, cardLayout, cardProfile, renderSocialCard, socialCardKey, SOCIAL_CARD_PATH } from "../src/social-card.ts";
+import { shortText } from "../src/pairing.ts";
 import { SOCIAL_CARD_THEME, type SocialCardTheme } from "../src/social-card-theme.ts";
 import { applySocialCardTheme, assertSocialCardTheme } from "../theme-build.mjs";
 
@@ -291,13 +292,39 @@ test("a card profile keeps what the theme's letters can show", () => {
 	assert.equal(profile("Bot 空").name, "Bot", "only the word without letters is dropped");
 	assert.equal(profile("空 – Bot").name, "Bot", "with the dash that joined it");
 	assert.equal(profile("Мой помощник Bot").name, undefined, "too little is left to stand for the name");
-	assert.deepEqual(profile("A", "I translate 日本語 to English.").lines, ["I translate to English."]);
 	assert.equal(profile("A", "Помогаю с почтой через A2A").lines, undefined);
 	assert.equal(profile("\u{1F434}").name, undefined);
 	assert.deepEqual(profile("A", "I am **bold** and [linked](https://x.example).\n\nSecond paragraph").lines, ["I am bold and linked."], "plain text of the first paragraph");
 	assert.deepEqual(profile("A", "one two three four five six seven eight nine ten eleven twelve thirteen").lines, ["one two three four five six", "seven eight nine ten eleven…"]);
 	assert.deepEqual(profile("A", "x".repeat(80)).lines, ["x".repeat(29) + "…"]);
 	assert.equal(profile("A", "").lines, undefined);
+});
+
+test("a card never shows a name or description that a dropped word would change", () => {
+	const theme = withProfile();
+	const name = (s: string) => cardProfile({ name: s }, theme).name, text = (s: string) => cardProfile({ description: s }, theme).lines?.join(" ");
+	for (const [source, shown] of [
+		["Bot 空", "Bot"], ["空 – Bot", "Bot"], ["Northwind, 北風", "Northwind"], ["Northwind | 北風", "Northwind"], ["Northwind (北風)", "Northwind"],
+		["Hi! 北風!", "Hi"], // this font has no "!"
+		["Who is 北風?", undefined], ["Who is 北風 ?", undefined], ["Go 北風！", undefined],
+		["Northwind北風 Agent", undefined], ["Agent Northwind北風", undefined], ["Orders – 注文 – Returns", undefined], ["Northwind (Tokyo 北風)", undefined],
+	] as const) assert.equal(name(source), shown, source);
+	for (const [source, shown] of [
+		["I translate 日本語 to English.", undefined], ["Supports English, not 日本語.", undefined], ["Supports English, not 日本語", undefined],
+		["Helps with orders (注文 and 返品).", undefined], ["Say „こんにちは“ to start a chat.", undefined], ["Say hello or „こんにちは“", undefined],
+		["日本語 to English translation", undefined], ["Do you speak English, 日本語?", undefined],
+		["I help with orders. 注文を手伝います。", "I help with orders."], ["こんにちは! I help with orders.", "I help with orders."],
+		["Orders and returns – 注文", "Orders and returns"], ["注文: orders and returns", "orders and returns"],
+	] as const) assert.equal(text(source), shown, source);
+});
+
+test("shortened alt text ends at a sentence or a word", () => {
+	assert.equal(shortText("One two.", 8), "One two.");
+	assert.equal(shortText("One two three. Four five six.", 20), "One two three.");
+	assert.equal(shortText("One. Two three four five six.", 20), "One. Two three four…");
+	assert.equal(shortText("空".repeat(30), 10), "空".repeat(9) + "…");
+	assert.equal(shortText("\u{1F434}".repeat(9), 9), "\u{1F434}".repeat(4) + "…", "no half character");
+	assert.equal(shortText("Hello", 1), "");
 });
 
 test("the alt text has the whole name and first paragraph, in any script", () => {
@@ -351,6 +378,11 @@ test("hosted cards show the owner's name, description and platform picture, and 
 		const alt = async (config: Record<string, string>) => (await html(call(config))).match(/property="og:image:alt" content="([^"]*)"/)?.[1];
 		const words = "one two three four five six seven eight nine ten eleven twelve thirteen";
 		assert.equal(await alt({ AGENT_NAME: "空", AGENT_DESCRIPTION: words }), `Connect your agent to 空. Tell your agent: Connect to alice.agents.example. ${words}. The owner approves every connection.`);
+		for (const long of ["A longer sentence about orders. ".repeat(20), "word ".repeat(200), "空".repeat(900)]) {
+			const text = (await alt({ AGENT_NAME: "N".repeat(300), AGENT_DESCRIPTION: long }))!;
+			assert.ok(text.length > 300 && text.length <= 420, `${text.length}`);
+			assert.match(text, /[.…] The owner approves every connection\.$/);
+		}
 		const person = await html(call({ AGENT_KIND: "person", AGENT_DESCRIPTION: "I help." }));
 		for (const tag of ["og:description", "og:image:alt"]) assert.match(person, new RegExp(`property="${tag}" content="[^"]*I help\\. [^"]*The owner approves every connection\\."`), tag);
 		assert.deepEqual(asked, [], "the page itself does not load the picture");
