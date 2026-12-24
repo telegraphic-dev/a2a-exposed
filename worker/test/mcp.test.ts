@@ -701,7 +701,7 @@ test("2026-07-28: Mcp-Method / Mcp-Name / MCP-Protocol-Version must be present a
 	const bare = await s.call("POST", "/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" },
 		headers: { authorization: `Bearer ${a.access_token}`, "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" } });
 	assert.equal(bare.status, 400);
-	assert.equal(bare.data.error.code, -32020);
+	assert.equal(bare.data.error.code, -32602, "a missing required _meta field is Invalid params, not a header mismatch");
 });
 
 test("2026-07-28: version negotiation (-32022 with supported versions), required clientCapabilities, unsupported methods 404", async (t) => {
@@ -1021,8 +1021,12 @@ test("durable Tasks: grant isolation, negotiation, terminal snapshots, update an
  const id = created.taskId;
  assert.equal((await call(a.access_token, "tasks/get", id)).data.result.status, "working");
  assert.equal((await call(b.access_token, "tasks/get", id)).data.error.code, -32602);
- assert.equal((await call(a.access_token, "tasks/get", id, {}, false)).data.error.code, -32021);
- assert.equal((await s.modern(a.access_token, "subscriptions/listen", { notifications: { taskIds: [id] } })).data.error.code, -32021);
+ for (const refused of [await call(a.access_token, "tasks/get", id, {}, false), await call(a.access_token, "tasks/update", id, {}, false), await call(a.access_token, "tasks/cancel", id, {}, false),
+ 	await s.modern(a.access_token, "subscriptions/listen", { notifications: { taskIds: [id] } })]) {
+ 	assert.equal(refused.status, 400, "the specification requires 400 with this error");
+ 	assert.equal(refused.data.error.code, -32021);
+ 	assert.deepEqual(refused.data.error.data.requiredCapabilities, { extensions: { "io.modelcontextprotocol/tasks": {} } });
+ }
  assert.equal((await call(a.access_token, "tasks/update", id, { inputResponses: { unknown: { action: "accept" } } })).data.result.resultType, "complete");
  assert.equal((await call(a.access_token, "tasks/update", id, { inputResponses: false })).data.error.code, -32602);
  assert.equal((await s.modern(a.access_token, "tasks/get", { taskId: id }, { "mcp-name": "wrong" }, caps)).data.error.code, -32020);

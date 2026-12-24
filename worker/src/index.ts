@@ -6113,9 +6113,9 @@ async function handleMcp(req: Request, ctx: TenantContext, ectx: ExecutionContex
 	if (Date.now() - Date.parse(grant.last_used_at || "1970-01-01") > 60000)
 		ectx.waitUntil(ctx.DB.prepare("UPDATE mcp_grants SET last_used_at = ? WHERE label = ?").bind(A.nowIso(), grant.label).run().then(() => {}, () => {}));
 
-	// ---- 2026-07-28 and later: per-request _meta (or a modern version header without it: a header/body mismatch)
+	// ---- 2026-07-28 and later: per-request _meta (a modern version header without it is -32602, like any missing _meta field)
 	if (bodyVersion !== null || (pv && M.isModern(pv))) {
-		if (bodyVersion === null) return rpcError(id, M.ERR.HEADER_MISMATCH, `MCP-Protocol-Version ${pv} needs params._meta["${M.META.version}"] in the body`, 400);
+		if (bodyVersion === null) return rpcError(id, M.ERR.INVALID_PARAMS, `MCP-Protocol-Version ${pv} needs params._meta["${M.META.version}"] in the body`, 400);
 		// an unsupported version is reported as such first (the client can then pick another), header checks after
 		if (!M.isModern(bodyVersion)) return unsupportedVersion(id, bodyVersion);
 		const hp = M.headerProblem(req.headers, msg, bodyVersion);
@@ -6126,7 +6126,7 @@ async function handleMcp(req: Request, ctx: TenantContext, ectx: ExecutionContex
 		const done = (result: Json) => rpcResult(id, { ...result, resultType: "complete", _meta: { ...(result._meta || {}), [M.META.serverInfo]: serverInfo(ctx) } });
 		if (!visitor && SKILLS_METHODS.includes(msg.method)) return servePortableSkills(portableSkills as SkillCatalog, req, msg, serverInfo(ctx));
 		if (["tasks/get", "tasks/update", "tasks/cancel"].includes(msg.method) || (!visitor && msg.method === "tools/call" && ["wait_task", "wait_outbound"].includes(params.name) && McpTasks.negotiated(caps)) || (msg.method === "subscriptions/listen" && Array.isArray(params.notifications?.taskIds) && params.notifications.taskIds.length > 0 && !McpTasks.negotiated(caps))) {
-            if (!McpTasks.negotiated(caps)) return json({ jsonrpc: "2.0", id, error: { code: M.ERR.MISSING_CLIENT_CAPABILITY, message: "Declare extensions.io.modelcontextprotocol/tasks on every task request", data: { requiredCapabilities: { extensions: { [McpTasks.EXTENSION]: {} } } } } });
+            if (!McpTasks.negotiated(caps)) return rpcError(id, M.ERR.MISSING_CLIENT_CAPABILITY, "Declare extensions.io.modelcontextprotocol/tasks on every task request", 400, { requiredCapabilities: { extensions: { [McpTasks.EXTENSION]: {} } } });
             try {
                 let result;
                 if (visitor) {
