@@ -331,11 +331,14 @@ function cardProfile(value) {
 	exactKeys(n, ["clear", "x", "right", "baseline", "minPercent", "color", "font"], "profile.name");
 	exactKeys(d, ["x", "right", "baseline", "lineHeight", "lines", "color", "font"], "profile.description");
 	exactKeys(p, ["x", "y", "width", "height", "slot", "art"], "profile.picture");
+	/** Every line's letters stay on the card. */
+	const onCard = (t, name, last = 0) => { if (t.baseline < t.font.baseline || t.baseline + last + t.font.height - t.font.baseline > CARD_H) throw new Error(`${name} runs off the card`); return t; };
 	exactKeys(p.slot, ["x", "y", "width", "height"], "profile.picture.slot");
 	const region = area(p, { x: 0, y: 0, width: CARD_W, height: CARD_H }, "profile.picture");
+	const lineHeight = int(d.lineHeight, 1, 200, "profile.description.lineHeight"), lines = int(d.lines, 1, 6, "profile.description.lines");
 	return {
-		name: { ...line(n, "profile.name"), clear: rect(n.clear, "profile.name.clear"), minPercent: int(n.minPercent, 20, 100, "profile.name.minPercent") },
-		description: { ...line(d, "profile.description"), lineHeight: int(d.lineHeight, 1, 200, "profile.description.lineHeight"), lines: int(d.lines, 1, 6, "profile.description.lines") },
+		name: { ...onCard(line(n, "profile.name"), "profile.name"), clear: rect(n.clear, "profile.name.clear"), minPercent: int(n.minPercent, 20, 100, "profile.name.minPercent") },
+		description: { ...onCard(line(d, "profile.description"), "profile.description", (lines - 1) * lineHeight), lineHeight, lines },
 		picture: { ...region, slot: area(p.slot, region, "profile.picture.slot"), art: masks(p.art, region.width * region.height * 4, "profile.picture.art") },
 	};
 }

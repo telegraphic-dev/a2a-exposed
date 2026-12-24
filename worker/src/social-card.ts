@@ -252,6 +252,8 @@ export async function socialCardPng(content: CardContent, load: (url: string) =>
 		if (rendered.size >= 8) rendered.delete(rendered.keys().next().value!);
 		rendered.set(key, png);
 	}
+	// The picture behind an address can go away, so a card with one is shared only while it is being drawn.
+	if (content.picture) { const drop = () => { if (rendered.get(key) === png) rendered.delete(key); }; png.then(drop, drop); }
 	try {
 		return { png: await png, complete: true };
 	} catch (error) {

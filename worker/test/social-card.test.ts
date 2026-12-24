@@ -319,6 +319,8 @@ test("WORKER_SOCIAL_CARD refuses a broken profile", () => {
 	refused(p => { p.description.font.height = 13; }, /masks has the wrong size/);
 	refused(p => { p.picture.slot.x = 0; }, /profile\.picture\.slot\.x/);
 	refused(p => { p.picture.width = 300; }, /profile\.picture\.width/);
+	refused(p => { p.description.baseline = 620; }, /profile\.description runs off the card/);
+	refused(p => { p.name.baseline = 5; }, /profile\.name runs off the card/);
 	refused(p => { p.name.right = 100; }, /profile\.name\.right/);
 });
 
@@ -343,13 +345,15 @@ test("hosted cards show the owner's name, description and platform picture, and 
 		const full = await on(new Request(url));
 		assert.equal(full.headers.get("cache-control"), "public, max-age=3600", "a removed picture leaves shared caches within the hour");
 		assert.notDeepEqual(new Uint8Array(await full.arrayBuffer()), new Uint8Array(await missing.arrayBuffer()));
-		assert.deepEqual(asked, [icon, icon]);
+		up = false;
+		assert.equal((await on(new Request(url))).headers.get("cache-control"), "public, max-age=300", "a picture that is gone is not drawn from memory");
+		assert.deepEqual(asked, [icon, icon, icon]);
 		assert.notEqual(ogImage(await html(call({ AGENT_DESCRIPTION: "I help.", AGENT_ICON_URL: icon + "?2" }))), url, "a new picture gets a new card address");
 
 		// Any other address could be anyone's server: it is never requested, and the card keeps its drawing.
 		const other = call({ AGENT_ICON_URL: "https://pictures.example.net/a.jpg" });
 		assert.equal((await other(new Request(ogImage(await html(other))!))).headers.get("cache-control"), "public, max-age=3600");
-		assert.equal(asked.length, 2);
+		assert.equal(asked.length, 3);
 	} finally {
 		delete theme.profile;
 	}
