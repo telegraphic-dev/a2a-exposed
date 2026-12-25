@@ -237,7 +237,7 @@ test("agent card, RFC 8414 metadata and the 401 hint advertise the device flow; 
 	assert.equal(meta.status, 200);
 	assert.deepEqual([meta.data.issuer, meta.data.device_authorization_endpoint, meta.data.token_endpoint], [BASE, `${BASE}/oauth/device_authorization`, `${BASE}/oauth/token`]);
 	assert.deepEqual(meta.data.grant_types_supported, [GRANT, "authorization_code", "refresh_token"], "device flow + the MCP connector's grants");
-	assert.deepEqual(meta.data.token_endpoint_auth_methods_supported, ["none"]);
+	assert.deepEqual(meta.data.token_endpoint_auth_methods_supported, ["none", "private_key_jwt"]);
 
 	for (const [method, v] of [["message/send", "0.3"], ["SendMessage", "1.0"]]) {
 		const r = await s.call("POST", "/", { json: { jsonrpc: "2.0", id: 1, method, params: { message: {} } }, headers: { "a2a-version": v } });
@@ -260,7 +260,7 @@ test("agent card, RFC 8414 metadata and the 401 hint advertise the device flow; 
 	// RFC 9728 metadata names the authorization server
 	const prm = await s.call("GET", "/.well-known/oauth-protected-resource");
 	assert.equal(prm.status, 200);
-	assert.deepEqual([prm.data.resource, prm.data.authorization_servers, prm.data.bearer_methods_supported], [`${BASE}/`, [BASE], ["header"]]);
+	assert.deepEqual([prm.data.resource, prm.data.authorization_servers, prm.data.bearer_methods_supported], [BASE, [BASE], ["header"]]);
 });
 
 test("/.well-known/agent.json serves an A2A 0.3 card (url, preferredTransport, protocolVersion); agent-card.json stays 1.0", async (t) => {

@@ -69,19 +69,31 @@ export function cimdUrlProblem(id: string): string {
  *  host and environment: MCPJam's document has 18. The 5 KB document limit (CIMD.maxBytes) still applies. */
 export const MAX_REDIRECT_URIS = 32;
 
+/** How a client may authenticate at the token endpoint: null (public, PKCE only), only with its key, or either way. */
+export type ClientAuthMethod = null | "private_key_jwt" | "either";
+
 /** Validate a fetched CIMD document for `id`. Returns the client or why it's refused. */
-export function cimdDocument(id: string, doc: any): { client_name: string; redirect_uris: string[] } | string {
+export function cimdDocument(id: string, doc: any): { client_name: string; redirect_uris: string[]; auth_method: ClientAuthMethod; jwks_uri: string | null } | string {
 	if (!doc || typeof doc !== "object" || Array.isArray(doc)) return "the metadata document is not a JSON object";
 	if (doc.client_id !== id) return "the document's client_id doesn't match its URL";
 	const uris = doc.redirect_uris;
 	if (!Array.isArray(uris) || !uris.length || uris.length > MAX_REDIRECT_URIS || uris.some((x: unknown) => typeof x !== "string")) return `redirect_uris must be 1-${MAX_REDIRECT_URIS} URLs`;
 	for (const x of uris) { const why = redirectUriProblem(x); if (why) return `redirect_uris: ${x}: ${why}`; }
-	const am = doc.token_endpoint_auth_method;
-	if (am !== undefined && am !== "none") return `token_endpoint_auth_method ${am} is not supported (public clients with PKCE only)`;
+	// The plural list (MCP SEP-3149) names every method the client can use; the older singular field names its preference.
+	const am = doc.token_endpoint_auth_method, all = doc.token_endpoint_auth_methods_supported;
+	const methods: unknown[] = [...(am === undefined ? [] : [am]), ...(Array.isArray(all) ? all : [])];
+	const open = !methods.length || methods.includes("none"), keyed = methods.includes("private_key_jwt");
+	if (!open && !keyed) return `token_endpoint_auth_method ${am} is not supported (use none or private_key_jwt)`;
+	const host = new URL(id).host;
+	const signs = keyed && typeof doc.jwks_uri === "string" && !cimdUrlProblem(doc.jwks_uri) && new URL(doc.jwks_uri).host === host;
+	if (!open) {
+		if (!signs) return "jwks_uri must be an https URL on the client_id's host";
+		if (uris.some((x: string) => !isLoopbackRedirect(x) && new URL(x).host !== host)) return "redirect_uris must be on the client_id's host, or loopback";
+	}
 	if ("client_secret" in doc || "client_secret_expires_at" in doc) return "a metadata document must not carry a client secret";
 	if (doc.grant_types !== undefined && (!Array.isArray(doc.grant_types) || !doc.grant_types.includes("authorization_code"))) return "grant_types must include authorization_code";
 	const name = typeof doc.client_name === "string" ? doc.client_name : "";
-	return { client_name: name, redirect_uris: uris };
+	return { client_name: name, redirect_uris: uris, auth_method: signs ? open ? "either" : "private_key_jwt" : null, jwks_uri: signs ? doc.jwks_uri : null };
 }
 export const CIMD = { maxBytes: 5120, timeoutMs: 5000, defaultTtlS: 3600, minTtlS: 60, maxTtlS: 86400, fetchesPerIpPerHour: 30, dohUrl: "https://cloudflare-dns.com/dns-query" };
 

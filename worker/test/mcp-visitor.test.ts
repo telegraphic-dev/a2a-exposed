@@ -130,7 +130,7 @@ test("discovery: /mcp offers chat, /admin/mcp the inbox, and MCP_VISITORS=off ke
 	const card = (await s.call("GET", "/.well-known/mcp/server-card.json")).data;
 	assert.equal(card.name, "exposed.a2a/chat");
 	assert.equal(card.remotes[0].url, `${BASE}/mcp`);
-	assert.match((await s.call("GET", "/auth.md")).text, /add `https:\/\/agent\.example\.com\/mcp` to an MCP app[^\n]*approves each person once[^\n]*\n- Owner tools \(`\/admin\/mcp`/);
+	assert.match((await s.call("GET", "/auth.md")).text, /add `https:\/\/agent\.example\.com\/mcp` to an MCP app[^\n]*approves each person once[^\n]*\n- Personal agents [^\n]*\/\.well-known\/poppy\.json\.\n- Owner tools \(`\/admin\/mcp`/);
 	const off = setup(t, { MCP_VISITORS: "off" });
 	assert.match((await off.rpc("/mcp", null, "ping")).headers.get("www-authenticate")!, /oauth-protected-resource\/mcp", scope="inbox"$/);
 	assert.equal((await off.call("GET", "/.well-known/mcp/server-card.json")).data.remotes[0].url, `${BASE}/admin/mcp`);

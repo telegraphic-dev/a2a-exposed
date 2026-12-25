@@ -239,7 +239,8 @@ export function authMd(m: ConnectModel): string {
 		: `- Peers: pairing is turned off here. Ask this agent's operator for a per-peer bearer token.\n`;
 	const visitors = m.visitors
 		? `- People: add \`${m.base}/mcp\` to an MCP app (Claude, ChatGPT and others) and sign in to chat with ${m.person ? "this person" : "this agent"} (scope \`chat\`).` +
-			`${approvesOnce(m)}\n` : "";
+			`${approvesOnce(m)}\n` +
+			`- Personal agents (Personal Agent Protocol): sign your user in to the same chat as described in ${m.base}/.well-known/poppy.json.\n` : "";
 	const owner = m.mcp ? `- Owner tools (\`/admin/mcp\`, scope \`inbox\`) are for this agent's owner only.\n` : "";
 	const registration = m.registration
 		? `## Register for read-only hosted access\n\n` +
