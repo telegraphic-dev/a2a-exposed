@@ -137,7 +137,7 @@ test("a refused assertion doesn't spend the code; an accepted one works once", a
 		["a trailing slash", assertion({ aud: `${BASE}/` })], ["an aud list", assertion({ aud: [BASE] })],
 		["the token endpoint, RS256", assertion({ aud: `${BASE}/oauth/token` }, { alg: "RS256" })],
 		["iss", assertion({ iss: "https://other.example.com/agent.json" })], ["sub", assertion({ sub: "x" })],
-		["expired", assertion({ iat: now - 400, exp: now - 100 })], ["too long", assertion({ exp: now + 301 })], ["from the future", assertion({ iat: now + 200, exp: now + 400 })],
+		["expired", assertion({ iat: now - 400, exp: now - 100 })], ["too long", assertion({ iat: now, exp: now + 301 })], ["from the future", assertion({ iat: now + 200, exp: now + 400 })],
 		["no iat", assertion({ iat: undefined })], ["no jti", assertion({ jti: undefined })], ["another key", assertion({}, { key: other })], ["unknown kid", assertion({}, { header: { kid: "x" } })],
 		["alg none", `${b64({ alg: "none" })}.${assertion().split(".")[1]}.AA`], ["a key in the header", assertion({}, { header: { jwk: JWKS.keys[0] } })], ["crit", assertion({}, { header: { crit: ["x"] } })], ["garbage", "a.b"],
 	];
