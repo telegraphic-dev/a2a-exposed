@@ -186,6 +186,7 @@ test("sign-in page: least access by default, a link to the owner's sign-in, name
 	assert.match(page.text, /not end-to-end encrypted/);
 	assert.doesNotMatch(page.text, /password|<script/i);
 	assert.match(page.text, /scope=inbox[^"]*">Open my inbox instead/);
+	assert.match(page.text, /maxlength="64" autofocus>/, "no warning: the name field takes focus");
 	assert.equal(res.status, 400);
 	assert.match(res.text, /Enter your name/);
 	const both = await s.call("GET", `/oauth/authorize?${new URLSearchParams({ ...q, scope: "inbox chat" })}`);
@@ -201,6 +202,17 @@ test("sign-in page: least access by default, a link to the owner's sign-in, name
 	assert.equal(new URL(cancel.res.headers.get("location")!).searchParams.get("error"), "access_denied");
 	// decision=approve is the owner's: the chat form can't reach it, and can't be turned into an inbox grant
 	assert.equal((await s.post({ ...q, scope: "chat" }, { decision: "approve", visitor_name: "Jane", password: "x" })).res.status, 400);
+});
+
+test("sign-in page: a warning stays in view because the name field does not take focus", () => {
+	const base = { agentName: "Barry", params: {}, csrf: "c", clientName: "Chat App", name: "", approval: true };
+	assert.match(V.visitorBody({ ...base, redirectUri: "https://app.example/cb" } as V.VisitorPageModel), / autofocus>/);
+	const loop = V.visitorBody({ ...base, redirectUri: "http://127.0.0.1:3000/cb" } as V.VisitorPageModel);
+	assert.match(loop, /class="n error">This app returns to a program/);
+	assert.doesNotMatch(loop, /autofocus/);
+	const agent = V.visitorBody({ ...base, redirectUri: "https://agent.example/cb", personalAgent: true } as V.VisitorPageModel);
+	assert.match(agent, /class="n error">Continue only if you just asked Chat App/);
+	assert.doesNotMatch(agent, /autofocus/);
 });
 
 test("ask: nothing is sent before the approval; approved once, a visitor chats and reads only their own conversations", async (t) => {

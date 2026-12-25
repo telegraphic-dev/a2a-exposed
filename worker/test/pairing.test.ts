@@ -202,6 +202,12 @@ test("pairing helpers: user codes, labels, requester text, params, password hash
 	assert.equal(P.dedupeLabel("barry", new Set(["barry", "barry-2"])), "barry-3");
 	assert.equal(P.cleanText("a\u202eb\nc\u0000d " + "x".repeat(100)).length, 64);
 	assert.equal(P.cleanText("Barry\u202e\nBot"), "Barry Bot");
+	assert.equal(P.cleanName("Barry\u202e\nBot"), "Barry Bot");
+	assert.equal(P.cleanName("x".repeat(64)), "x".repeat(64));
+	const long = P.cleanName("A Personal Agent With a Very Long and Descriptive Name That Goes On and On");
+	assert.ok(long.length <= 64 && long.endsWith("…"), long);
+	assert.equal(long, "A Personal Agent With a Very Long and Descriptive Name That…");
+	assert.equal(P.cleanName("y".repeat(100)), "y".repeat(63) + "…");
 	assert.equal(P.cleanCardUrl("https://a.example/.well-known/agent-card.json"), "https://a.example/.well-known/agent-card.json");
 	for (const bad of ["http://a.example/", "https://u:p@a.example/", "javascript:alert(1)", "https://a.example/" + "x".repeat(300)]) assert.equal(P.cleanCardUrl(bad), "");
 	assert.deepEqual(P.parseParams("client_name=A+B&client_id=x&client_id=y", "application/x-www-form-urlencoded"), { client_name: "A B", client_id: "x" });
