@@ -1,0 +1,24 @@
+worker/src/index.ts
+  h_bde3a12a8163e7 4599,4757,5111
+worker/src/mcp-visitor.ts
+  h_bde3a12a8163e7 114-115,125,131
+worker/src/pairing.ts
+  h_bde3a12a8163e7 100-106
+worker/test/mcp-visitor.test.ts
+  h_bde3a12a8163e7 189,207-217
+worker/test/pairing.test.ts
+  h_bde3a12a8163e7 205-210
+worker/test/poppy.test.ts
+  h_bde3a12a8163e7 196-197,234-236
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6bdc2187be6cedd1ec658e6d2fad21196bbb0a6c",
+  "prompts": {},
+  "humans": {
+    "h_bde3a12a8163e7": {
+      "author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
