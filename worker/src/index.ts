@@ -35,6 +35,8 @@ import * as D from "./discovery.ts";
 import { SKILLS } from "./skills-index.ts";
 import * as M from "./mcp.ts";
 import * as V from "./mcp-visitor.ts";
+import * as CA from "./client-auth.ts";
+import { poppyDocument } from "./poppy.ts";
 import * as VE from "./visitor-events.ts";
 import portableSkills from "./mcp-portable-skills-catalog.json" with { type: "json" };
 import { servePortableSkills, SKILLS_CAPABILITIES, SKILLS_METHODS, type SkillCatalog } from "./mcp-skills.ts";
@@ -1036,7 +1038,7 @@ function agentCard03(ctx: TenantContext, c: Json): Json {
 /** RFC 9728 protected-resource metadata: which authorization server issues tokens for this A2A endpoint. */
 function protectedResourceMetadata(ctx: TenantContext): Json {
 	const u = oauthUrls(ctx);
-	return { resource: u.issuer + "/", authorization_servers: [u.issuer], bearer_methods_supported: ["header"], scopes_supported: ["a2a"],
+	return { resource: u.issuer, authorization_servers: [u.issuer], bearer_methods_supported: ["header"], scopes_supported: [pairingOn(ctx) ? "a2a" : V.CHAT_SCOPE],
 		resource_name: ctx.AGENT_NAME || "A2A Agent", resource_documentation: discoveryDocs(ctx).connect };
 }
 
@@ -3608,16 +3610,17 @@ const oauthError = (error: string, description: string, status = 400, headers: R
 /** RFC 8414 metadata, for generic OAuth clients. */
 async function oauthMetadata(ctx: TenantContext): Promise<Json> {
 	const u = oauthUrls(ctx);
-	const pairing = pairingOn(ctx), mcp = mcpOn(ctx);
+	const pairing = pairingOn(ctx), mcp = mcpOn(ctx), methods = mcp ? ["none", "private_key_jwt"] : ["none"];
 	return {
 		issuer: u.issuer, token_endpoint: u.token,
 		...(pairing ? { device_authorization_endpoint: u.device } : {}),
 		...(mcp ? { authorization_endpoint: u.authorize, registration_endpoint: u.register, revocation_endpoint: u.revoke,
-			code_challenge_methods_supported: ["S256"], revocation_endpoint_auth_methods_supported: ["none"],
+			code_challenge_methods_supported: ["S256"], revocation_endpoint_auth_methods_supported: methods, revocation_endpoint_auth_signing_alg_values_supported: CA.ASSERTION_ALGS,
+			token_endpoint_auth_signing_alg_values_supported: CA.ASSERTION_ALGS, protected_resources: [u.issuer, u.mcp, u.adminMcp],
 			// MCP 2026-07-28: Client ID Metadata Documents (preferred; DCR stays for older clients) and RFC 9207 iss
 			client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true } : {}),
 		grant_types_supported: [...(pairing ? [P.DEVICE_GRANT] : []), ...(mcp ? ["authorization_code", "refresh_token"] : [])],
-		response_types_supported: mcp ? ["code"] : [], token_endpoint_auth_methods_supported: ["none"],
+		response_types_supported: mcp ? ["code"] : [], token_endpoint_auth_methods_supported: methods,
 		scopes_supported: [...(pairing ? ["a2a"] : []), ...(mcp ? [M.SCOPE, ...((await visitorPolicy(ctx)) !== "off" ? [V.CHAT_SCOPE] : []), "offline_access"] : [])],
 		service_documentation: discoveryDocs(ctx).connect,
 	};
@@ -3678,6 +3681,8 @@ async function deviceAuthorization(req: Request, ctx: TenantContext, ectx: Execu
 		const raw = await readBody(req, { ...ctx, MAX_BODY: "4096" });
 		p = P.parseParams(raw, req.headers.get("content-type"));
 	} catch (e: any) { return oauthError("invalid_request", e instanceof HttpError ? "request too large" : e.message); }
+	// Personal agents may try this endpoint for sign-in. It pairs agents and must not hand them a peer token.
+	if (p.client_assertion) return oauthError("unauthorized_client", "this endpoint pairs agents; sign a person in at the authorization_endpoint");
 	const clientName = P.cleanText(p.client_name), clientId = P.cleanText(p.client_id);
 	const cardUrl = P.cleanCardUrl(p.agent_card_url);
 	if (p.agent_card_url && !cardUrl) return oauthError("invalid_request", "agent_card_url must be an https URL (at most 300 characters)");
@@ -3772,7 +3777,7 @@ function announceRequest(ctx: TenantContext, ectx: ExecutionContext, r: Json): v
 async function tokenEndpoint(req: Request, ctx: TenantContext, ectx: ExecutionContext): Promise<Response> {
 	const now = Date.now(), ip = clientIp(req);
 	let p: Record<string, string>;
-	try { p = P.parseParams(await readBody(req, { ...ctx, MAX_BODY: "4096" }), req.headers.get("content-type")); }
+	try { p = P.parseParams(await readBody(req, { ...ctx, MAX_BODY: "16384" }), req.headers.get("content-type")); }
 	catch (e: any) { return oauthError("invalid_request", e instanceof HttpError ? "request too large" : e.message); }
 	if ((p.grant_type === "authorization_code" || p.grant_type === "refresh_token") && mcpOn(ctx)) return await mcpToken(req, ctx, ectx, p);
 	if (p.grant_type !== P.DEVICE_GRANT || !pairingOn(ctx)) return oauthError("unsupported_grant_type", `grant_type ${p.grant_type || "(none)"} is not supported here`);
@@ -4537,6 +4542,15 @@ async function mcpResourceMetadata(ctx: TenantContext, admin: boolean): Promise<
 		resource_name: `${ctx.AGENT_NAME || "A2A endpoint"} (${chat ? "chat" : "MCP"})`, resource_documentation: `${D.docsOrigin(ctx.DISCOVERY_DOCS_ORIGIN)}/docs/hosted-mcp` };
 }
 
+/** GET|HEAD /.well-known/poppy.json: how a personal agent signs its user in to the visitor chat. Served only while visitors may chat. */
+async function poppyJson(ctx: TenantContext): Promise<Response> {
+	const u = oauthUrls(ctx), policy = await visitorPolicy(ctx);
+	if (policy === "off" || !u.issuer.startsWith("https://")) return json({ error: "not found" }, 404);
+	const o: F.RewriteOptions = { publicBase: u.issuer, upstreamOrigins: upstreamOrigins(ctx, undefined) };
+	return json(poppyDocument({ name: F.scrubText(ctx.AGENT_NAME || "A2A Agent", o), base: u.issuer, person: Person.isPerson(ctx.AGENT_KIND), ask: policy === "ask",
+		logo: httpsPublicUrl(ctx.AGENT_ICON_URL, o) || undefined }), 200, { "access-control-allow-origin": "*", "cache-control": cardCacheControl(ctx) });
+}
+
 /** Why an outbound peer URL is refused (empty: fine). https only, no private / internal hosts. */
 function peerUrlProblem(u: string): string {
 	let x: URL;
@@ -4668,9 +4682,54 @@ async function pinnedGet(ip: string, url: string, max: number, signal: AbortSign
 	}
 }
 
+/** A JSON document of an OAuth client, from its own https URL: its metadata, or its key set. SSRF guards: a public host whose
+ *  A/AAAA records are all public (DNS-over-HTTPS), connected to at that checked IP (no DNS rebinding), no redirects, no
+ *  credentials, 5 s, at most `max` bytes. */
+async function fetchClientJson(ctx: TenantContext, url: string, max: number, what: "metadata" | "key set"): Promise<{ doc: Json; cacheControl: string | null; error?: undefined } | { error: string }> {
+	const noun = what === "metadata" ? "metadata document" : what;
+	const signal = AbortSignal.timeout(M.CIMD.timeoutMs);
+	const dns = await resolvePublic(new URL(url).hostname, signal);
+	if (!dns.ip) { log("mcp_cimd_failed", { host: new URL(url).host, reason: `dns: ${dns.problem}` }); return { error: `The client's ${what} URL is not acceptable: ${dns.problem}.` }; }
+	let res: Response;
+	const attempt: SocketAttempt = { ip: dns.ip, refused: false };
+	try { res = await pinnedGet(dns.ip, url, max, signal, attempt); }
+	catch (e) {
+		if (e instanceof TooLarge) return { error: `The client's ${noun} is larger than ${max} bytes.` };
+		const host = new URL(url).hostname;
+		const relay = ctx.egressRelay();
+		const retry = !signal.aborted && (relay
+			? await relayRetryAllowed(dns.ip, [attempt], e)
+			: ctx.gates.cloudflareEdgeEgress && await edgeRetryAllowed(host, [attempt], e, (h) => lookupAddresses(h, signal, true)));
+		if (!retry) {
+			log("mcp_cimd_failed", { host: new URL(url).host, reason: "unreachable" });
+			return { error: `The client's ${noun} could not be fetched.` };
+		}
+		const transport = relay ? "egress_relay" : "fetch_fallback";
+		try {
+			res = relay
+				? await egressRelay(relay, M.CIMD.timeoutMs)(url, { method: "GET", headers: CIMD_HEADERS, signal }, { ip: dns.ip, hostname: host }, { maxBodyBytes: max })
+				: await edgeGet(url, signal);
+		} catch (err) {
+			if (err instanceof EgressRelayError && err.code === "response_limit") return { error: `The client's ${noun} is larger than ${max} bytes.` };
+			log("mcp_cimd_failed", { host: new URL(url).host, reason: "unreachable", transport });
+			return { error: `The client's ${noun} could not be fetched.` };
+		}
+		log("mcp_cimd_transport", { host: new URL(url).host, transport, reason: "socket_policy_refusal" });
+	}
+	if (res.status !== 200) {
+		await res.body?.cancel().catch(() => {});
+		log("mcp_cimd_failed", { host: new URL(url).host, reason: `HTTP ${res.status}` });
+		return { error: `The client's ${noun} could not be fetched${res.status >= 300 && res.status < 400 ? " (redirects are not followed)" : ""}.` };
+	}
+	let text: string | null;
+	try { text = await readCapped(res, max); }
+	catch { log("mcp_cimd_failed", { host: new URL(url).host, reason: "body read failed" }); return { error: `The client's ${noun} could not be fetched.` }; }
+	if (text === null) return { error: `The client's ${noun} is larger than ${max} bytes.` };
+	try { return { doc: JSON.parse(text), cacheControl: res.headers.get("cache-control") }; } catch { return { error: `The client's ${noun} is not valid JSON.` }; }
+}
+
 /** The OAuth client for a client_id: a dynamically registered one (mcpc_...), or, for an https URL, its Client ID Metadata
- *  Document (fetched with SSRF guards: public https host other than this Worker whose A/AAAA records are all public
- *  (DNS-over-HTTPS), connected to at that checked IP (no DNS rebinding), no redirects, no credentials, 5 s, 5 KB; cached for its
+ *  Document (see fetchClientJson; a host other than this Worker, 5 KB; cached for its
  *  max-age; failures and invalid documents are not cached). `ip` rate-limits fetches (not cached lookups). */
 async function resolveClient(ctx: TenantContext, id: string, ip?: string, head = false): Promise<{ client?: Json; error?: string }> {
 	if (!id) return { error: "client_id is required" };
@@ -4691,57 +4750,51 @@ async function resolveClient(ctx: TenantContext, id: string, ip?: string, head =
 	}
 	if (ip !== undefined && (await bump(ctx, `cimd:ip:${ip || "?"}`, 3600)) > M.CIMD.fetchesPerIpPerHour)
 		return { error: "Too many client metadata lookups from this address. Try again later." };
-	const signal = AbortSignal.timeout(M.CIMD.timeoutMs);
-	const dns = await resolvePublic(new URL(id).hostname, signal);
-	if (!dns.ip) { log("mcp_cimd_failed", { host: new URL(id).host, reason: `dns: ${dns.problem}` }); return { error: `The client's metadata URL is not acceptable: ${dns.problem}.` }; }
-	let res: Response;
-	const attempt: SocketAttempt = { ip: dns.ip, refused: false };
-	try { res = await pinnedGet(dns.ip, id, M.CIMD.maxBytes, signal, attempt); }
-	catch (e) {
-		if (e instanceof TooLarge) return { error: `The client's metadata document is larger than ${M.CIMD.maxBytes} bytes.` };
-		const host = new URL(id).hostname;
-		const relay = ctx.egressRelay();
-		const retry = !signal.aborted && (relay
-			? await relayRetryAllowed(dns.ip, [attempt], e)
-			: ctx.gates.cloudflareEdgeEgress && await edgeRetryAllowed(host, [attempt], e, (h) => lookupAddresses(h, signal, true)));
-		if (!retry) {
-			log("mcp_cimd_failed", { host: new URL(id).host, reason: "unreachable" });
-			return { error: "The client's metadata document could not be fetched." };
-		}
-		const transport = relay ? "egress_relay" : "fetch_fallback";
-		try {
-			res = relay
-				? await egressRelay(relay, M.CIMD.timeoutMs)(id, { method: "GET", headers: CIMD_HEADERS, signal }, { ip: dns.ip, hostname: host }, { maxBodyBytes: M.CIMD.maxBytes })
-				: await edgeGet(id, signal);
-		} catch (err) {
-			if (err instanceof EgressRelayError && err.code === "response_limit") return { error: `The client's metadata document is larger than ${M.CIMD.maxBytes} bytes.` };
-			log("mcp_cimd_failed", { host: new URL(id).host, reason: "unreachable", transport });
-			return { error: "The client's metadata document could not be fetched." };
-		}
-		log("mcp_cimd_transport", { host: new URL(id).host, transport, reason: "socket_policy_refusal" });
-	}
-	if (res.status !== 200) {
-		await res.body?.cancel().catch(() => {});
-		log("mcp_cimd_failed", { host: new URL(id).host, reason: `HTTP ${res.status}` });
-		return { error: `The client's metadata document could not be fetched${res.status >= 300 && res.status < 400 ? " (redirects are not followed)" : ""}.` };
-	}
-	let text: string | null;
-	try { text = await readCapped(res, M.CIMD.maxBytes); }
-	catch { log("mcp_cimd_failed", { host: new URL(id).host, reason: "body read failed" }); return { error: "The client's metadata document could not be fetched." }; }
-	if (text === null) return { error: `The client's metadata document is larger than ${M.CIMD.maxBytes} bytes.` };
-	let doc: Json;
-	try { doc = JSON.parse(text); } catch { return { error: "The client's metadata document is not valid JSON." }; }
-	const v = M.cimdDocument(id, doc);
+	const got = await fetchClientJson(ctx, id, M.CIMD.maxBytes, "metadata");
+	if (got.error !== undefined) return { error: got.error };
+	const v = M.cimdDocument(id, got.doc);
 	if (typeof v === "string") { log("mcp_cimd_failed", { host: new URL(id).host, reason: v }); return { error: `The client's metadata document was refused: ${v}.` }; }
 	const name = P.cleanText(v.client_name) || "";
-	const row = { client_id: id, client_name: name || null, redirect_uris_json: JSON.stringify(v.redirect_uris), fetched_ms: now };
-	const ttl = cimdTtlS(res.headers.get("cache-control"));
+	const row = { client_id: id, client_name: name || null, redirect_uris_json: JSON.stringify(v.redirect_uris), fetched_ms: now, auth_method: v.auth_method, jwks_uri: v.jwks_uri };
+	const ttl = cimdTtlS(got.cacheControl);
 	// keep a record even for no-store documents (expires now) so the token step can name the grant; it is never served from cache
-	await ctx.DB.prepare(`INSERT INTO oauth_client_metadata (client_id, client_name, redirect_uris_json, fetched_ms, expires_ms) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(client_id) DO UPDATE SET client_name = excluded.client_name, redirect_uris_json = excluded.redirect_uris_json, fetched_ms = excluded.fetched_ms, expires_ms = excluded.expires_ms`)
-		.bind(id, row.client_name, row.redirect_uris_json, now, now + ttl * 1000).run();
+	await ctx.DB.prepare(`INSERT INTO oauth_client_metadata (client_id, client_name, redirect_uris_json, fetched_ms, expires_ms, auth_method, jwks_uri) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(client_id) DO UPDATE SET auth_method = excluded.auth_method, jwks_uri = excluded.jwks_uri, client_name = excluded.client_name, redirect_uris_json = excluded.redirect_uris_json, fetched_ms = excluded.fetched_ms, expires_ms = excluded.expires_ms`)
+		.bind(id, row.client_name, row.redirect_uris_json, now, now + ttl * 1000, row.auth_method, row.jwks_uri).run();
 	log("mcp_cimd_fetched", { host: new URL(id).host, clientName: name, ttlS: ttl });
 	return { client: { ...row, cimd: true } };
+}
+
+/** This client must sign: its metadata document doesn't allow going without. */
+const keyOnly = (client: Json | null | undefined) => client?.auth_method === "private_key_jwt";
+
+/** Authenticate the client of a code or a grant at the token and revocation endpoints. False for a public client that
+ *  may go on unproven, true for a valid assertion signed by a key on the client's own domain. A code or refresh token of a client that signs
+ *  is worthless to anyone else. Call it only after the code or token was found, so strangers can't cause key lookups. */
+async function authenticateClient(ctx: TenantContext, clientId: string, p: Record<string, string>): Promise<Response | boolean> {
+	const refuse = (why: string) => {
+		log("client_auth_failed", { host: new URL(clientId).host, reason: why });
+		return oauthError("invalid_client", `the client assertion was refused: ${why}`, 401);
+	};
+	if (!/^https:\/\//i.test(clientId)) return false;
+	let client: Json = await ctx.DB.prepare("SELECT * FROM oauth_client_metadata WHERE client_id = ?").bind(clientId).first();
+	if (!client?.auth_method) return false;
+	if (client.auth_method === "either" && !p.client_assertion) return false;
+	if (p.client_assertion_type !== CA.ASSERTION_TYPE || !p.client_assertion) return refuse("client_assertion and client_assertion_type are required");
+	const u = oauthUrls(ctx), now = Date.now();
+	const a = CA.readAssertion(p.client_assertion, { clientId, issuer: u.issuer, ...(client.auth_method === "either" ? { tokenUrl: u.token } : {}), nowS: now / 1000 });
+	if (typeof a === "string") return refuse(a);
+	// the client may have moved its keys since; an unreachable document leaves the last known address in use
+	if (client.expires_ms <= now) client = (await resolveClient(ctx, clientId)).client ?? client;
+	if (!client.jwks_uri) return refuse("the client publishes no keys");
+	const keys = await fetchClientJson(ctx, client.jwks_uri, CA.MAX_JWKS_BYTES, "key set");
+	if (keys.error !== undefined) return oauthError("temporarily_unavailable", keys.error, 503);
+	if (!(await CA.verifyAssertion(a, keys.doc))) return refuse("no published key matches the signature");
+	// Single use. A row may go after expires_ms: the assertion is too old to be accepted by then.
+	await ctx.DB.prepare("DELETE FROM pairing_rate WHERE expires_ms < ?").bind(now).run();
+	const used = await ctx.DB.prepare("INSERT INTO pairing_rate (key, window_start, count, expires_ms) VALUES (?, 0, 1, ?) ON CONFLICT(key, window_start) DO NOTHING")
+		.bind(`jti:${await A.sha256(`${clientId}\0${a.jti}`)}`, Math.ceil(a.exp * 1000)).run();
+	return used.meta.changes === 1 ? true : refuse("already used");
 }
 
 type AuthzCheck = { fatal?: string; error?: string; description?: string; client?: Json; redirect?: string; params: Record<string, string> };
@@ -4769,6 +4822,15 @@ async function checkAuthorize(ctx: TenantContext, q: Record<string, string>, ip:
 	const chat = resource === u.mcp && (await visitorPolicy(ctx)) !== "off";
 	const supported = [M.SCOPE, ...(chat ? [V.CHAT_SCOPE] : []), "offline_access"];
 	const scopes = (params.scope || "").split(/\s+/).filter(Boolean);
+	// A client that always signs is a personal agent acting for one of its users: it gets the visitor chat and never the inbox.
+	if (keyOnly(client)) {
+		if (resource !== u.mcp) return fail("invalid_target", `resource must be ${u.mcp}`);
+		if (!chat) return fail("unauthorized_client", "this agent doesn't take messages from visitors");
+		// it may ask for any scope listed in the metadata, and is granted the one it can have
+		if (!scopes.includes(V.CHAT_SCOPE) || scopes.some((s) => s !== "a2a" && !supported.includes(s))) return fail("invalid_scope", `supported scope: ${V.CHAT_SCOPE}`);
+		params.scope = V.CHAT_SCOPE;
+		return { client, redirect, params };
+	}
 	if (scopes.some((s) => !supported.includes(s))) return fail("invalid_scope", `supported scopes: ${supported.join(" ")}`);
 	// The least access that was asked for. The inbox is never a default at /mcp: every visitor of one app shares its client id.
 	params.scope = chat && (scopes.includes(V.CHAT_SCOPE) || !scopes.includes(M.SCOPE)) ? V.CHAT_SCOPE : M.SCOPE;
@@ -4900,13 +4962,16 @@ async function authorizePage(req: Request, ctx: TenantContext, url: URL, head = 
 /** The same connection, asking for the owner's inbox. */
 const ownerSignInUrl = (ctx: TenantContext, params: Record<string, string>) => `${oauthUrls(ctx).authorize}?${new URLSearchParams({ ...params, scope: M.SCOPE })}`;
 
+/** The owner's way to their inbox, or, for a personal agent, which can't open it, a warning about links from someone else. */
+const visitorPageLinks = (ctx: TenantContext, c: AuthzCheck) => keyOnly(c.client) ? { personalAgent: true } : { ownerUrl: ownerSignInUrl(ctx, c.params) };
+
 /** The chat half of /oauth/authorize. Signing in only names the visitor; whether they may write is the owner's policy. */
 async function visitorAuthorize(req: Request, ctx: TenantContext, url: URL, c: AuthzCheck, o: { ip: string; form: Record<string, string>; csrf: string; fresh: boolean; page: (status: number, body: string, formOrigins?: string[]) => Response }): Promise<Response> {
 	const u = oauthUrls(ctx), policy = await visitorPolicy(ctx), name = P.cleanText(o.form.visitor_name);
 	const accounts = visitorAccounts(ctx), signedIn = accounts && o.form.decision === "chat" ? o.form.oidc_confirm || "" : "";
 	const show = (status: number, text = "", confirmToken = "") => o.page(status, V.visitorBody({ agentName: ctx.AGENT_NAME || "this agent", person: Person.isPerson(ctx.AGENT_KIND),
 		csrf: o.csrf, clientName: c.client!.client_name || "", clientIdHost: c.client!.cimd ? new URL(c.client!.client_id).host : undefined,
-		redirectUri: c.redirect!, params: c.params, name, approval: policy === "ask", ownerUrl: ownerSignInUrl(ctx, c.params),
+		redirectUri: c.redirect!, params: c.params, name, approval: policy === "ask", ...visitorPageLinks(ctx, c),
 		...(accounts ? { [confirmToken ? "signedInWith" : "signIn"]: O.approvalPolicy(ctx.gates.approvalOidc).label, confirmToken } : {}),
 		...(text ? { notice: { kind: "error" as const, text } } : {}) }), [new URL(c.redirect!).origin, ...(accounts ? oidcFormOrigins(ctx) : [])]);
 	if (req.method === "GET") return show(200);
@@ -4980,7 +5045,7 @@ async function mcpOidcCallback(req: Request, ctx: TenantContext, url: URL, head 
 		if (policy === "off" || c.params.scope !== V.CHAT_SCOPE) return fail(400, "This agent doesn't take messages from visitors any more.", true);
 		return new Response(P.pageShell(`Chat with ${agentName}`, nonce, V.visitorBody({ agentName, person: Person.isPerson(ctx.AGENT_KIND), csrf, clientName: c.client!.client_name || "",
 			clientIdHost: c.client!.cimd ? new URL(c.client!.client_id).host : undefined, redirectUri, params: c.params,
-			name: "", approval: policy === "ask", ownerUrl: ownerSignInUrl(ctx, c.params), ...over })),
+			name: "", approval: policy === "ask", ...visitorPageLinks(ctx, c), ...over })),
 		{ status, headers: openForm([new URL(redirectUri).origin, ...(over.signIn ? oidcFormOrigins(ctx) : [])]) });
 	};
 	const callback = {
@@ -5043,11 +5108,17 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 	const ip = clientIp(req), now = Date.now();
 	if ((await bump(ctx, `tok:ip:${ip || "?"}`, 60)) > P.LIMITS.pollsPerMin) return oauthError("slow_down", "too many token requests from this address", 429, { "retry-after": "60" });
 	if (p.grant_type === "authorization_code") {
-		if (!p.code || !p.client_id || !p.code_verifier) return oauthError("invalid_request", "code, client_id and code_verifier are required");
+		if (!p.code || !(p.client_id || p.client_assertion) || !p.code_verifier) return oauthError("invalid_request", "code, client_id and code_verifier are required");
+		const codeHash = await A.sha256(p.code);
+		const issued: Json = await ctx.DB.prepare("SELECT client_id FROM oauth_codes WHERE code_hash = ? AND expires_ms > ?").bind(codeHash, now).first();
+		const proven = !!issued && await authenticateClient(ctx, issued.client_id, p);
+		if (proven instanceof Response) return proven;
+		// only a checked assertion names the client in place of client_id
+		if (issued && !p.client_id && !proven) return oauthError("invalid_request", "client_id is required");
 		// single use: the row is deleted by whoever reads it first
-		const r: Json = await ctx.DB.prepare("DELETE FROM oauth_codes WHERE code_hash = ? RETURNING *").bind(await A.sha256(p.code)).first();
+		const r: Json = await ctx.DB.prepare("DELETE FROM oauth_codes WHERE code_hash = ? RETURNING *").bind(codeHash).first();
 		if (!r || now >= r.expires_ms) return oauthError("invalid_grant", "unknown, used or expired authorization code");
-		if (r.client_id !== p.client_id) return oauthError("invalid_grant", "the code was issued to another client");
+		if (p.client_id && r.client_id !== p.client_id) return oauthError("invalid_grant", "the code was issued to another client");
 		if ((p.redirect_uri || r.redirect_uri) !== r.redirect_uri) return oauthError("invalid_grant", "redirect_uri doesn't match the authorization request");
 		if (!M.validVerifier(p.code_verifier) || !A.timingSafeEqualStr(await M.s256(p.code_verifier), r.code_challenge)) return oauthError("invalid_grant", "PKCE verification failed");
 		const resource = String(r.resource).replace(/\/$/, "");
@@ -5085,6 +5156,13 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 	const h = await A.sha256(p.refresh_token);
 	const g: Json = await ctx.DB.prepare("SELECT * FROM mcp_grants WHERE refresh_hash = ? AND revoked_at IS NULL AND refresh_expires_ms > ?").bind(h, now).first();
 	if (!g || (p.client_id && p.client_id !== g.client_id)) return oauthError("invalid_grant", "unknown, revoked, rotated or expired refresh token");
+	const proven = await authenticateClient(ctx, g.client_id, p);
+	if (proven instanceof Response) return proven;
+	if (g.scope === V.CHAT_SCOPE && proven) {
+		const mcp = oauthUrls(ctx).mcp;
+		if (p.resource && p.resource.replace(/\/$/, "") !== mcp) return oauthError("invalid_target", `resource must be ${mcp}`);
+		if (p.scope && p.scope.split(/\s+/).some((x) => x && x !== V.CHAT_SCOPE)) return oauthError("invalid_scope", `the refresh token covers only ${V.CHAT_SCOPE}`);
+	}
 	const t = await newGrantTokens();
 	const u = await ctx.DB.prepare("UPDATE mcp_grants SET access_hash = ?, access_expires_ms = ?, refresh_hash = ?, refresh_expires_ms = ? WHERE label = ? AND refresh_hash = ? AND revoked_at IS NULL")
 		.bind(t.accessHash, t.accessExp, t.refreshHash, t.refreshExp, g.label, h).run();
@@ -5092,13 +5170,17 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 	return tokenResponse(t, g.scope);
 }
 
-/** RFC 7009: revoking either token of a grant ends the grant. Always 200. */
+/** RFC 7009: revoking either token of a grant ends the grant. 200 also for an unknown token; a client that signs must sign here too. */
 async function revokeEndpoint(req: Request, ctx: TenantContext): Promise<Response> {
 	let p: Record<string, string> = {};
-	try { p = P.parseParams(await readBody(req, { ...ctx, MAX_BODY: "4096" }), req.headers.get("content-type")); } catch { /* ignore */ }
+	try { p = P.parseParams(await readBody(req, { ...ctx, MAX_BODY: "16384" }), req.headers.get("content-type")); } catch { /* ignore */ }
 	if (p.token) {
+		// a wrong assertion leaves the token in place, and checking it fetches the client's keys
+		if ((await bump(ctx, `rev:ip:${clientIp(req) || "?"}`, 60)) > P.LIMITS.pollsPerMin) return oauthError("slow_down", "too many revocation requests from this address", 429, { "retry-after": "60" });
 		const h = await A.sha256(p.token);
-		const g: Json = await ctx.DB.prepare("SELECT label FROM mcp_grants WHERE (access_hash = ? OR refresh_hash = ?) AND revoked_at IS NULL").bind(h, h).first();
+		const g: Json = await ctx.DB.prepare("SELECT label, client_id FROM mcp_grants WHERE (access_hash = ? OR refresh_hash = ?) AND revoked_at IS NULL").bind(h, h).first();
+		const proven = !!g && await authenticateClient(ctx, g.client_id, p);
+		if (proven instanceof Response) return proven;
 		if (g && await revokeGrant(ctx, g.label)) log("mcp_grant_revoked", { via: "oauth_revoke" });
 	}
 	return new Response(null, { status: 200, headers: noStore });
@@ -6290,6 +6372,9 @@ async function route(req: Request, ctx: TenantContext, ectx: ExecutionContext, h
 		if (mcpOn(ctx)) {
 			if (req.method === "GET" && (path === "/.well-known/oauth-protected-resource/mcp" || path === "/.well-known/oauth-protected-resource/admin/mcp"))
 				return json(await mcpResourceMetadata(ctx, path.endsWith("/admin/mcp")), 200, { "access-control-allow-origin": "*" });
+			if ((req.method === "GET" || req.method === "HEAD") && path === "/.well-known/poppy.json") return await poppyJson(ctx);
+			if (req.method === "GET" && path === "/.well-known/oauth-protected-resource" && !pairingOn(ctx) && (await visitorPolicy(ctx)) !== "off")
+				return json(protectedResourceMetadata(ctx), 200, { "access-control-allow-origin": "*" });
 			if (req.method === "GET" && path === "/.well-known/mcp/server-card.json") return await mcpServerCard(ctx);
 			if (req.method === "GET" && path === "/.well-known/oauth-authorization-server") return json(await oauthMetadata(ctx), 200, { "access-control-allow-origin": "*" });
 			if (req.method === "POST" && path === "/oauth/register") return await registerClient(req, ctx);

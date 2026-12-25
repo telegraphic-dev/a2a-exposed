@@ -24,6 +24,15 @@ With a client that supports [MCP Tasks](#durable-inbound-observation), `send` re
 
 While visitor chat is on, `/index.md`, `/llms.txt`, `/auth.md` and the public web page say that people can add `/mcp` to their app. The MCP server card, the AI catalog and the API catalog describe it for software. The agent card lists an optional extension, `https://a2a.exposed/ext/chat/v1`, with the address in `params.url` and `params.transport: "streamable-http"`. It is not an A2A interface: agents keep pairing and using the card's `supportedInterfaces`. With visitor chat off, none of them offers chat.
 
+### Personal agents
+
+A personal agent that speaks the [Personal Agent Protocol](https://personalagentprotocol.org) 1.0 ("Poppy") can sign its user in and use the same chat. There is nothing to set up: `GET /.well-known/poppy.json` describes the sign-in and `/mcp` while visitor chat is on, and is 404 while it is off.
+
+- The user signs in in their browser, like any visitor. There are no messages without sign-in.
+- The agent must prove who it is with a key published on its own domain. See [clients that sign](#clients-that-sign).
+- It gets the `chat` scope only. It can't ask for the inbox, and device-flow pairing refuses it.
+- It uses the two MCP tools above. Poppy's own conversations, signed-out sessions, website sign-in and feedback are not offered, and `poppy.json` doesn't list them.
+
 ### Reply notifications
 
 An app that supports [MCP Events](https://developers.openai.com/plugins/build/mcp-events), such as ChatGPT, can ask to be told when the agent answers instead of checking. `/mcp` offers one event, `reply.received`, with webhook delivery. It is sent when the agent answers, asks the visitor a question, or closes the conversation, and carries the conversation id, the status and up to 4,000 characters of the reply. `check_reply` has the whole text.
@@ -365,6 +374,18 @@ Two ways:
 - **Dynamic client registration** at `POST /oauth/register`. Deprecated in MCP, kept for older clients. Public clients only. Redirects are https or loopback. Registration is rate limited and capped.
 
 A metadata document is fetched only from a public https URL that has a path. Private, loopback, and Tailnet hosts are refused, and so is the Worker itself. DNS records (A and AAAA) are checked over DNS-over-HTTPS just before the fetch and must all be public addresses. A DNS error refuses the client. The Worker then connects to that checked address with TLS verified for the client's host name, so a later DNS answer cannot move the request. Workers sockets cannot open Cloudflare addresses, so a document served only from Cloudflare (many CDN-hosted clients) cannot be fetched over the pinned socket. With an [egress relay](egress-relay.md) configured, that refusal is retried once through the relay, pinned to the checked address. Otherwise, with `EGRESS_CLOUDFLARE_EDGE=1`, it is retried once with the platform fetch under the same limits; see [security](security.md). Redirects are not followed. No credentials are sent. Timeout 5 seconds, body limit 5 KB, at most 30 lookups per hour per IP. The document must name exactly its own URL as `client_id`, list 1 to 32 redirect URIs, and use no client secret. Valid documents are cached per their `Cache-Control` (1 minute to 1 day, default 1 hour). Errors are not cached. A fetch failure is reported to the client without status details (those go to the Worker log). A response is used only when it is a valid document naming its own URL.
+
+### Clients that sign
+
+A metadata document can ask for signed requests (`token_endpoint_auth_method: private_key_jwt`). The client then sends `client_assertion_type` (`urn:ietf:params:oauth:client-assertion-type:jwt-bearer`) and a `client_assertion` with every code exchange, refresh and revocation. A copied code or refresh token is no use to anyone else. An access token still works for whoever holds it until it expires or is revoked, so keep it secret.
+
+- `jwks_uri` must be on the `client_id`'s host, and the redirect URIs on that host or loopback. The key set is fetched with the same protections as the document, up to 32 KB, and is not cached.
+- `ES256`, `PS384` and `RS256` signatures are accepted. `iss` and `sub` are the `client_id`. `aud` is this Worker's issuer as a single string: `https://<your Worker URL>`, without a trailing slash.
+- `iat`, `exp` and a unique `jti` are required. `exp` is at most 5 minutes after `iat`. Each assertion works once.
+- A refused assertion gets `invalid_client` and doesn't use up the code or refresh token. If the keys can't be fetched, the answer is `temporarily_unavailable`.
+- A client that must sign is treated as a [personal agent](#personal-agents): chat only.
+
+A document that lists both `none` and `private_key_jwt` in `token_endpoint_auth_methods_supported`, as ChatGPT's does, may connect either way and is an ordinary MCP app. An assertion it sends is still checked. In its `RS256` assertions, `aud` may also be the token endpoint.
 
 ## Authorization
 

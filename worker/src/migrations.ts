@@ -1,3 +1,4 @@
+import m0033 from "../migrations/0033_client_keys.sql?raw";
 import m0032 from "../migrations/0032_visitor_events.sql?raw";
 import m0031 from "../migrations/0031_visitor_accounts.sql?raw";
 import m0030 from "../migrations/0030_mcp_visitors.sql?raw";
@@ -67,4 +68,5 @@ export const MIGRATIONS: Migration[] = [
 	{ name: "0030_mcp_visitors.sql", sql: m0030 },
 	{ name: "0031_visitor_accounts.sql", sql: m0031 },
 	{ name: "0032_visitor_events.sql", sql: m0032 },
+	{ name: "0033_client_keys.sql", sql: m0033 },
 ];

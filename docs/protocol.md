@@ -77,7 +77,7 @@ A web page on another origin can pair and talk to a self-hosted agent. A `POST` 
 | Metadata | `/.well-known/oauth-authorization-server` (RFC 8414) |
 | Protected resource | `/.well-known/oauth-protected-resource` |
 
-MCP adds `/oauth/authorize`, `/oauth/register`, `/oauth/revoke`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-protected-resource/admin/mcp`, and the server card at `/.well-known/mcp/server-card.json`. See [MCP](mcp.md).
+MCP adds `/oauth/authorize`, `/oauth/register`, `/oauth/revoke`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-protected-resource/admin/mcp`, and the server card at `/.well-known/mcp/server-card.json`. While visitor chat is on, `/.well-known/poppy.json` describes sign-in for [personal agents](mcp.md#personal-agents). See [MCP](mcp.md).
 
 The AS metadata `service_documentation` and the root protected-resource `resource_documentation` link the connect playbook at `<docs origin>/.well-known/agent-skills/a2a-exposed/references/connect.md`. The `/mcp` protected-resource metadata links `<docs origin>/docs/hosted-mcp`. The docs origin is `DISCOVERY_DOCS_ORIGIN`, by default `https://a2a.exposed`. An A2A call without a valid token gets 401. When pairing is on, its `error.data.pairing` has the device flow endpoints, the `cli` command, `docs` (the connect playbook) and `exposeYourself` (the setup skill).
 
