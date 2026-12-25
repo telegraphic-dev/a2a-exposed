@@ -4768,18 +4768,18 @@ async function resolveClient(ctx: TenantContext, id: string, ip?: string, head =
 /** This client must sign: its metadata document doesn't allow going without. */
 const keyOnly = (client: Json | null | undefined) => client?.auth_method === "private_key_jwt";
 
-/** Authenticate the client of a code or a grant at the token and revocation endpoints. Null when it may go on: a public
- *  client, or a valid assertion signed by a key on the client's own domain. A code or refresh token of a client that signs
+/** Authenticate the client of a code or a grant at the token and revocation endpoints. False for a public client that
+ *  may go on unproven, true for a valid assertion signed by a key on the client's own domain. A code or refresh token of a client that signs
  *  is worthless to anyone else. Call it only after the code or token was found, so strangers can't cause key lookups. */
-async function clientAuthProblem(ctx: TenantContext, clientId: string, p: Record<string, string>): Promise<Response | null> {
+async function authenticateClient(ctx: TenantContext, clientId: string, p: Record<string, string>): Promise<Response | boolean> {
 	const refuse = (why: string) => {
 		log("client_auth_failed", { host: new URL(clientId).host, reason: why });
 		return oauthError("invalid_client", `the client assertion was refused: ${why}`, 401);
 	};
-	if (!/^https:\/\//i.test(clientId)) return null;
+	if (!/^https:\/\//i.test(clientId)) return false;
 	let client: Json = await ctx.DB.prepare("SELECT * FROM oauth_client_metadata WHERE client_id = ?").bind(clientId).first();
-	if (!client?.auth_method) return null;
-	if (client.auth_method === "either" && !p.client_assertion) return null;
+	if (!client?.auth_method) return false;
+	if (client.auth_method === "either" && !p.client_assertion) return false;
 	if (p.client_assertion_type !== CA.ASSERTION_TYPE || !p.client_assertion) return refuse("client_assertion and client_assertion_type are required");
 	const u = oauthUrls(ctx), now = Date.now();
 	const a = CA.readAssertion(p.client_assertion, { clientId, issuer: u.issuer, ...(client.auth_method === "either" ? { tokenUrl: u.token } : {}), nowS: now / 1000 });
@@ -4794,7 +4794,7 @@ async function clientAuthProblem(ctx: TenantContext, clientId: string, p: Record
 	await ctx.DB.prepare("DELETE FROM pairing_rate WHERE expires_ms < ?").bind(now).run();
 	const used = await ctx.DB.prepare("INSERT INTO pairing_rate (key, window_start, count, expires_ms) VALUES (?, 0, 1, ?) ON CONFLICT(key, window_start) DO NOTHING")
 		.bind(`jti:${await A.sha256(`${clientId}\0${a.jti}`)}`, Math.ceil(a.exp * 1000)).run();
-	return used.meta.changes === 1 ? null : refuse("already used");
+	return used.meta.changes === 1 ? true : refuse("already used");
 }
 
 type AuthzCheck = { fatal?: string; error?: string; description?: string; client?: Json; redirect?: string; params: Record<string, string> };
@@ -5111,8 +5111,10 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 		if (!p.code || !(p.client_id || p.client_assertion) || !p.code_verifier) return oauthError("invalid_request", "code, client_id and code_verifier are required");
 		const codeHash = await A.sha256(p.code);
 		const issued: Json = await ctx.DB.prepare("SELECT client_id FROM oauth_codes WHERE code_hash = ? AND expires_ms > ?").bind(codeHash, now).first();
-		const denied = issued && await clientAuthProblem(ctx, issued.client_id, p);
-		if (denied) return denied;
+		const proven = !!issued && await authenticateClient(ctx, issued.client_id, p);
+		if (proven instanceof Response) return proven;
+		// only a checked assertion names the client in place of client_id
+		if (issued && !p.client_id && !proven) return oauthError("invalid_request", "client_id is required");
 		// single use: the row is deleted by whoever reads it first
 		const r: Json = await ctx.DB.prepare("DELETE FROM oauth_codes WHERE code_hash = ? RETURNING *").bind(codeHash).first();
 		if (!r || now >= r.expires_ms) return oauthError("invalid_grant", "unknown, used or expired authorization code");
@@ -5154,9 +5156,9 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 	const h = await A.sha256(p.refresh_token);
 	const g: Json = await ctx.DB.prepare("SELECT * FROM mcp_grants WHERE refresh_hash = ? AND revoked_at IS NULL AND refresh_expires_ms > ?").bind(h, now).first();
 	if (!g || (p.client_id && p.client_id !== g.client_id)) return oauthError("invalid_grant", "unknown, revoked, rotated or expired refresh token");
-	const denied = await clientAuthProblem(ctx, g.client_id, p);
-	if (denied) return denied;
-	if (g.scope === V.CHAT_SCOPE && p.client_assertion) {
+	const proven = await authenticateClient(ctx, g.client_id, p);
+	if (proven instanceof Response) return proven;
+	if (g.scope === V.CHAT_SCOPE && proven) {
 		const mcp = oauthUrls(ctx).mcp;
 		if (p.resource && p.resource.replace(/\/$/, "") !== mcp) return oauthError("invalid_target", `resource must be ${mcp}`);
 		if (p.scope && p.scope.split(/\s+/).some((x) => x && x !== V.CHAT_SCOPE)) return oauthError("invalid_scope", `the refresh token covers only ${V.CHAT_SCOPE}`);
@@ -5177,8 +5179,8 @@ async function revokeEndpoint(req: Request, ctx: TenantContext): Promise<Respons
 		if ((await bump(ctx, `rev:ip:${clientIp(req) || "?"}`, 60)) > P.LIMITS.pollsPerMin) return oauthError("slow_down", "too many revocation requests from this address", 429, { "retry-after": "60" });
 		const h = await A.sha256(p.token);
 		const g: Json = await ctx.DB.prepare("SELECT label, client_id FROM mcp_grants WHERE (access_hash = ? OR refresh_hash = ?) AND revoked_at IS NULL").bind(h, h).first();
-		const denied = g && await clientAuthProblem(ctx, g.client_id, p);
-		if (denied) return denied;
+		const proven = !!g && await authenticateClient(ctx, g.client_id, p);
+		if (proven instanceof Response) return proven;
 		if (g && await revokeGrant(ctx, g.label)) log("mcp_grant_revoked", { via: "oauth_revoke" });
 	}
 	return new Response(null, { status: 200, headers: noStore });

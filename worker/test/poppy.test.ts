@@ -227,3 +227,13 @@ test("an app that may sign (ChatGPT's document) connects either way, and a sent 
 	assert.equal(tok.status, 200, tok.text);
 	assert.equal((await s.token({ grant_type: "refresh_token", refresh_token: tok.data.refresh_token, client_id: CLIENT })).status, 200);
 });
+
+test("client_id may be left out only when a checked assertion names the client", async (t) => {
+	const s = setup(t), { client_id: _, ...form } = await s.signIn();
+	assert.equal((await s.token({ ...form, ...signed() })).status, 200);
+	const open = setup(t, {}, { ...DOC, token_endpoint_auth_method: "none" });
+	const pub = await open.signIn(), { client_id: __, ...bare } = pub;
+	const r = await open.token({ ...bare, ...signed("junk") });
+	assert.deepEqual([r.status, r.data.error], [400, "invalid_request"]);
+	assert.equal((await open.token(pub)).status, 200, "the code is still good");
+});
