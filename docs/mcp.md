@@ -377,7 +377,7 @@ A metadata document is fetched only from a public https URL that has a path. Pri
 
 ### Clients that sign
 
-A metadata document can ask for signed requests (`token_endpoint_auth_method: private_key_jwt`). The client then sends `client_assertion_type` (`urn:ietf:params:oauth:client-assertion-type:jwt-bearer`) and a `client_assertion` with every code exchange, refresh and revocation. A copied code or token is no use to anyone else.
+A metadata document can ask for signed requests (`token_endpoint_auth_method: private_key_jwt`). The client then sends `client_assertion_type` (`urn:ietf:params:oauth:client-assertion-type:jwt-bearer`) and a `client_assertion` with every code exchange, refresh and revocation. A copied code or refresh token is no use to anyone else. An access token still works for whoever holds it until it expires or is revoked, so keep it secret.
 
 - `jwks_uri` must be on the `client_id`'s host, and the redirect URIs on that host or loopback. The key set is fetched with the same protections as the document, up to 32 KB, and is not cached.
 - `ES256`, `PS384` and `RS256` signatures are accepted. `iss` and `sub` are the `client_id`. `aud` is this Worker's issuer as a single string: `https://<your Worker URL>`, without a trailing slash.

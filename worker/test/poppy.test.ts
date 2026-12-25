@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import worker from "../src/index.ts";
 import * as CA from "../src/client-auth.ts";
 import * as M from "../src/mcp.ts";
+import * as P from "../src/pairing.ts";
 import { d1 } from "./d1.ts";
 import { dohAnswer } from "./doh.ts";
 
@@ -164,6 +165,16 @@ test("strangers can't make the server fetch keys, and unreachable keys are a tem
 	assert.equal((await s.token({ ...form, ...signed(assertion({}, { header: { kid: undefined } })) })).status, 401, "a published private key is not used");
 	s.served["/jwks.json"] = JWKS;
 	assert.equal((await s.token({ ...form, ...signed() })).status, 200, "the code is still good");
+});
+
+test("revocation attempts are limited, so a wrong signature can't be used to fetch keys over and over", async (t) => {
+	const s = setup(t), tok = await s.token({ ...await s.signIn(), ...signed() });
+	const wrong = signed(assertion({}, { key: crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey }));
+	const before = s.fetched.length, statuses = new Set<number>();
+	for (let i = 0; i < P.LIMITS.pollsPerMin * 2 + 2; i++) statuses.add((await s.call("POST", "/oauth/revoke", { form: { token: tok.data.refresh_token, ...wrong } })).status);
+	assert.deepEqual([...statuses], [401, 429]);
+	assert.ok(s.fetched.length - before <= P.LIMITS.pollsPerMin * 2);
+	assert.equal(await s.ping(tok.data.access_token), 200, "still connected");
 });
 
 test("a moved key set is found again when the cached document has expired", async (t) => {

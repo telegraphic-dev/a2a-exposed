@@ -4769,8 +4769,8 @@ async function resolveClient(ctx: TenantContext, id: string, ip?: string, head =
 const keyOnly = (client: Json | null | undefined) => client?.auth_method === "private_key_jwt";
 
 /** Authenticate the client of a code or a grant at the token and revocation endpoints. Null when it may go on: a public
- *  client, or a valid assertion signed by a key on the client's own domain. A code or token of a client that signs is
- *  worthless to anyone else. Call it only after the code or token was found, so strangers can't cause key lookups. */
+ *  client, or a valid assertion signed by a key on the client's own domain. A code or refresh token of a client that signs
+ *  is worthless to anyone else. Call it only after the code or token was found, so strangers can't cause key lookups. */
 async function clientAuthProblem(ctx: TenantContext, clientId: string, p: Record<string, string>): Promise<Response | null> {
 	const refuse = (why: string) => {
 		log("client_auth_failed", { host: new URL(clientId).host, reason: why });
@@ -5173,6 +5173,8 @@ async function revokeEndpoint(req: Request, ctx: TenantContext): Promise<Respons
 	let p: Record<string, string> = {};
 	try { p = P.parseParams(await readBody(req, { ...ctx, MAX_BODY: "16384" }), req.headers.get("content-type")); } catch { /* ignore */ }
 	if (p.token) {
+		// a wrong assertion leaves the token in place, and checking it fetches the client's keys
+		if ((await bump(ctx, `rev:ip:${clientIp(req) || "?"}`, 60)) > P.LIMITS.pollsPerMin) return oauthError("slow_down", "too many revocation requests from this address", 429, { "retry-after": "60" });
 		const h = await A.sha256(p.token);
 		const g: Json = await ctx.DB.prepare("SELECT label, client_id FROM mcp_grants WHERE (access_hash = ? OR refresh_hash = ?) AND revoked_at IS NULL").bind(h, h).first();
 		const denied = g && await clientAuthProblem(ctx, g.client_id, p);
