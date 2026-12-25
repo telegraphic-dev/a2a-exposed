@@ -1,0 +1,16 @@
+worker/src/theme.ts
+  h_bde3a12a8163e7 12
+worker/test/mcp-visitor.test.ts
+  h_bde3a12a8163e7 9,208-211
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "42b8580a67750d31257e875b72da0ee21ff7c17b",
+  "prompts": {},
+  "humans": {
+    "h_bde3a12a8163e7": {
+      "author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
