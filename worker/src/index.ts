@@ -4596,7 +4596,7 @@ async function registerClient(req: Request, ctx: TenantContext): Promise<Respons
 	const n2: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM oauth_clients").first();
 	if ((n2?.n ?? 0) >= M.LIMITS.maxClients) return oauthError("temporarily_unavailable", "too many registered clients; try again in an hour", 503);
 	const clientId = A.randomToken("mcpc_").slice(0, 40);
-	const name = P.cleanText(b.client_name) || "";
+	const name = P.cleanName(b.client_name) || "";
 	await ctx.DB.prepare("INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, created_ms, ip) VALUES (?, ?, ?, ?, ?)")
 		.bind(clientId, name || null, JSON.stringify(uris), now, ip || null).run();
 	log("mcp_client_registered", { ip, clientName: name });
@@ -4754,7 +4754,7 @@ async function resolveClient(ctx: TenantContext, id: string, ip?: string, head =
 	if (got.error !== undefined) return { error: got.error };
 	const v = M.cimdDocument(id, got.doc);
 	if (typeof v === "string") { log("mcp_cimd_failed", { host: new URL(id).host, reason: v }); return { error: `The client's metadata document was refused: ${v}.` }; }
-	const name = P.cleanText(v.client_name) || "";
+	const name = P.cleanName(v.client_name) || "";
 	const row = { client_id: id, client_name: name || null, redirect_uris_json: JSON.stringify(v.redirect_uris), fetched_ms: now, auth_method: v.auth_method, jwks_uri: v.jwks_uri };
 	const ttl = cimdTtlS(got.cacheControl);
 	// keep a record even for no-store documents (expires now) so the token step can name the grant; it is never served from cache
@@ -5108,7 +5108,7 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 	const ip = clientIp(req), now = Date.now();
 	if ((await bump(ctx, `tok:ip:${ip || "?"}`, 60)) > P.LIMITS.pollsPerMin) return oauthError("slow_down", "too many token requests from this address", 429, { "retry-after": "60" });
 	if (p.grant_type === "authorization_code") {
-		if (!p.code || !(p.client_id || p.client_assertion) || !p.code_verifier) return oauthError("invalid_request", "code, client_id and code_verifier are required");
+		if (!p.code || !(p.client_id || p.client_assertion) || !p.code_verifier) return oauthError("invalid_request", "code, code_verifier and client_id (or a signed client_assertion) are required");
 		const codeHash = await A.sha256(p.code);
 		const issued: Json = await ctx.DB.prepare("SELECT client_id FROM oauth_codes WHERE code_hash = ? AND expires_ms > ?").bind(codeHash, now).first();
 		const proven = !!issued && await authenticateClient(ctx, issued.client_id, p);

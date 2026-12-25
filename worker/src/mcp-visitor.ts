@@ -111,7 +111,8 @@ export type VisitorPageModel = {
 	notice?: { kind: "error"; text: string };
 };
 
-/** The sign-in page for a visitor (no scripts; same frame as /device). It asks for a name and grants chat only. */
+/** The sign-in page for a visitor (no scripts; same frame as /device). It asks for a name and grants chat only.
+ * With a warning on the page the name field is not autofocused: that would scroll the warning off a small screen. */
 export function visitorBody(m: VisitorPageModel): string {
 	let host = m.redirectUri;
 	try { host = new URL(m.redirectUri).host; } catch { /* shown as is */ }
@@ -121,13 +122,13 @@ export function visitorBody(m: VisitorPageModel): string {
 		? `<p class="n error">This app returns to a program on the computer you're using (${esc(host)}). Continue only if you just started this connection yourself.</p>` : "";
 	const idRow = m.clientIdHost ? `<tr><th>App identity published at</th><td>${esc(m.clientIdHost)}</td></tr>` : "";
 	return `${m.notice ? `<p class="n error" role="alert">${esc(m.notice.text)}</p>` : ""}<p>Connect this app to send messages to <b>${agent}</b>${m.person ? ", who answers in person" : ""}.</p>
-<table><tr><th>App (as it calls itself)</th><td>${esc(m.clientName || "(no name given)")}</td></tr>${idRow}<tr><th>Returns to</th><td>${esc(host)}</td></tr></table>${loop}${m.personalAgent && !loop ? `<p class="w">Continue only if you just asked ${m.clientName ? esc(m.clientName) : "this app"} to connect. Don't continue if someone sent you this link.</p>` : ""}
+<table><tr><th>App (as it calls itself)</th><td>${esc(m.clientName || "(no name given)")}</td></tr>${idRow}<tr><th>Returns to</th><td>${esc(host)}</td></tr></table>${loop}${m.personalAgent && !loop ? `<p class="n error">Continue only if you just asked ${m.clientName ? esc(m.clientName) : "this app"} to connect. Don't continue if someone sent you this link.</p>` : ""}
 <ul><li>The app can send messages to ${agent} and read the replies. It can't see anyone else's messages.</li>
 <li>${m.approval ? `The owner of ${agent} sees your name and approves you once. Nothing is sent before that.` : `The owner of ${agent} sees your name and can remove you at any time.`}</li>
 <li>The owner can also see your network (IP) address and country.</li>
 ${m.signIn || m.confirmToken ? "<li>You choose the name to share. Your email and account ID are not shared with the owner or the app.</li>\n" : ""}<li>Messages are not end-to-end encrypted: the app and this server can read them.</li></ul>
 <form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="${esc(m.csrf)}">${hidden}${m.confirmToken ? `<input type="hidden" name="oidc_confirm" value="${esc(m.confirmToken)}">` : ""}
-${m.signIn ? `<div class="b"><button name="decision" value="signin" type="submit">Continue with ${esc(m.signIn)}</button><button name="decision" value="deny" type="submit" class="d">Cancel</button></div></form>` : `${m.signedInWith ? `<p>You're signed in with ${esc(m.signedInWith)}.</p>` : ""}<label for="vn">Your name</label><input id="vn" name="visitor_name" value="${esc(m.name)}" autocomplete="name" required maxlength="64" autofocus>
+${m.signIn ? `<div class="b"><button name="decision" value="signin" type="submit">Continue with ${esc(m.signIn)}</button><button name="decision" value="deny" type="submit" class="d">Cancel</button></div></form>` : `${m.signedInWith ? `<p>You're signed in with ${esc(m.signedInWith)}.</p>` : ""}<label for="vn">Your name</label><input id="vn" name="visitor_name" value="${esc(m.name)}" autocomplete="name" required maxlength="64"${loop || m.personalAgent ? "" : " autofocus"}>
 <div class="b"><button name="decision" value="chat" type="submit">Continue</button><button name="decision" value="deny" type="submit" class="d" formnovalidate>Cancel</button></div></form>`}${m.ownerUrl ? `
 <p class="w">Is this your own agent? <a href="${esc(m.ownerUrl)}">Open my inbox instead</a>.</p>` : ""}`;
 }

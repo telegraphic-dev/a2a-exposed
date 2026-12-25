@@ -193,7 +193,8 @@ test("a personal agent gets the chat and never the inbox", async (t) => {
 	assert.match(page.text, /name="visitor_name"/);
 	assert.match(page.text, /name="scope" value="chat"/);
 	assert.doesNotMatch(page.text, /Open my inbox/);
-	assert.match(page.text, /Continue only if you just asked Personal Agent to connect/);
+	assert.match(page.text, /<p class="n error">Continue only if you just asked Personal Agent to connect/);
+	assert.doesNotMatch(page.text, /autofocus/, "focusing the name field would scroll the warning off a small screen");
 	for (const [o, error] of [[{ scope: "inbox" }, "invalid_scope"], [{ scope: "" }, "invalid_scope"], [{ scope: "chat other" }, "invalid_scope"], [{ resource: `${BASE}/admin/mcp` }, "invalid_target"]] as [Record<string, string>, string][]) {
 		const r = await s.authorize(o);
 		assert.equal(r.status, 400);
@@ -230,6 +231,9 @@ test("an app that may sign (ChatGPT's document) connects either way, and a sent 
 
 test("client_id may be left out only when a checked assertion names the client", async (t) => {
 	const s = setup(t), { client_id: _, ...form } = await s.signIn();
+	const missing = await s.token(form);
+	assert.deepEqual([missing.status, missing.data.error], [400, "invalid_request"]);
+	assert.match(missing.data.error_description, /client_assertion/, "an agent that meant to sign learns the assertion is missing");
 	assert.equal((await s.token({ ...form, ...signed() })).status, 200);
 	const open = setup(t, {}, { ...DOC, token_endpoint_auth_method: "none" });
 	const pub = await open.signIn(), { client_id: __, ...bare } = pub;

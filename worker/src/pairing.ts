@@ -97,6 +97,13 @@ export function cleanText(v: unknown, max = 64): string {
 	if (typeof v !== "string") return "";
 	return v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 }
+/** A display name in at most `max` characters: cut at a word when one is near, and marked with an ellipsis when cut. */
+export function cleanName(v: unknown, max = 64): string {
+	const full = cleanText(v, Number.MAX_SAFE_INTEGER);
+	if (full.length <= max) return full;
+	const cut = full.slice(0, max - 1).replace(/[\ud800-\udbff]$/, ""), word = full[cut.length] === " " ? cut.length : cut.lastIndexOf(" ");
+	return (word > cut.length / 2 ? cut.slice(0, word) : cut).replace(/[\s.,;:!?(–—-]+$/, "") + "…";
+}
 /** agent_card_url: an https URL without credentials, at most 300 chars; "" otherwise. */
 export function cleanCardUrl(v: unknown): string {
 	if (typeof v !== "string" || !v || v.length > 300) return "";
