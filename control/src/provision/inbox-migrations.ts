@@ -1,3 +1,4 @@
+import m0034 from "../../../worker/migrations/0034_poppy_conversations.sql?raw";
 import m0033 from "../../../worker/migrations/0033_client_keys.sql?raw";
 import m0032 from "../../../worker/migrations/0032_visitor_events.sql?raw";
 import m0031 from "../../../worker/migrations/0031_visitor_accounts.sql?raw";
@@ -72,4 +73,5 @@ export const INBOX_MIGRATIONS: InboxMigration[] = [
 	{ name: "0031_visitor_accounts.sql", sql: m0031 },
 	{ name: "0032_visitor_events.sql", sql: m0032 },
 	{ name: "0033_client_keys.sql", sql: m0033 },
+	{ name: "0034_poppy_conversations.sql", sql: m0034 },
 ];

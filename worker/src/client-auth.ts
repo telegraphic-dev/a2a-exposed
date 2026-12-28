@@ -17,14 +17,18 @@ const ALGORITHMS = {
 } as const;
 
 type Fields = Record<string, unknown>;
-export type Assertion = { alg: keyof typeof ALGORITHMS; kid?: string; jti: string; exp: number; signed: string; signature: Uint8Array };
+/** What a signature check needs. */
+export type Signed = { alg: keyof typeof ALGORITHMS; kid?: string; signed: string; signature: Uint8Array };
+export type Assertion = Signed & { jti: string; exp: number };
 
-function bytes(part: string): Uint8Array {
+/** Decode one base64url part of a JWT. */
+export function bytes(part: string): Uint8Array {
 	if (!/^[A-Za-z0-9_-]+$/.test(part)) throw new Error("not base64url");
 	return Uint8Array.from(atob(part.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 }
 
-function fields(part: string): Fields {
+/** One JSON object of a JWT. Throws on anything else. */
+export function fields(part: string): Fields {
 	const v: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes(part)));
 	if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("not an object");
 	return v as Fields;
@@ -56,7 +60,7 @@ export function readAssertion(jwt: string, o: { clientId: string; issuer: string
 }
 
 /** The public keys of a key set that could have made this signature. A set that holds private material is not used. */
-function candidates(jwks: unknown, a: Assertion): JsonWebKey[] {
+function candidates(jwks: unknown, a: Signed): JsonWebKey[] {
 	const keys = (jwks as { keys?: unknown } | null)?.keys;
 	if (!Array.isArray(keys) || keys.length > MAX_KEYS) return [];
 	return keys.filter((k) => k && typeof k === "object" && !("d" in k) && !("k" in k) && k.kty === ALGORITHMS[a.alg].kty
@@ -65,7 +69,7 @@ function candidates(jwks: unknown, a: Assertion): JsonWebKey[] {
 }
 
 /** True when one of the client's published keys made the signature. */
-export async function verifyAssertion(a: Assertion, jwks: unknown): Promise<boolean> {
+export async function verifyAssertion(a: Signed, jwks: unknown): Promise<boolean> {
 	const algorithm = ALGORITHMS[a.alg], data = new TextEncoder().encode(a.signed);
 	for (const k of candidates(jwks, a)) {
 		try {
