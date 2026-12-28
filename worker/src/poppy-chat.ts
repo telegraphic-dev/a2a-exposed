@@ -45,8 +45,9 @@ export type Host = {
 	visitor: string;
 	/** The inbox peer of this visitor, or why the owner has to approve them first. Throws ChatError when they may not write or read. */
 	peer(sending: boolean): Promise<{ label: string } | { waiting: string }>;
-	/** Store a message in the inbox and return its conversation there. The same message id is stored once. */
-	deliver(text: string, messageId: string, contextId: string | null): Promise<string>;
+	/** Store a message in the inbox and return its conversation there. The same message id is stored once, and all messages of
+	 *  one conversation go to one inbox conversation, also when the first ones arrive together. */
+	deliver(text: string, messageId: string, conversation: { id: string; context_id: string | null }): Promise<string>;
 	/** Count a request that stores something without delivering it. False when there were too many. */
 	countUndelivered(): Promise<boolean>;
 };
@@ -118,7 +119,7 @@ function stateStmts(h: Host, id: string, handoff: Handoff, responder: string, cl
 const directOf = (h: Host, id: string) => h.db.prepare("SELECT * FROM poppy_conversations WHERE parent_id = ? AND closed = 0").bind(id).first<Conversation>();
 
 /** Bring in what the inbox answered since the last look, and tell whether an answer is still being written. */
-async function sync(h: Host, c: Conversation): Promise<boolean> {
+async function sync(h: Host, c: Conversation, closing = false): Promise<boolean> {
 	if (c.closed) return false;
 	const peer = await h.peer(false);
 	if (!("label" in peer)) return false;
@@ -150,6 +151,7 @@ async function sync(h: Host, c: Conversation): Promise<boolean> {
 		if (c.noticed) await h.db.prepare("UPDATE poppy_conversations SET noticed = 0 WHERE id = ?").bind(c.id).run();
 		return false;
 	}
+	if (closing) return false;
 	if (!h.person && Date.now() < c.delivered_ms + LIMITS.replyMs) return true;
 	// Someone may take hours to answer. `working` covers only a reply being written, so say that it comes later.
 	if (!c.noticed) await h.db.batch([
@@ -202,7 +204,7 @@ async function post(h: Host, c: Conversation, requestId: string, m: Fields, requ
 	if (text.length > V.LIMITS.maxText) throw invalid(`the message is longer than ${V.LIMITS.maxText} characters`);
 	await once(h, request, async (finish) => {
 		let contextId: string | null = null;
-		if (text) contextId = await h.deliver(text, `poppy-${(await A.sha256(`${h.clientId}\0${h.userId}\0${requestId}`)).slice(0, 40)}`, c.context_id);
+		if (text) contextId = await h.deliver(text, `poppy-${(await A.sha256(`${h.clientId}\0${h.userId}\0${requestId}`)).slice(0, 40)}`, c);
 		else await count(h);
 		const now = Date.now();
 		await h.db.batch([
@@ -213,6 +215,8 @@ async function post(h: Host, c: Conversation, requestId: string, m: Fields, requ
 			h.db.prepare(`UPDATE poppy_conversations SET context_json = ?, updated_ms = ?, context_id = COALESCE(?, context_id), delivered_ms = CASE WHEN ? THEN ? ELSE delivered_ms END,
 				awaiting = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE awaiting END WHERE id = ?`)
 				.bind(JSON.stringify(context), now, contextId, contextId ? 1 : 0, now, waiting ? 1 : 0, contextId ? 1 : 0, c.id),
+			// a parent is kept as long as its Direct Conversation is in use
+			h.db.prepare("UPDATE poppy_conversations SET updated_ms = ? WHERE id = ?").bind(now, c.parent_id),
 		]);
 	});
 }
@@ -288,6 +292,7 @@ async function start(h: Host, id: string, body: Fields, hash: string): Promise<s
 
 /** One request to the conversation endpoint. `path` starts with PATH. */
 export async function handle(h: Host, method: string, path: string, query: URLSearchParams, readJson: () => Promise<unknown>): Promise<{ status: number; body: Fields }> {
+	await h.peer(false); // someone the owner removed reads and changes nothing, closed conversations included
 	const [id, ...rest] = path.slice(PATH.length).split("/").slice(1), action = rest.join("/");
 	if (id !== undefined && action === "events") {
 		if (method !== "GET") throw new ChatError(405, "method_not_allowed", "", {}, { allow: "GET" });
@@ -312,6 +317,8 @@ export async function handle(h: Host, method: string, path: string, query: URLSe
 	const request: Request = { id: body.id, conversation: c.id, path, hash };
 	if (action === "close") {
 		const direct = await directOf(h, c.id);
+		// an answer that came since the last read is recorded first: a closed conversation takes no more
+		for (const open of [direct, c]) if (open) await sync(h, open, true);
 		await once(h, request, async (finish) => { await h.db.batch([finish, ...(direct ? closeStmts(h, direct) : []), ...closeStmts(h, c)]); });
 		return await answer(c.id, read);
 	}

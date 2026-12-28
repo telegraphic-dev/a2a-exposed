@@ -7,6 +7,7 @@ import worker from "../src/index.ts";
 import * as CA from "../src/client-auth.ts";
 import * as M from "../src/mcp.ts";
 import * as P from "../src/pairing.ts";
+import * as PoppyChat from "../src/poppy-chat.ts";
 import { d1 } from "./d1.ts";
 import { dohAnswer } from "./doh.ts";
 
@@ -513,4 +514,49 @@ test("a request that was refused or cut off can be sent again with the same id",
 	assert.equal((await s.say("m4", "Later", id)).status, 202);
 	assert.equal(s.inbox().length, 4);
 	assert.equal(texts(await s.read(id)).filter((x: string) => x === "user/agent: Later").length, 1);
+});
+
+test("first messages that arrive together share one inbox conversation", async (t) => {
+	const s = await connected(t);
+	const id = (await s.send("POST", CHAT, { id: "m1", message: { author: { type: "agent" }, context: { locale: "cs" } } })).data.conversation_id;
+	assert.deepEqual((await Promise.all(["m2", "m3"].map((m) => s.say(m, `Text ${m}`, id)))).map((r) => r.status), [202, 202]);
+	const inbox = s.inbox();
+	assert.deepEqual([inbox.length, new Set(inbox.map((m) => m.context)).size], [2, 1]);
+	for (const m of inbox) await s.reply(m.id, `Re ${m.text.slice(0, 7)}`);
+	assert.equal(texts(await s.read(id)).filter((x: string) => x.startsWith("company")).length, 2);
+});
+
+test("closing keeps an answer that wasn't read yet", async (t) => {
+	const s = await connected(t), id = (await s.say("m1", "Hi")).data.conversation_id;
+	const direct = (await s.send("POST", CHAT, { id: "d1", parent_conversation_id: id, message: { author: { type: "human" }, text: "Me" } })).data.conversation_id;
+	const [first, second] = s.inbox();
+	await s.reply(first.id, "Parent answer");
+	await s.reply(second.id, "Direct answer");
+	assert.equal((await s.send("POST", `${CHAT}/${id}/close`, { id: "c1" })).status, 202);
+	for (const [conversation, answer] of [[id, "Parent answer"], [direct, "Direct answer"]]) {
+		const r = await s.read(conversation);
+		assert.deepEqual([r.closed, texts(r).at(-1)], [true, `company/agent: ${answer}`]);
+	}
+});
+
+test("a visitor the owner removed can't read or change even a closed conversation", async (t) => {
+	const s = await connected(t), id = (await s.say("m1", "Hi")).data.conversation_id, open = (await s.say("m2", "Hi")).data.conversation_id;
+	assert.equal((await s.send("POST", `${CHAT}/${id}/close`, { id: "c1" })).status, 202);
+	const label = (s.DB.db.prepare("SELECT label FROM peers WHERE source = 'visitor'").get() as any).label;
+	assert.equal((await s.call("DELETE", `/owner/peers/${label}`, { headers: { authorization: "Bearer owner-secret" } })).status, 200);
+	for (const r of [await s.send("GET", `${CHAT}/${id}/events`), await s.send("POST", `${CHAT}/${open}/handoff`, { id: "h1" }), await s.send("POST", `${CHAT}/${open}/close`, { id: "c2" }),
+		await s.send("POST", `${CHAT}/${open}/messages`, { id: "m3", message: { author: { type: "agent" }, context: { locale: "cs" } } }), await s.say("m1", "Hi")]) assert.ok([401, 403].includes(r.status), r.text);
+});
+
+test("a parent stays while its Direct Conversation is used, and both go when idle", async (t) => {
+	const s = await connected(t), id = (await s.say("m1", "Hi")).data.conversation_id;
+	const direct = (await s.send("POST", CHAT, { id: "d1", parent_conversation_id: id, message: { author: { type: "human" }, text: "Me" } })).data.conversation_id;
+	const age = () => s.DB.db.prepare("UPDATE poppy_conversations SET updated_ms = 1").run();
+	const left = async () => { await s.DB.batch(PoppyChat.forgetStmts(s.DB as any, { idleBefore: 1000 }) as any); return (s.DB.db.prepare("SELECT COUNT(*) AS n FROM poppy_conversations").get() as any).n; };
+	age();
+	assert.equal((await s.say("m2", "More", direct)).status, 202);
+	assert.equal(await left(), 2);
+	age();
+	assert.equal(await left(), 0);
+	assert.equal((s.DB.db.prepare("SELECT (SELECT COUNT(*) FROM poppy_events) + (SELECT COUNT(*) FROM poppy_requests) AS n").get() as any).n, 0);
 });

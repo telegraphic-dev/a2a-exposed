@@ -6072,8 +6072,9 @@ async function runVisitorTool(ctx: TenantContext, ectx: ExecutionContext, name: 
 	return { text: M.toolText(`Sent to ${agent}. The answer comes later: read it with check_reply and this conversationId.`, view), structuredContent: view, taskId: sent.id };
 }
 
-/** Put a visitor's message in the inbox, within the visitor limits. With `messageId`, a repeated send returns the first one. */
-async function sendAsVisitor(ctx: TenantContext, ectx: ExecutionContext, peer: { label: string; hash: string }, policy: V.VisitorPolicy, text: string, wanted?: string, messageId?: string): Promise<{ id: string; contextId: string }> {
+/** Put a visitor's message in the inbox, within the visitor limits. With `messageId`, a repeated send returns the first one.
+ *  `fresh` is the id for a conversation that this message starts. */
+async function sendAsVisitor(ctx: TenantContext, ectx: ExecutionContext, peer: { label: string; hash: string }, policy: V.VisitorPolicy, text: string, wanted?: string, messageId?: string, fresh?: string): Promise<{ id: string; contextId: string }> {
 	const agent = ctx.AGENT_NAME || "the agent";
 	const earlier = messageId ? await messageTaskId(ctx, peer.label, messageId) : null;
 	if (earlier) await sameVisitorText(ctx, earlier, messageId!, text);
@@ -6102,7 +6103,7 @@ async function sendAsVisitor(ctx: TenantContext, ectx: ExecutionContext, peer: {
 	}
 	let sent: Json;
 	try {
-		sent = await rpcSend({ message: { kind: "message", role: "user", messageId: messageId || A.newId(), parts: [{ kind: "text", text }], ...(wanted ? { contextId: wanted } : {}), ...(taskId ? { taskId } : {}) } }, peer.label, "0.3", ctx, ectx, peer.hash, limits.unanswered);
+		sent = await rpcSend({ message: { kind: "message", role: "user", messageId: messageId || A.newId(), parts: [{ kind: "text", text }], ...(wanted || fresh ? { contextId: wanted || fresh } : {}), ...(taskId ? { taskId } : {}) } }, peer.label, "0.3", ctx, ectx, peer.hash, limits.unanswered);
 	} catch (e) {
 		if (e instanceof RpcError) await release();
 		if (e instanceof RpcError && e.message === TOO_MANY_OPEN) throw tooMany();
@@ -6169,11 +6170,12 @@ async function poppyEndpoint(req: Request, ctx: TenantContext, ectx: ExecutionCo
 				try { return await visitorPeer(ctx, ectx, grant, policy, sending); }
 				catch (e) { if (e instanceof ToolError && e.code === "approval_pending") return { waiting: e.message }; throw e; }
 			},
-			deliver: async (text, messageId, contextId) => {
+			deliver: async (text, messageId, c) => {
 				const peer = await visitorPeer(ctx, ectx, grant, policy, true);
 				// a visitor who was removed and approved again starts afresh in the inbox
-				const known = contextId && await visitorConversation(ctx, peer.label, contextId) ? contextId : undefined;
-				return (await sendAsVisitor(ctx, ectx, peer, policy, text, known, messageId)).contextId;
+				const known = c.context_id && await visitorConversation(ctx, peer.label, c.context_id) ? c.context_id : undefined;
+				const fresh = `poppy-${(await A.sha256(`${c.id}\0${peer.hash}`)).slice(0, 40)}`;
+				return (await sendAsVisitor(ctx, ectx, peer, policy, text, known, messageId, fresh)).contextId;
 			},
 			countUndelivered: async () => (await bump(ctx, `poppy:${await A.sha256(account)}`, 3600)) <= PoppyChat.LIMITS.undeliveredPerHour,
 		};
