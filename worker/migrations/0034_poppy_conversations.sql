@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS poppy_requests (
 );
 CREATE INDEX IF NOT EXISTS poppy_requests_conversation ON poppy_requests(conversation_id);
 -- A personal agent gets a token for /mcp and a separate one for the agent's other endpoints. `resource` is the one its
--- sign-in named; NULL or empty covers both.
+-- sign-in named, and empty covers both. NULL is a connection from before this migration: it covers both too, and its default
+-- stays /mcp.
 ALTER TABLE mcp_grants ADD COLUMN service_hash TEXT;
 ALTER TABLE mcp_grants ADD COLUMN service_expires_ms INTEGER;
 ALTER TABLE mcp_grants ADD COLUMN resource TEXT;

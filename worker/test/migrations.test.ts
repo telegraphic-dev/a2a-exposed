@@ -216,3 +216,12 @@ test("pairing trust migration keeps existing peers and pending approvals without
  assert.deepEqual(Object.values(pending), ["approved", null]);
  assert.deepEqual(applyMigrations(db), []);
 });
+
+test("the Poppy migration keeps existing MCP connections, and marks them as older than the two tokens", () => {
+ const db = new DatabaseSync(":memory:");
+ applyMigrations(db, FILES.filter(file => num(file) < 34));
+ db.prepare("INSERT INTO mcp_grants (label, client_id, redirect_host, scope, access_hash, access_expires_ms, refresh_hash, refresh_expires_ms, created_at) VALUES ('mcp-agent', 'https://personal.example.org/agent.json', 'personal.example.org', 'chat', 'access', 1, 'refresh', 2, '2026-01-01')").run();
+ assert.deepEqual(applyMigrations(db), ["0034_poppy_conversations.sql"]);
+ const grant = db.prepare("SELECT access_hash, refresh_hash, service_hash, resource FROM mcp_grants WHERE label = 'mcp-agent'").get()!;
+ assert.deepEqual(Object.values(grant), ["access", "refresh", null, null]);
+});

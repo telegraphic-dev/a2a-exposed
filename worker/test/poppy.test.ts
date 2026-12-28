@@ -560,3 +560,16 @@ test("a parent stays while its Direct Conversation is used, and both go when idl
 	assert.equal(await left(), 0);
 	assert.equal((s.DB.db.prepare("SELECT (SELECT COUNT(*) FROM poppy_events) + (SELECT COUNT(*) FROM poppy_requests) AS n").get() as any).n, 0);
 });
+
+test("a connection from before there were two tokens keeps /mcp as its default", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "open" });
+	let tok = await s.token({ ...await s.signIn({ resource: `${BASE}/mcp` }), ...signed() });
+	s.DB.db.prepare("UPDATE mcp_grants SET resource = NULL").run(); // as migration 0034 leaves it
+	for (let i = 0; i < 2; i++) {
+		tok = await s.token({ grant_type: "refresh_token", refresh_token: tok.data.refresh_token, ...signed() });
+		assert.equal(tok.status, 200, tok.text);
+		assert.equal(await s.ping(tok.data.access_token), 200, "no resource: still for /mcp");
+	}
+	const other = await s.token({ grant_type: "refresh_token", refresh_token: tok.data.refresh_token, resource: BASE, ...signed() });
+	assert.deepEqual([other.status, await s.ping(other.data.access_token), await s.ping(tok.data.access_token)], [200, 401, 200], "it can ask for the other token too");
+});

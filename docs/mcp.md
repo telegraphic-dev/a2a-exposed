@@ -38,7 +38,7 @@ A personal agent that speaks the [Personal Agent Protocol](https://personalagent
 - **Who may write is the same as for any visitor.** The user signs in in their browser, and your `--mcp-visitors` setting, your approval and the [limits](#visitors-of-hosted-agents) apply. A request without sign-in gets a sign-in challenge and nothing is stored.
 - The agent must prove who it is with a key published on its own domain. See [clients that sign](#clients-that-sign). Conversations and the API also check the `Poppy-Session` header, which is signed for each request.
 - It gets the `chat` scope only, never the inbox, and device-flow pairing refuses it. `poppy.json` also describes the other scopes in the shared sign-in metadata, and says that personal agents can't have them or don't need them.
-- It gets separate tokens for `/mcp` and for everything else here. `resource` picks one at `/oauth/token`: `https://<agent>/mcp`, or the agent's address, which is the default. One doesn't work in place of the other. Revoking either ends the whole connection.
+- It gets separate tokens for `/mcp` and for everything else here. `resource` picks one at `/oauth/token`: `https://<agent>/mcp`, or the agent's address, which is the default. A connection made before there were two tokens keeps `/mcp` as its default. One doesn't work in place of the other. Revoking either ends the whole connection.
 
 Messages arrive in your inbox like any visitor's, with a line that says whether the user or their agent wrote them. Your reply goes back into the conversation:
 

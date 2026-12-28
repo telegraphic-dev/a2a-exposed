@@ -5120,9 +5120,10 @@ const tokenResponse = (t: { access: string; refresh: string }, scope: string) =>
 	json({ access_token: t.access, token_type: "Bearer", expires_in: M.ACCESS_TTL_S, refresh_token: t.refresh, scope }, 200, noStore);
 
 /** Which of a personal agent's two tokens a request gets: the one for /mcp, or the one for this address's other endpoints,
- *  which is the default. `limit` is the resource its sign-in named. Null when it can't have the one it asks for. */
-function tokenTarget(ctx: TenantContext, limit: string, asked = ""): string | null {
-	const u = oauthUrls(ctx), want = asked.replace(/\/$/, "") || limit || u.issuer;
+ *  which is the default. `limit` is the resource its sign-in named, or null for a connection from before there were two
+ *  tokens: its default stays /mcp. The result is null when it can't have the one it asks for. */
+function tokenTarget(ctx: TenantContext, limit: string | null, asked = ""): string | null {
+	const u = oauthUrls(ctx), want = asked.replace(/\/$/, "") || limit || (limit === null ? u.mcp : u.issuer);
 	return (want === u.issuer || want === u.mcp) && (!limit || limit === want) ? want : null;
 }
 
@@ -5162,7 +5163,7 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 				await ctx.DB.prepare(`INSERT INTO mcp_grants (label, client_id, client_name, redirect_host, scope, access_hash, access_expires_ms, refresh_hash, refresh_expires_ms, created_at, visitor_name, visitor_ip, visitor_country, visitor_subject, service_hash, service_expires_ms, resource)
 					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(label, client.client_id, client.client_name || null, new URL(r.redirect_uri).host, r.scope || M.SCOPE,
 					service ? null : t.accessHash, service ? null : t.accessExp, t.refreshHash, t.refreshExp, A.nowIso(), r.visitor_name ?? null, r.visitor_ip ?? null, r.visitor_country ?? null, r.visitor_subject ?? null,
-					service ? t.accessHash : null, service ? t.accessExp : null, keyOnly(client) ? resource || null : null).run();
+					service ? t.accessHash : null, service ? t.accessExp : null, keyOnly(client) ? resource : null).run();
 				break;
 			} catch (e) {
 				if (i === 4) throw e;
@@ -5188,7 +5189,7 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 	let service = false;
 	if (g.scope === V.CHAT_SCOPE && proven) {
 		const signs = keyOnly(await ctx.DB.prepare("SELECT auth_method FROM oauth_client_metadata WHERE client_id = ?").bind(g.client_id).first());
-		const target = signs ? tokenTarget(ctx, g.resource || "", p.resource) : !p.resource || p.resource.replace(/\/$/, "") === u.mcp ? u.mcp : null;
+		const target = signs ? tokenTarget(ctx, g.resource ?? null, p.resource) : !p.resource || p.resource.replace(/\/$/, "") === u.mcp ? u.mcp : null;
 		if (target === null) return oauthError("invalid_target", `resource must be ${g.resource || (signs ? `${u.issuer} or ${u.mcp}` : u.mcp)}`);
 		service = target === u.issuer;
 		if (p.scope && p.scope.split(/\s+/).some((x) => x && x !== V.CHAT_SCOPE)) return oauthError("invalid_scope", `the refresh token covers only ${V.CHAT_SCOPE}`);
