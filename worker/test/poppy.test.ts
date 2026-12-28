@@ -473,3 +473,44 @@ test("deleting a conversation from the inbox deletes the personal agent's copy",
 	assert.equal((await s.send("GET", `${CHAT}/${id}/events`)).status, 404);
 	assert.equal((s.DB.db.prepare("SELECT (SELECT COUNT(*) FROM poppy_events) + (SELECT COUNT(*) FROM poppy_requests) AS n").get() as any).n, 0);
 });
+
+test("two requests with one id at the same moment: only one is accepted, and what is recorded is what was delivered", async (t) => {
+	const s = await connected(t);
+	const opening = await Promise.all(["One", "Two"].map((text) => s.say("m1", text)));
+	const refused = opening.find((r) => r.status !== 201)!;
+	assert.deepEqual([opening.filter((r) => r.status === 201).length, refused.status, refused.data.error], [1, 409, "request_id_conflict"]);
+	const id = opening.find((r) => r.status === 201)!.data.conversation_id;
+	const later = await Promise.all(["Three", "Four"].map((text) => s.say("m2", text, id)));
+	assert.deepEqual(later.map((r) => r.status).sort(), [202, 409]);
+	const same = await Promise.all([1, 2].map(() => s.say("m3", "Same", id)));
+	assert.ok(same.some((r) => r.status === 202) && same.every((r) => [202, 503].includes(r.status)), "a twin waits or gets the same answer");
+	assert.equal((await s.say("m3", "Same", id)).status, 202);
+	assert.equal(s.inbox().length, 3);
+	const recorded = (await s.read(id)).events.filter((e: any) => e.message?.role === "user").map((e: any) => e.message.text);
+	assert.deepEqual(recorded, s.inbox().map((m) => m.text.split("\n")[0]));
+	const handoffs = await Promise.all([1, 2].map(() => s.send("POST", `${CHAT}/${id}/handoff`, { id: "h1" })));
+	assert.ok(handoffs.some((r) => r.status === 202));
+	assert.equal((await s.read(id)).events.filter((e: any) => e.type === "state").length, 2);
+	const headers = { "idempotency-key": "k" };
+	await s.reply(s.inbox()[0].id, "Ok");
+	assert.equal((await s.send("POST", "/poppy/api/messages", { text: "A" }, { headers })).status, 202);
+	assert.deepEqual([(await s.send("POST", "/poppy/api/messages", { text: "B" }, { headers })).data.error, s.inbox().length], ["request_id_conflict", 4]);
+});
+
+test("a request that was refused or cut off can be sent again with the same id", async (t) => {
+	const s = await connected(t), id = (await s.say("m1", "Hi")).data.conversation_id;
+	for (const m of ["m2", "m3"]) await s.say(m, "Hi", id);
+	assert.equal((await s.say("m4", "Later", id)).status, 429);
+	assert.equal((await s.say("m4", "Changed", id)).data.error, "request_id_conflict");
+	await s.reply(s.inbox()[0].id, "Ok");
+	assert.equal((await s.say("m4", "Later", id)).status, 202);
+	assert.equal(s.inbox().length, 4);
+	// cut off after the inbox stored the message
+	s.DB.db.prepare("UPDATE poppy_requests SET done = 0 WHERE request_id = 'm4'").run();
+	s.DB.db.prepare("DELETE FROM poppy_events WHERE source = 'request:m4'").run();
+	assert.equal((await s.say("m4", "Later", id)).status, 503, "it may still be running");
+	s.DB.db.prepare("UPDATE poppy_requests SET claimed_ms = 1 WHERE request_id = 'm4'").run();
+	assert.equal((await s.say("m4", "Later", id)).status, 202);
+	assert.equal(s.inbox().length, 4);
+	assert.equal(texts(await s.read(id)).filter((x: string) => x === "user/agent: Later").length, 1);
+});

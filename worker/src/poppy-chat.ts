@@ -10,6 +10,7 @@ export const LIMITS = {
 	pageEvents: 100,
 	pollMs: 1500,
 	replyMs: 120_000, // an agent that hasn't answered by then is not "working" on it any more: the answer comes later
+	claimMs: 60_000, // a request still unfinished after this was cut off, and a retry takes it over
 	undeliveredPerHour: 60, // requests that store something but reach nobody
 	keepMs: 90 * 86_400_000, // an idle conversation is forgotten after 90 days; the inbox keeps its own copy
 };
@@ -110,7 +111,7 @@ function stateStmts(h: Host, id: string, handoff: Handoff, responder: string, cl
 		h.db.prepare(`INSERT INTO poppy_events (id, conversation_id, created_at, body_json)
 			SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM poppy_conversations WHERE id = ?2 AND closed = 0 AND (handoff <> ?5 OR responder <> ?6 OR closed <> ?7))`)
 			.bind(event, id, at, JSON.stringify({ id: event, type: "state", created_at: at, handoff, responder, closed: !!closed }), handoff, responder, closed),
-		h.db.prepare("UPDATE poppy_conversations SET handoff = ?, responder = ?, closed = ? WHERE id = ? AND closed = 0").bind(handoff, responder, closed, id),
+		h.db.prepare("UPDATE poppy_conversations SET handoff = ?, responder = ?, closed = ? WHERE id = ? AND EXISTS (SELECT 1 FROM poppy_events WHERE id = ?)").bind(handoff, responder, closed, id, event),
 	];
 }
 
@@ -192,31 +193,62 @@ async function readEvents(h: Host, id: string, r: Read, own: string | null = nul
 }
 
 /** Deliver a message to the inbox and record it. A message for a visitor the owner hasn't approved is turned back in words. */
-async function post(h: Host, c: Conversation, requestId: string, m: Fields, request: ReturnType<typeof requestStmt>, continues: string | null = null): Promise<void> {
+async function post(h: Host, c: Conversation, requestId: string, m: Fields, request: Request, o: { continues?: string | null; first?: ReturnType<SqlDb["prepare"]> } = {}): Promise<void> {
 	const context = mergeContext(JSON.parse(c.context_json), m.context);
 	const said = !!m.text || !!m.data;
 	const peer = said ? await h.peer(true) : null;
 	const waiting = peer && "waiting" in peer ? peer.waiting : "";
-	let contextId: string | null = null;
-	if (peer && !waiting) {
-		const text = inboxText(m, context, { visitor: h.visitor || "the user", continues });
-		if (text.length > V.LIMITS.maxText) throw invalid(`the message is longer than ${V.LIMITS.maxText} characters`);
-		contextId = await h.deliver(text, `poppy-${(await A.sha256(`${h.clientId}\0${h.userId}\0${requestId}`)).slice(0, 40)}`, c.context_id);
-	} else if (!(await h.countUndelivered())) throw new ChatError(429, "rate_limited", "Too many requests this hour.", {}, { "retry-after": "3600" });
-	const now = Date.now();
-	await h.db.batch([
-		request,
-		eventStmt(h, c.id, "message", { message: { id: requestId, role: "user", ...m } }, `request:${requestId}`),
-		...(waiting ? [companyMessage(h, c.id, waiting, `waiting:${requestId}`)] : []),
-		h.db.prepare(`UPDATE poppy_conversations SET context_json = ?, updated_ms = ?, context_id = COALESCE(?, context_id), delivered_ms = CASE WHEN ? THEN ? ELSE delivered_ms END,
-			awaiting = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE awaiting END WHERE id = ?`)
-			.bind(JSON.stringify(context), now, contextId, contextId ? 1 : 0, now, waiting ? 1 : 0, contextId ? 1 : 0, c.id),
-	]);
+	const text = peer && !waiting ? inboxText(m, context, { visitor: h.visitor || "the user", continues: o.continues }) : "";
+	if (text.length > V.LIMITS.maxText) throw invalid(`the message is longer than ${V.LIMITS.maxText} characters`);
+	await once(h, request, async (finish) => {
+		let contextId: string | null = null;
+		if (text) contextId = await h.deliver(text, `poppy-${(await A.sha256(`${h.clientId}\0${h.userId}\0${requestId}`)).slice(0, 40)}`, c.context_id);
+		else await count(h);
+		const now = Date.now();
+		await h.db.batch([
+			...(o.first ? [o.first] : []),
+			finish,
+			eventStmt(h, c.id, "message", { message: { id: requestId, role: "user", ...m } }, `request:${requestId}`),
+			...(waiting ? [companyMessage(h, c.id, waiting, `waiting:${requestId}`)] : []),
+			h.db.prepare(`UPDATE poppy_conversations SET context_json = ?, updated_ms = ?, context_id = COALESCE(?, context_id), delivered_ms = CASE WHEN ? THEN ? ELSE delivered_ms END,
+				awaiting = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE awaiting END WHERE id = ?`)
+				.bind(JSON.stringify(context), now, contextId, contextId ? 1 : 0, now, waiting ? 1 : 0, contextId ? 1 : 0, c.id),
+		]);
+	});
 }
 
-const requestStmt = (h: Host, id: string, conversation: string, path: string, hash: string) =>
-	h.db.prepare("INSERT INTO poppy_requests (client_id, user_id, request_id, conversation_id, path, body_hash) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")
-		.bind(h.clientId, h.userId, id, conversation, path, hash);
+async function count(h: Host): Promise<void> {
+	if (!(await h.countUndelivered())) throw new ChatError(429, "rate_limited", "Too many requests this hour.", {}, { "retry-after": "3600" });
+}
+
+type Request = { id: string; conversation: string; path: string; hash: string };
+const OF_REQUEST = "client_id = ? AND user_id = ? AND request_id = ?";
+
+/** The conversation of a finished request, or null when it isn't finished. The same id with another body or address is refused. */
+async function finished(h: Host, r: Omit<Request, "conversation">): Promise<string | null> {
+	const was = await h.db.prepare(`SELECT conversation_id, path, body_hash, done FROM poppy_requests WHERE ${OF_REQUEST}`).bind(h.clientId, h.userId, r.id)
+		.first<{ conversation_id: string; path: string; body_hash: string; done: number }>();
+	if (was && (was.path !== r.path || was.body_hash !== r.hash)) throw new ChatError(409, "request_id_conflict");
+	return was?.done ? was.conversation_id : null;
+}
+
+/** Do the work of a request once. Its id is claimed before anything else changes, so of several requests with one id only one
+ *  gets to work. `work` stores `finish` together with its own changes. A refused or cut-off request can be sent again. */
+async function once(h: Host, r: Request, work: (finish: ReturnType<SqlDb["prepare"]>) => Promise<void>): Promise<void> {
+	const now = Date.now(), key = [h.clientId, h.userId, r.id];
+	const claim = await h.db.prepare(`INSERT INTO poppy_requests (client_id, user_id, request_id, conversation_id, path, body_hash, claimed_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+		ON CONFLICT DO UPDATE SET claimed_ms = excluded.claimed_ms WHERE done = 0 AND path = excluded.path AND body_hash = excluded.body_hash AND claimed_ms < ?8`)
+		.bind(...key, r.conversation, r.path, r.hash, now, now - LIMITS.claimMs).run();
+	if (claim.meta.changes !== 1) {
+		if (await finished(h, r)) return;
+		throw new ChatError(503, "temporarily_unavailable", "this request is still being handled; send it again", {}, { "retry-after": "2" });
+	}
+	try { await work(h.db.prepare(`UPDATE poppy_requests SET done = 1 WHERE ${OF_REQUEST}`).bind(...key)); }
+	catch (e) {
+		await h.db.prepare(`UPDATE poppy_requests SET claimed_ms = 0 WHERE ${OF_REQUEST} AND done = 0 AND claimed_ms = ?`).bind(...key, now).run();
+		throw e;
+	}
+}
 
 /** End a conversation, and the Direct Conversation that is open on it. */
 function closeStmts(h: Host, c: Conversation) {
@@ -237,12 +269,15 @@ async function start(h: Host, id: string, body: Fields, hash: string): Promise<s
 	const m = readMessage(body.message);
 	const conversation = `cnv_${(await A.sha256(`${h.clientId}\0${h.userId}\0${h.account}\0${id}`)).slice(0, 40)}`;
 	const open = async () => new ChatError(409, "direct_conversation_open", "", { conversation_id: (await directOf(h, parent!.id))?.id });
-	if (parent && await directOf(h, parent.id)) throw await open();
-	const made = await h.db.prepare("INSERT INTO poppy_conversations (id, client_id, user_id, account, parent_id, updated_ms) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")
-		.bind(conversation, h.clientId, h.userId, h.account, parent?.id ?? null, Date.now()).run();
+	const direct = parent && await directOf(h, parent.id);
+	if (direct && direct.id !== conversation) throw await open();
+	const create = () => h.db.prepare("INSERT INTO poppy_conversations (id, client_id, user_id, account, parent_id, updated_ms) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")
+		.bind(conversation, h.clientId, h.userId, h.account, parent?.id ?? null, Date.now());
+	const made = await create().run();
 	const c = await load(h, conversation);
 	if (!c) throw await open(); // another request opened one meanwhile
-	try { await post(h, c, id, m, requestStmt(h, id, conversation, PATH, hash), parent?.context_id); }
+	// `create` again: a refused request with the same id may have removed the conversation meanwhile
+	try { await post(h, c, id, m, { id, conversation, path: PATH, hash }, { continues: parent?.context_id, first: create() }); }
 	catch (e) {
 		if (made.meta.changes) await h.db.prepare("DELETE FROM poppy_conversations WHERE id = ? AND NOT EXISTS (SELECT 1 FROM poppy_events WHERE conversation_id = ?)").bind(conversation, conversation).run();
 		throw e;
@@ -267,28 +302,26 @@ export async function handle(h: Host, method: string, path: string, query: URLSe
 	if (!isObject(body) || typeof body.id !== "string" || !ID.test(body.id)) throw invalid("id is required: 1 to 256 letters, digits, - or _");
 	const status = c ? 202 : 201, hash = await A.sha256(JSON.stringify(body));
 	const answer = async (conversation: string, read: Read) => ({ status, body: query.has("wait") ? await readEvents(h, conversation, read, `request:${body.id}`) : { conversation_id: conversation } });
-	const before = await h.db.prepare("SELECT conversation_id, path, body_hash FROM poppy_requests WHERE client_id = ? AND user_id = ? AND request_id = ?").bind(h.clientId, h.userId, body.id)
-		.first<{ conversation_id: string; path: string; body_hash: string }>();
+	const before = await finished(h, { id: body.id, path, hash });
 	if (before) {
-		if (before.path !== path || before.body_hash !== hash) throw new ChatError(409, "request_id_conflict");
-		await owned(h, before.conversation_id);
-		return await answer(before.conversation_id, await readParams(h, before.conversation_id, query));
+		await owned(h, before);
+		return await answer(before, await readParams(h, before, query));
 	}
 	const read = await readParams(h, c?.id ?? null, query);
 	if (!c) return await answer(await start(h, body.id, body, hash), read);
-	const request = requestStmt(h, body.id, c.id, path, hash);
+	const request: Request = { id: body.id, conversation: c.id, path, hash };
 	if (action === "close") {
 		const direct = await directOf(h, c.id);
-		await h.db.batch([request, ...(direct ? closeStmts(h, direct) : []), ...closeStmts(h, c)]);
+		await once(h, request, async (finish) => { await h.db.batch([finish, ...(direct ? closeStmts(h, direct) : []), ...closeStmts(h, c)]); });
 		return await answer(c.id, read);
 	}
 	if (c.closed) throw new ChatError(409, "conversation_closed");
 	const direct = await directOf(h, c.id);
 	if (direct) throw new ChatError(409, "direct_conversation_open", "", { conversation_id: direct.id });
 	if (action === "messages") await post(h, c, body.id, readMessage(body.message), request);
-	else {
-		if (!(await h.countUndelivered())) throw new ChatError(429, "rate_limited", "Too many requests this hour.", {}, { "retry-after": "3600" });
-		const steps = [request];
+	else await once(h, request, async (finish) => {
+		await count(h);
+		const steps = [finish];
 		if (action === "handoff/cancel") { if (c.handoff === "pending") steps.push(...stateStmts(h, c.id, "none", c.responder)); }
 		else if (c.handoff === "none" && c.responder === "agent") {
 			steps.push(...stateStmts(h, c.id, "pending", "agent"));
@@ -296,7 +329,7 @@ export async function handle(h: Host, method: string, path: string, query: URLSe
 			if (!h.person) steps.push(...stateStmts(h, c.id, "none", "agent"), companyMessage(h, c.id, `No person can take over here. ${h.name} is an AI agent and keeps answering in this conversation.`, `handoff:${body.id}`));
 		}
 		await h.db.batch(steps);
-	}
+	});
 	return await answer(c.id, read);
 }
 
@@ -306,5 +339,6 @@ export function forgetStmts(db: SqlDb, which: { idleBefore: number } | { context
 	return [
 		...["poppy_events", "poppy_requests"].map((t) => db.prepare(`DELETE FROM ${t} WHERE conversation_id IN (SELECT id FROM poppy_conversations WHERE ${where})`).bind(value)),
 		db.prepare(`DELETE FROM poppy_conversations WHERE ${where}`).bind(value),
+		...("idleBefore" in which ? [db.prepare("DELETE FROM poppy_requests WHERE done = 0 AND claimed_ms < ?").bind(which.idleBefore)] : []), // refused ones may have no conversation
 	];
 }

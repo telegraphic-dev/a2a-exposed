@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS poppy_requests (
 	conversation_id TEXT NOT NULL,
 	path TEXT NOT NULL,
 	body_hash TEXT NOT NULL,
+	claimed_ms INTEGER NOT NULL,        -- when work on it started; 0 when it was refused and may be tried again
+	done INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (client_id, user_id, request_id)
 );
 CREATE INDEX IF NOT EXISTS poppy_requests_conversation ON poppy_requests(conversation_id);

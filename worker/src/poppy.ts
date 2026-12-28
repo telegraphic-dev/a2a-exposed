@@ -58,7 +58,7 @@ export function openApi(m: PoppyModel, urls: { authorize: string; token: string 
 		security: [{ signIn: [V.CHAT_SCOPE] }],
 		paths: {
 			[`${API_PATH}/messages`]: { post: { operationId: "sendMessage", summary: `Send a message to ${m.name}`,
-				parameters: [{ name: "Idempotency-Key", in: "header", description: "The same key sends the message once, however often the request is repeated.", schema: { ...string, maxLength: 256 } }],
+				parameters: [{ name: "Idempotency-Key", in: "header", description: "The same key sends the message once, however often the request is repeated. With another text it is refused.", schema: { ...string, maxLength: 256 } }],
 				requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["text"], properties: {
 					text: { ...string, maxLength: V.LIMITS.maxText }, conversationId: { ...string, description: "Continue this conversation. Leave it out to start one." } } } } } },
 				responses: { 202: reply("The message was delivered. The answer comes later.", { type: "object", required: ["conversationId", "status"], properties: { conversationId: string, status: { const: "waiting" } } }), ...failures } } },

@@ -6076,6 +6076,7 @@ async function runVisitorTool(ctx: TenantContext, ectx: ExecutionContext, name: 
 async function sendAsVisitor(ctx: TenantContext, ectx: ExecutionContext, peer: { label: string; hash: string }, policy: V.VisitorPolicy, text: string, wanted?: string, messageId?: string): Promise<{ id: string; contextId: string }> {
 	const agent = ctx.AGENT_NAME || "the agent";
 	const earlier = messageId ? await messageTaskId(ctx, peer.label, messageId) : null;
+	if (earlier) await sameVisitorText(ctx, earlier, messageId!, text);
 	if (earlier) return (await ctx.DB.prepare("SELECT id, context_id AS contextId FROM tasks WHERE id = ?").bind(earlier).first<{ id: string; contextId: string }>())!;
 	if (text.length > V.LIMITS.maxText) throw new ToolError(`The message is longer than ${V.LIMITS.maxText} characters. Nothing was sent.`);
 	const current = wanted ? await visitorConversation(ctx, peer.label, wanted) : null;
@@ -6108,13 +6109,21 @@ async function sendAsVisitor(ctx: TenantContext, ectx: ExecutionContext, peer: {
 		if (e instanceof RpcError) throw new ToolError(`${e.message}. Nothing was sent.`);
 		throw e;
 	}
+	if (messageId) await sameVisitorText(ctx, sent.id, messageId, text); // another request may have used the id meanwhile
 	return { id: sent.id, contextId: sent.contextId };
+}
+
+/** Refuse a message id that already carries other words. */
+async function sameVisitorText(ctx: TenantContext, taskId: string, messageId: string, text: string): Promise<void> {
+	const row = await ctx.DB.prepare("SELECT message_json FROM messages WHERE task_id = ? AND message_id = ?").bind(taskId, messageId).first<{ message_json: string }>();
+	if (row && A.textOf(JSON.parse(row.message_json)) !== text) throw new ToolError("This id was already used for another message. Nothing was sent.", "request_id_conflict");
 }
 
 /** The HTTP error for a personal agent when a visitor may not write or read now. */
 function poppyRefusal(e: ToolError): PoppyChat.ChatError {
 	const wait = { too_many_unanswered: "60", rate_limited: "3600", visitors_full: "3600" }[e.code || ""];
 	if (wait) return new PoppyChat.ChatError(429, e.code!, e.message, {}, { "retry-after": wait });
+	if (e.code === "request_id_conflict") return new PoppyChat.ChatError(409, e.code, e.message);
 	return e.code ? new PoppyChat.ChatError(403, e.code, e.message) : new PoppyChat.ChatError(400, "invalid_request", e.message);
 }
 
