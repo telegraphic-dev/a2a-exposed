@@ -1,0 +1,45 @@
+.claude-plugin/marketplace.json
+  s_ace5425e1597d5::t_1bacc55adeab04 13
+.claude-plugin/plugin.json
+  s_ace5425e1597d5::t_1733eb6aa2a547 3
+.cursor-plugin/plugin.json
+  s_ace5425e1597d5::t_02be4ab68c8961 4
+.grok-plugin/plugin.json
+  s_ace5425e1597d5::t_382979f02f2c2b 3
+cli/package.json
+  s_ace5425e1597d5::t_c093efd95b02d6 3
+encryption/package-lock.json
+  s_ace5425e1597d5::t_6685f5cef1cf08 3,9
+encryption/package.json
+  s_ace5425e1597d5::t_2c27f1486d7da0 3
+package.json
+  s_ace5425e1597d5::t_bf63c5281e912f 3
+plugin.json
+  s_ace5425e1597d5::t_f2e45e1f56793d 4
+skills/a2a-exposed-setup/SKILL.md
+  s_ace5425e1597d5::t_f42012b1743b97 7
+skills/a2a-exposed/SKILL.md
+  s_ace5425e1597d5::t_c3994f41c8715b 9
+worker/src/mcp-portable-skills-catalog.json
+  s_ace5425e1597d5::t_91a473eaf24105 11,19,72,80,117,126
+worker/src/skills-index.ts
+  s_ace5425e1597d5::t_3fa8d3e1c2cee7 7,12
+worker/src/version.ts
+  s_ace5425e1597d5::t_c83e4f8173c5e4 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "02f5f7c94fd4130f5d1f0ca2a94c145937151d8b",
+  "prompts": {},
+  "sessions": {
+    "s_ace5425e1597d5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2be64-4f62-7c83-bc26-b0d2f866ce2b",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "musketyr <vladimir@orany.cz>"
+    }
+  }
+}
