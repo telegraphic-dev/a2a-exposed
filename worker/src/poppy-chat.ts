@@ -128,16 +128,20 @@ async function sync(h: Host, c: Conversation, closing = false): Promise<boolean>
 		h.db.prepare("UPDATE poppy_conversations SET awaiting = 0 WHERE id = ?").bind(c.id),
 	]);
 	if (!c.context_id) return false;
-	const rows = (await h.db.prepare(`SELECT m.seq, m.message_id, m.ts, m.message_json FROM messages m JOIN tasks t ON t.id = m.task_id
-		WHERE t.peer = ? AND t.context_id = ? AND m.role <> 'user' AND m.seq > ? ORDER BY m.seq LIMIT 100`).bind(peer.label, c.context_id, c.synced_seq).all<{ seq: number; message_id: string; ts: string; message_json: string }>()).results ?? [];
 	const type = h.person ? "human" : "agent";
-	for (const r of rows) {
-		const text = A.textOf(JSON.parse(r.message_json));
-		await h.db.batch([
-			...(text && h.person ? stateStmts(h, c.id, "none", "human") : []),
-			...(text ? [eventStmt(h, c.id, "message", { message: { role: "company", author: { type, ...(h.person ? { name: h.name } : {}) }, text } }, `inbox:${r.message_id}`, r.ts)] : []),
-			h.db.prepare("UPDATE poppy_conversations SET synced_seq = MAX(synced_seq, ?) WHERE id = ?").bind(r.seq, c.id),
-		]);
+	for (let after = c.synced_seq, more = true; more;) {
+		const rows = (await h.db.prepare(`SELECT m.seq, m.message_id, m.ts, m.message_json FROM messages m JOIN tasks t ON t.id = m.task_id
+			WHERE t.peer = ? AND t.context_id = ? AND m.role <> 'user' AND m.seq > ? ORDER BY m.seq LIMIT ${LIMITS.pageEvents}`).bind(peer.label, c.context_id, after).all<{ seq: number; message_id: string; ts: string; message_json: string }>()).results ?? [];
+		for (const r of rows) {
+			after = r.seq;
+			const text = A.textOf(JSON.parse(r.message_json));
+			await h.db.batch([
+				...(text && h.person ? stateStmts(h, c.id, "none", "human") : []),
+				...(text ? [eventStmt(h, c.id, "message", { message: { role: "company", author: { type, ...(h.person ? { name: h.name } : {}) }, text } }, `inbox:${r.message_id}`, r.ts)] : []),
+				h.db.prepare("UPDATE poppy_conversations SET synced_seq = MAX(synced_seq, ?) WHERE id = ?").bind(r.seq, c.id),
+			]);
+		}
+		more = rows.length === LIMITS.pageEvents;
 	}
 	const tasks = (await h.db.prepare(`SELECT id, status_json, EXISTS (SELECT 1 FROM messages m WHERE m.task_id = tasks.id AND m.role <> 'user') AS answered
 		FROM tasks WHERE peer = ? AND context_id = ? ORDER BY created_at DESC LIMIT 50`).bind(peer.label, c.context_id).all<{ id: string; status_json: string; answered: number }>()).results ?? [];
@@ -204,7 +208,8 @@ async function post(h: Host, c: Conversation, requestId: string, m: Fields, requ
 	if (text.length > V.LIMITS.maxText) throw invalid(`the message is longer than ${V.LIMITS.maxText} characters`);
 	await once(h, request, async (finish) => {
 		let contextId: string | null = null;
-		if (text) contextId = await h.deliver(text, `poppy-${(await A.sha256(`${h.clientId}\0${h.userId}\0${requestId}`)).slice(0, 40)}`, c);
+		// the id names the body, not the text built from it: after a cut-off send the context may have changed
+		if (text) contextId = await h.deliver(text, `poppy-${(await A.sha256(`${h.clientId}\0${h.userId}\0${requestId}\0${request.hash}`)).slice(0, 40)}`, c);
 		else await count(h);
 		const now = Date.now();
 		await h.db.batch([

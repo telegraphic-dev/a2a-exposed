@@ -514,6 +514,11 @@ test("a request that was refused or cut off can be sent again with the same id",
 	assert.equal((await s.say("m4", "Later", id)).status, 202);
 	assert.equal(s.inbox().length, 4);
 	assert.equal(texts(await s.read(id)).filter((x: string) => x === "user/agent: Later").length, 1);
+	// the same, and the user's context changes before the retry
+	s.DB.db.prepare("UPDATE poppy_requests SET done = 0, claimed_ms = 1 WHERE request_id = 'm4'").run();
+	assert.equal((await s.send("POST", `${CHAT}/${id}/messages`, { id: "m5", message: { author: { type: "agent" }, context: { locale: "cs" } } })).status, 202);
+	assert.equal((await s.say("m4", "Later", id)).status, 202);
+	assert.equal(s.inbox().length, 4);
 });
 
 test("first messages that arrive together share one inbox conversation", async (t) => {
@@ -530,12 +535,18 @@ test("closing keeps an answer that wasn't read yet", async (t) => {
 	const s = await connected(t), id = (await s.say("m1", "Hi")).data.conversation_id;
 	const direct = (await s.send("POST", CHAT, { id: "d1", parent_conversation_id: id, message: { author: { type: "human" }, text: "Me" } })).data.conversation_id;
 	const [first, second] = s.inbox();
+	for (const task of [first, second]) for (let i = 0; i < 101; i++) await s.reply(task.id, `Update ${i}`, "working");
 	await s.reply(first.id, "Parent answer");
 	await s.reply(second.id, "Direct answer");
 	assert.equal((await s.send("POST", `${CHAT}/${id}/close`, { id: "c1" })).status, 202);
 	for (const [conversation, answer] of [[id, "Parent answer"], [direct, "Direct answer"]]) {
-		const r = await s.read(conversation);
-		assert.deepEqual([r.closed, texts(r).at(-1)], [true, `company/agent: ${answer}`]);
+		const all: string[] = [];
+		for (let r = await s.read(conversation); ; r = await s.read(conversation, `?cursor=${r.cursor}`)) {
+			assert.equal(r.closed, true);
+			all.push(...texts(r));
+			if (!r.has_more) break;
+		}
+		assert.deepEqual([all.length, all.at(-1)], [103, `company/agent: ${answer}`]);
 	}
 });
 
@@ -559,4 +570,17 @@ test("a parent stays while its Direct Conversation is used, and both go when idl
 	age();
 	assert.equal(await left(), 0);
 	assert.equal((s.DB.db.prepare("SELECT (SELECT COUNT(*) FROM poppy_events) + (SELECT COUNT(*) FROM poppy_requests) AS n").get() as any).n, 0);
+});
+
+test("a connection from before the two tokens keeps its /mcp access when it refreshes without a resource", async (t) => {
+	const s = await connected(t);
+	const refresh = async (refresh_token: string, extra: Record<string, string> = {}) => (await s.token({ grant_type: "refresh_token", refresh_token, ...extra, ...signed() })).data;
+	const fresh = await refresh(s.tok.data.refresh_token);
+	assert.equal(await s.ping(fresh.access_token), 401, "a new connection's default token is for the other endpoints");
+	s.DB.db.prepare("UPDATE mcp_grants SET resource = NULL").run(); // what the migration leaves
+	const old = await refresh(fresh.refresh_token);
+	assert.equal(await s.ping(old.access_token), 200);
+	const chat = await refresh(old.refresh_token, { resource: BASE });
+	assert.equal((await s.send("POST", CHAT, { id: "m1", message: { author: { type: "agent" }, text: "Hi" } }, { token: chat.access_token })).status, 201);
+	assert.equal(await s.ping((await refresh(chat.refresh_token)).access_token), 200);
 });

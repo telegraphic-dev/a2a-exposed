@@ -5162,7 +5162,7 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 				await ctx.DB.prepare(`INSERT INTO mcp_grants (label, client_id, client_name, redirect_host, scope, access_hash, access_expires_ms, refresh_hash, refresh_expires_ms, created_at, visitor_name, visitor_ip, visitor_country, visitor_subject, service_hash, service_expires_ms, resource)
 					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(label, client.client_id, client.client_name || null, new URL(r.redirect_uri).host, r.scope || M.SCOPE,
 					service ? null : t.accessHash, service ? null : t.accessExp, t.refreshHash, t.refreshExp, A.nowIso(), r.visitor_name ?? null, r.visitor_ip ?? null, r.visitor_country ?? null, r.visitor_subject ?? null,
-					service ? t.accessHash : null, service ? t.accessExp : null, keyOnly(client) ? resource || null : null).run();
+					service ? t.accessHash : null, service ? t.accessExp : null, keyOnly(client) ? resource : null).run();
 				break;
 			} catch (e) {
 				if (i === 4) throw e;
@@ -5188,7 +5188,8 @@ async function mcpToken(req: Request, ctx: TenantContext, ectx: ExecutionContext
 	let service = false;
 	if (g.scope === V.CHAT_SCOPE && proven) {
 		const signs = keyOnly(await ctx.DB.prepare("SELECT auth_method FROM oauth_client_metadata WHERE client_id = ?").bind(g.client_id).first());
-		const target = signs ? tokenTarget(ctx, g.resource || "", p.resource) : !p.resource || p.resource.replace(/\/$/, "") === u.mcp ? u.mcp : null;
+		// a connection from before there were two tokens (no resource stored) keeps getting the one for /mcp
+		const target = signs ? tokenTarget(ctx, g.resource || "", p.resource || (g.resource === null ? u.mcp : "")) : !p.resource || p.resource.replace(/\/$/, "") === u.mcp ? u.mcp : null;
 		if (target === null) return oauthError("invalid_target", `resource must be ${g.resource || (signs ? `${u.issuer} or ${u.mcp}` : u.mcp)}`);
 		service = target === u.issuer;
 		if (p.scope && p.scope.split(/\s+/).some((x) => x && x !== V.CHAT_SCOPE)) return oauthError("invalid_scope", `the refresh token covers only ${V.CHAT_SCOPE}`);
@@ -6077,7 +6078,6 @@ async function runVisitorTool(ctx: TenantContext, ectx: ExecutionContext, name: 
 async function sendAsVisitor(ctx: TenantContext, ectx: ExecutionContext, peer: { label: string; hash: string }, policy: V.VisitorPolicy, text: string, wanted?: string, messageId?: string, fresh?: string): Promise<{ id: string; contextId: string }> {
 	const agent = ctx.AGENT_NAME || "the agent";
 	const earlier = messageId ? await messageTaskId(ctx, peer.label, messageId) : null;
-	if (earlier) await sameVisitorText(ctx, earlier, messageId!, text);
 	if (earlier) return (await ctx.DB.prepare("SELECT id, context_id AS contextId FROM tasks WHERE id = ?").bind(earlier).first<{ id: string; contextId: string }>())!;
 	if (text.length > V.LIMITS.maxText) throw new ToolError(`The message is longer than ${V.LIMITS.maxText} characters. Nothing was sent.`);
 	const current = wanted ? await visitorConversation(ctx, peer.label, wanted) : null;
@@ -6110,7 +6110,6 @@ async function sendAsVisitor(ctx: TenantContext, ectx: ExecutionContext, peer: {
 		if (e instanceof RpcError) throw new ToolError(`${e.message}. Nothing was sent.`);
 		throw e;
 	}
-	if (messageId) await sameVisitorText(ctx, sent.id, messageId, text); // another request may have used the id meanwhile
 	return { id: sent.id, contextId: sent.contextId };
 }
 
@@ -6203,7 +6202,9 @@ async function poppyApi(req: Request, ctx: TenantContext, ectx: ExecutionContext
 			try { A.checkId(wanted, "conversationId"); } catch { throw new ToolError("conversationId is invalid"); }
 			if (!(await visitorConversation(ctx, peer.label, wanted))) return json({ error: "conversation_not_found" }, 404);
 		}
-		const sent = await sendAsVisitor(ctx, ectx, peer, policy, text, wanted || undefined, key ? `api-${(await A.sha256(`${grant.client_id}\0${key}`)).slice(0, 40)}` : undefined);
+		const messageId = key ? `api-${(await A.sha256(`${grant.client_id}\0${key}`)).slice(0, 40)}` : undefined;
+		const sent = await sendAsVisitor(ctx, ectx, peer, policy, text, wanted || undefined, messageId);
+		if (messageId) await sameVisitorText(ctx, sent.id, messageId, text);
 		return json({ conversationId: sent.contextId, status: "waiting" }, 202);
 	}
 	if (kind === "conversations" && id && !more.length) {
