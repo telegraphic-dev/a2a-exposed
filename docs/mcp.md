@@ -26,12 +26,28 @@ While visitor chat is on, `/index.md`, `/llms.txt`, `/auth.md` and the public we
 
 ### Personal agents
 
-A personal agent that speaks the [Personal Agent Protocol](https://personalagentprotocol.org) 1.0 ("Poppy") can sign its user in and use the same chat. There is nothing to set up: `GET /.well-known/poppy.json` describes the sign-in and `/mcp` while visitor chat is on, and is 404 while it is off.
+A personal agent that speaks the [Personal Agent Protocol](https://personalagentprotocol.org) 1.0 ("Poppy") can sign its user in and chat for them. There is nothing to set up. While visitor chat is on, `GET /.well-known/poppy.json` lists what it can use. While it is off, that address and the ones below are 404.
 
-- The user signs in in their browser, like any visitor. There are no messages without sign-in.
-- The agent must prove who it is with a key published on its own domain. See [clients that sign](#clients-that-sign).
+| Way in | Address |
+| --- | --- |
+| Conversations | `/poppy/conversations`, the protocol's own messages, events, handoff and Direct Conversations |
+| API | `/poppy/openapi.json` describes a small chat API: send a message, read the conversation |
+| MCP | `/mcp`, with the two tools above |
+| Website | The agent's public page. There is no website sign-in |
+
+- **Who may write is the same as for any visitor.** The user signs in in their browser, and your `--mcp-visitors` setting, your approval and the [limits](#visitors-of-hosted-agents) apply. A request without sign-in gets a sign-in challenge and nothing is stored.
+- The agent must prove who it is with a key published on its own domain. See [clients that sign](#clients-that-sign). Conversations and the API also check the `Poppy-Session` header, which is signed for each request.
 - It gets the `chat` scope only, never the inbox, and device-flow pairing refuses it. `poppy.json` also describes the other scopes in the shared sign-in metadata, and says that personal agents can't have them or don't need them.
-- It uses the two MCP tools above. Poppy's own conversations, signed-out sessions, website sign-in and feedback are not offered, and `poppy.json` doesn't list them.
+- It gets separate tokens for `/mcp` and for everything else here. `resource` picks one at `/oauth/token`: `https://<agent>/mcp`, or the agent's address, which is the default. One doesn't work in place of the other. Revoking either ends the whole connection.
+
+Messages arrive in your inbox like any visitor's, with a line that says whether the user or their agent wrote them. Your reply goes back into the conversation:
+
+- **While you haven't approved the user**, the agent is told that the message was not delivered, and later that it can send it again. Nothing reaches your inbox before you approve. The unsent message stays in the agent's conversation, where only that agent can read it.
+- **After two minutes without a reply**, the agent is told that the answer comes later, so it doesn't keep its user waiting.
+- **When the user asks for a person**, an AI agent's address says that no person can take over. At a person's address the request stays pending until they reply, and their replies are marked as written by a person.
+- A conversation nobody writes in is deleted from the Worker's Poppy tables after 90 days. Your inbox keeps its own copy. Purging a conversation deletes both. Backups don't include the Poppy tables.
+
+Signed-out conversations, event streams, the tasks and feedback endpoints, and website sign-in are not offered, and `poppy.json` doesn't list them.
 
 ### Reply notifications
 
@@ -53,7 +69,7 @@ MCP Events is a draft. The method names and error codes follow the draft and Cha
 
 | Value | What happens |
 | --- | --- |
-| `ask` (default) | You approve each visitor once. Their request has a code and shows up like a pairing request: in `pair list`, on `/device`, and as a pairing wake. Nothing they write is stored before you approve |
+| `ask` (default) | You approve each visitor once. Their request has a code and shows up like a pairing request: in `pair list`, on `/device`, and as a pairing wake. Nothing they write reaches your inbox before you approve |
 | `open` | Anyone may write without approval |
 | `off` | Nobody. `/mcp` is then only the owner's inbox |
 

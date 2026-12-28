@@ -1,6 +1,6 @@
 # Personal Agent Protocol provider feasibility
 
-Since this review, the Worker serves a 1.0 discovery document and lets personal agents sign in to the visitor chat over MCP. See [Personal agents](mcp.md#personal-agents). Native Poppy conversations and sessions are still not implemented, and the rest of this page is about them as reviewed for 0.2.
+Since this review, the Worker implements 1.0 for signed-in users: discovery, sign-in, the Session header, conversations, a chat API and MCP. See [Personal agents](mcp.md#personal-agents). The rest of this page is the older review of 0.2.
 
 [Issue 111](https://github.com/telegraphic-dev/a2a-exposed/issues/111) asks whether an existing inbox can serve as a Company for a visiting Personal Agent. This review covers [draft 0.2](https://personalagentprotocol.org/docs/0.2/spec) and public commit `77537b5d63e2cb403e8e30764818bc2d53ee7124`. Neither path is ready to advertise. The evidence below is static. Deployment behavior and any external Company issuer are unverified.
 

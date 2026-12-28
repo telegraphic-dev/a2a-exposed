@@ -100,7 +100,7 @@ export const REDACTED_SQL_SKIP = ["oauth_codes", "oidc_txns", "oidc_confirmation
 const OMIT_COLUMNS: Record<string, readonly string[]> = {
 	tasks: ["push_configs_json"],
 	outbound: ["push_token_hash"],
-	mcp_grants: ["access_hash", "refresh_hash", "peer_hash", "visitor_ip", "visitor_country", "visitor_subject"],
+	mcp_grants: ["access_hash", "service_hash", "refresh_hash", "peer_hash", "visitor_ip", "visitor_country", "visitor_subject"],
 	outbound_peers: ["token_enc"],
 	peers: ["token_enc", "peer_trust_source"],
 	device_requests: ["replaces_hash", "ip", "country", "peer_trust_source", "peer_trust_proof"],
@@ -169,7 +169,7 @@ export function toSql(file: ExportFile, options?: { skip?: readonly string[] }):
 		`-- exported_at ${file.exportedAt}`,
 	];
  // A restore is a new event source. Never export/replay source identity or queued notices.
- lines.push("UPDATE mcp_observation_origin SET incarnation=lower(hex(randomblob(16))) WHERE singleton=1;", "DELETE FROM mcp_observations;", "DELETE FROM mcp_tasks;", "DELETE FROM visitor_event_outbox;", "DELETE FROM visitor_event_subs;", "DELETE FROM message_event_outbox;", "DELETE FROM message_event_replies;", "DELETE FROM message_event_peers;", "UPDATE message_event_source SET instance_id=lower(hex(randomblob(16))),activated=0 WHERE singleton=1;");
+ lines.push("UPDATE mcp_observation_origin SET incarnation=lower(hex(randomblob(16))) WHERE singleton=1;", "DELETE FROM mcp_observations;", "DELETE FROM mcp_tasks;", "DELETE FROM visitor_event_outbox;", "DELETE FROM visitor_event_subs;", "DELETE FROM poppy_events;", "DELETE FROM poppy_requests;", "DELETE FROM poppy_conversations;", "DELETE FROM message_event_outbox;", "DELETE FROM message_event_replies;", "DELETE FROM message_event_peers;", "UPDATE message_event_source SET instance_id=lower(hex(randomblob(16))),activated=0 WHERE singleton=1;");
 	for (const name of EXPORT_TABLES) {
 		if (skip.has(name)) continue;
 		lines.push(`DELETE FROM ${quoteIdent(name)};`);
