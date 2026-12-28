@@ -3607,6 +3607,10 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 const oauthError = (error: string, description: string, status = 400, headers: Record<string, string> = {}) =>
 	json({ error, error_description: description }, status, { pragma: "no-cache", ...headers });
 
+/** Every scope this authorization server knows, for all kinds of clients. */
+const oauthScopes = (ctx: TenantContext, visitors: V.VisitorPolicy): string[] =>
+	[...(pairingOn(ctx) ? ["a2a"] : []), ...(mcpOn(ctx) ? [M.SCOPE, ...(visitors !== "off" ? [V.CHAT_SCOPE] : []), "offline_access"] : [])];
+
 /** RFC 8414 metadata, for generic OAuth clients. */
 async function oauthMetadata(ctx: TenantContext): Promise<Json> {
 	const u = oauthUrls(ctx);
@@ -3621,7 +3625,7 @@ async function oauthMetadata(ctx: TenantContext): Promise<Json> {
 			client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true } : {}),
 		grant_types_supported: [...(pairing ? [P.DEVICE_GRANT] : []), ...(mcp ? ["authorization_code", "refresh_token"] : [])],
 		response_types_supported: mcp ? ["code"] : [], token_endpoint_auth_methods_supported: methods,
-		scopes_supported: [...(pairing ? ["a2a"] : []), ...(mcp ? [M.SCOPE, ...((await visitorPolicy(ctx)) !== "off" ? [V.CHAT_SCOPE] : []), "offline_access"] : [])],
+		scopes_supported: oauthScopes(ctx, await visitorPolicy(ctx)),
 		service_documentation: discoveryDocs(ctx).connect,
 	};
 }
@@ -4547,7 +4551,7 @@ async function poppyJson(ctx: TenantContext): Promise<Response> {
 	const u = oauthUrls(ctx), policy = await visitorPolicy(ctx);
 	if (policy === "off" || !u.issuer.startsWith("https://")) return json({ error: "not found" }, 404);
 	const o: F.RewriteOptions = { publicBase: u.issuer, upstreamOrigins: upstreamOrigins(ctx, undefined) };
-	return json(poppyDocument({ name: F.scrubText(ctx.AGENT_NAME || "A2A Agent", o), base: u.issuer, person: Person.isPerson(ctx.AGENT_KIND), ask: policy === "ask",
+	return json(poppyDocument({ name: F.scrubText(ctx.AGENT_NAME || "A2A Agent", o), base: u.issuer, person: Person.isPerson(ctx.AGENT_KIND), ask: policy === "ask", scopes: oauthScopes(ctx, policy),
 		logo: httpsPublicUrl(ctx.AGENT_ICON_URL, o) || undefined }), 200, { "access-control-allow-origin": "*", "cache-control": cardCacheControl(ctx) });
 }
 

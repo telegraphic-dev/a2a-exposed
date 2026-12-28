@@ -30,7 +30,7 @@ A personal agent that speaks the [Personal Agent Protocol](https://personalagent
 
 - The user signs in in their browser, like any visitor. There are no messages without sign-in.
 - The agent must prove who it is with a key published on its own domain. See [clients that sign](#clients-that-sign).
-- It gets the `chat` scope only. It can't ask for the inbox, and device-flow pairing refuses it.
+- It gets the `chat` scope only, never the inbox, and device-flow pairing refuses it. `poppy.json` also describes the other scopes in the shared sign-in metadata, and says that personal agents can't have them or don't need them.
 - It uses the two MCP tools above. Poppy's own conversations, signed-out sessions, website sign-in and feedback are not offered, and `poppy.json` doesn't list them.
 
 ### Reply notifications

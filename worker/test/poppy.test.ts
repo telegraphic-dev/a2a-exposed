@@ -82,7 +82,7 @@ test("discovery: poppy.json names the address and offers the visitor chat, and t
 	assert.equal(r.status, 200);
 	assert.equal(r.headers.get("access-control-allow-origin"), "*");
 	assert.deepEqual([r.data.protocol_version, r.data.organization, r.data.auth.issuer], ["1.0", { name: "Test Agent", domain: "agent.example.com" }, BASE]);
-	assert.deepEqual([Object.keys(r.data.auth.scopes), r.data.auth.scope_hints], [["chat"], { chat: { changes: "irreversible", personal_data: true } }]);
+	assert.deepEqual([Object.keys(r.data.auth.scopes).sort(), r.data.auth.scope_hints], [["a2a", "chat", "inbox", "offline_access"], { chat: { changes: "irreversible", personal_data: true } }]);
 	assert.match(r.data.auth.scopes.chat, /approves each new person once/);
 	assert.deepEqual(r.data.apis.map((a: any) => [a.type, a.url]), [["mcp", `${BASE}/mcp`]]);
 	assert.deepEqual([r.data.agent, r.data.web], [undefined, undefined], "no conversations of its own");
@@ -90,6 +90,8 @@ test("discovery: poppy.json names the address and offers the visitor chat, and t
 	assert.deepEqual([head.status, head.text], [200, ""]);
 	const as = (await s.call("GET", "/.well-known/oauth-authorization-server")).data;
 	assert.equal(as.issuer, BASE);
+	assert.deepEqual([...as.scopes_supported].sort(), Object.keys(r.data.auth.scopes).sort(), "every listed scope is described");
+	for (const s of ["a2a", "inbox"]) assert.match(r.data.auth.scopes[s], /Not available to personal agents/);
 	assert.ok(as.protected_resources.includes(BASE) && as.protected_resources.includes(`${BASE}/mcp`));
 	assert.deepEqual(as.token_endpoint_auth_methods_supported, ["none", "private_key_jwt"]);
 	for (const alg of ["ES256", "PS384"]) assert.ok(as.token_endpoint_auth_signing_alg_values_supported.includes(alg));
@@ -103,6 +105,9 @@ test("discovery follows the visitor chat setting", async (t) => {
 	const r = (await open.call("GET", "/.well-known/poppy.json")).data;
 	assert.equal(r.organization.logo_uri, "https://cdn.example.net/icon.png");
 	assert.doesNotMatch(r.auth.scopes.chat, /approves/);
+	const supported = (await open.call("GET", "/.well-known/oauth-authorization-server")).data.scopes_supported;
+	assert.deepEqual(Object.keys(r.auth.scopes).sort(), [...supported].sort());
+	assert.ok(!supported.includes("a2a"), "no pairing, no a2a scope");
 	const prm = await open.call("GET", "/.well-known/oauth-protected-resource");
 	assert.deepEqual([prm.status, prm.data.resource, prm.data.scopes_supported], [200, BASE, ["chat"]], "served without pairing too");
 });
