@@ -38,11 +38,12 @@ export const LIMITS = {
 	waitS: 25, // longest check_reply wait
 };
 
-/** Message limits. Nobody vouched for a visitor of an open agent, so each gets less and all of them share a total. */
-export function messageLimits(policy: VisitorPolicy): { perHour: number; unanswered: number; totalPerHour: number | null; maxVisitors: number } {
+/** Message limits. Nobody vouched for a visitor of an open agent, so each gets less and all of them share a total.
+ *  A hosted plan's `scale` raises all but the unanswered count, which clears with a reply. */
+export function messageLimits(policy: VisitorPolicy, scale = 1): { perHour: number; unanswered: number; totalPerHour: number | null; maxVisitors: number } {
 	return policy === "open"
-		? { perHour: 10, unanswered: 3, totalPerHour: 60, maxVisitors: 500 }
-		: { perHour: 30, unanswered: 10, totalPerHour: null, maxVisitors: 100 };
+		? { perHour: 10 * scale, unanswered: 3, totalPerHour: 60 * scale, maxVisitors: 500 * scale }
+		: { perHour: 30 * scale, unanswered: 10, totalPerHour: null, maxVisitors: 100 * scale };
 }
 
 /** How long a Tasks handle follows a reply. Claude stops tracking a task after the same 7 days. */

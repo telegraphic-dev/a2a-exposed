@@ -1,4 +1,11 @@
 // Owner-only diagnostics. Never return serialized wake payloads, previews or credentials.
+
+/** Due time of a pending wake: the busy deadline when the row is held, otherwise last send plus the debounce. Bind the debounce in milliseconds. */
+export const WAKE_DUE_SQL = `CASE
+  WHEN json_extract(pending_json, '$.busy') = 1 AND busy_until_ms IS NOT NULL THEN busy_until_ms
+  ELSE last_sent_ms + ?
+END`;
+
 export type Attempt = { at: string; httpStatus: number | null; transport: string };
 
 export function attemptView(raw: unknown): Attempt | null {

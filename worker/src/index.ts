@@ -15,7 +15,8 @@ import { LANDING_WEBMCP_SCRIPT } from "./landing-webmcp.ts";
 // Handlers take a TenantContext (tenancy.ts) built from the Worker bindings. With the hosted gates unset, that
 // context is the single self-host tenant and behaviour matches a Worker that read env.* directly.
 import * as Receipts from "./wake-receipts.ts";
-import { attemptView, pendingView } from "./wake-status.ts";
+import { planLimits, reachedLimits } from "./limits.ts";
+import { attemptView, pendingView, WAKE_DUE_SQL } from "./wake-status.ts";
 import { upgradeStatus } from "./upgrade-status.ts";
 import { VERSION } from "./version.ts";
 import * as A from "./a2a.ts";
@@ -270,12 +271,6 @@ function busyMs(ctx: TenantContext): number {
 	return Math.floor(n) * 1000;
 }
 
-/** Due time of a pending wake: the busy deadline when the row is held, otherwise last send plus the debounce. */
-const WAKE_DUE_SQL = `CASE
-  WHEN json_extract(pending_json, '$.busy') = 1 AND busy_until_ms IS NOT NULL THEN busy_until_ms
-  ELSE last_sent_ms + ?
-END`;
-
 /** A catch-up past the in-request wait needs the hosted alarm or the self-host minute cron. */
 function busyScheduled(ctx: TenantContext, ectx: object): boolean {
 	return wakeWriteHooks.has(ectx) || ctx.ENABLE_CRON === "1";
@@ -294,14 +289,19 @@ function busySecondsReported(ctx: TenantContext, ectx: object): number {
 
 /**
  * Hourly wake cap. 0 means unlimited, including an explicit "0".
- * An empty or unset value uses the preset default (unlimited, or 25 for Claude Code).
+ * An empty or unset value uses the preset default (unlimited, or 25 for Claude Code). A hosted plan can raise
+ * that default, and never puts a cap on a preset without one.
  */
 function maxPerHour(ctx: TenantContext): number {
 	const raw = (ctx.WAKE_MAX_PER_HOUR ?? "").trim();
-	const n = raw === "" ? defaultMaxPerHour(preset(ctx)) : Number(raw);
+	const byPreset = defaultMaxPerHour(preset(ctx));
+	const n = raw === "" ? byPreset && (planLimits(ctx.limits).wakesPerHour ?? byPreset) : Number(raw);
 	if (!Number.isFinite(n) || n <= 0) return 0;
 	return Math.floor(n);
 }
+
+/** Requests a minute from one peer or MCP client. */
+const requestsPerMinute = (ctx: TenantContext) => Number(ctx.RATE_PER_MIN || "60") * planLimits(ctx.limits).scale;
 
 async function wakeBudgetOk(ctx: TenantContext): Promise<boolean> {
 	const cap = maxPerHour(ctx);
@@ -782,7 +782,7 @@ async function rateOk(ctx: TenantContext, key: string): Promise<boolean> {
 	const r: Json = await ctx.DB.prepare(
 		"INSERT INTO rate (peer, minute, count) VALUES (?, ?, 1) ON CONFLICT(peer, minute) DO UPDATE SET count = count + 1 RETURNING count",
 	).bind(key, minute).first();
-	return (r?.count ?? 0) <= Number(ctx.RATE_PER_MIN || "60");
+	return (r?.count ?? 0) <= requestsPerMinute(ctx);
 }
 
 async function readBody(req: Request, limits: { MAX_BODY?: string }): Promise<string> {
@@ -2947,7 +2947,11 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 		const counts = await Inspect.summary(ctx.DB);
 		const pending: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM device_requests WHERE status = 'pending' AND expires_ms > ?").bind(Date.now()).first();
 		const pairing = Number(pending?.n ?? 0);
-		return json({ tasks: counts.tasks, pairingPending: Number.isSafeInteger(pairing) && pairing >= 0 ? pairing : 0, groups: counts.groups, peers: counts.peers, outbound: counts.outbound });
+		// The counts matter more: a failed read leaves `limits` out, which is not the same as an empty list.
+		const wakes = wakeHooked(ctx);
+		const limits = await (async () => reachedLimits(ctx.DB, { now: Date.now(), wakes, wakesPerHour: wakes ? maxPerHour(ctx) : 0, debounceMs: debounceMs(ctx),
+			requestsPerMinute: requestsPerMinute(ctx), visitors: await visitorPolicy(ctx), scale: planLimits(ctx.limits).scale }))().catch(() => { log("limits_unavailable", {}); return undefined; });
+		return json({ tasks: counts.tasks, pairingPending: Number.isSafeInteger(pairing) && pairing >= 0 ? pairing : 0, groups: counts.groups, peers: counts.peers, outbound: counts.outbound, ...(limits ? { limits } : {}) });
 	}
 	// Read-only inspection lists. Unlike GET /owner/inbox they clear no wake and mark no reply seen.
 	if (seg[0] === "tasks" && !seg[1] && m === "GET") return json(await Inspect.listTasks(ctx.DB, url.searchParams, A.nowIso()));
@@ -3705,7 +3709,8 @@ async function deviceAuthorization(req: Request, ctx: TenantContext, ectx: Execu
 		return oauthError("slow_down", "too many pairing requests from this address; try again in 10 minutes", 429, retry);
 	}
 	const pending: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM device_requests WHERE status = 'pending' AND expires_ms > ? AND visitor_grant IS NULL").bind(now).first();
-	if ((pending?.n ?? 0) >= P.LIMITS.maxPending || (await bump(ctx, "dev:global", 3600)) > P.LIMITS.perHour) {
+	const { scale } = planLimits(ctx.limits);
+	if ((pending?.n ?? 0) >= P.LIMITS.maxPending * scale || (await bump(ctx, "dev:global", 3600)) > P.LIMITS.perHour * scale) {
 		log("pairing_rate_limited", { ip, scope: "global" });
 		return oauthError("slow_down", "this A2A endpoint has too many pairing requests waiting; try again later", 429, retry);
 	}
@@ -3889,7 +3894,7 @@ async function decide(ctx: TenantContext, ectx: ExecutionContext, code: string, 
 	if (admitted) label = admitted; // another approval may have taken the label meanwhile
 	else if (visitor && approve) {
 		await ctx.DB.prepare("UPDATE device_requests SET status = 'pending', label = NULL, decided_ms = NULL, decided_by = NULL WHERE device_hash = ?").bind(r.device_hash).run();
-		return { ok: false, error: `this agent already has ${V.messageLimits("ask").maxVisitors} visitors. Remove one first: ${cliCommand(ctx)} token list, then token revoke <label>.` };
+		return { ok: false, error: `this agent already has ${V.messageLimits("ask", planLimits(ctx.limits).scale).maxVisitors} visitors. Remove one first: ${cliCommand(ctx)} token list, then token revoke <label>.` };
 	}
 	// Too many wrong passwords is not the owner's answer: that visitor may ask again.
 	if (visitor && !approve && by !== "lockout") {
@@ -5005,7 +5010,7 @@ async function visitorAuthorize(req: Request, ctx: TenantContext, url: URL, c: A
 	}
 	if (o.form.decision !== "chat") return show(400);
 	if (!name) return show(400, "Enter your name.", signedIn);
-	if ((await bump(ctx, `vis:ip:${o.ip || "?"}`, V.LIMITS.perIpWindowS)) > V.LIMITS.perIp || (await bump(ctx, "vis:global", 3600)) > V.LIMITS.perHour) {
+	if ((await bump(ctx, `vis:ip:${o.ip || "?"}`, V.LIMITS.perIpWindowS)) > V.LIMITS.perIp || (await bump(ctx, "vis:global", 3600)) > V.LIMITS.perHour * planLimits(ctx.limits).scale) {
 		log("visitor_rate_limited", { ip: o.ip });
 		return show(429, "Too many people are connecting right now. Try again in an hour.");
 	}
@@ -5254,7 +5259,8 @@ async function visitorRequest(ctx: TenantContext, ectx: ExecutionContext, grant:
 	await ctx.DB.batch(pairingCleanup(ctx, now));
 	// checked here so a full queue costs none of the hourly requests, and again in the insert
 	const pending: Json = await ctx.DB.prepare("SELECT COUNT(*) AS n FROM device_requests WHERE status = 'pending' AND expires_ms > ? AND visitor_grant IS NOT NULL").bind(now).first();
-	if ((pending?.n ?? 0) >= V.LIMITS.maxPending || (await bump(ctx, "vis:requests", 3600)) > V.LIMITS.perHour) return null;
+	const { scale } = planLimits(ctx.limits);
+	if ((pending?.n ?? 0) >= V.LIMITS.maxPending * scale || (await bump(ctx, "vis:requests", 3600)) > V.LIMITS.perHour * scale) return null;
 	// The device code is thrown away: nobody can redeem this row at the token endpoint.
 	const hash = await A.sha256(P.newDeviceCode());
 	for (let i = 0; i < 5; i++) {
@@ -5263,7 +5269,7 @@ async function visitorRequest(ctx: TenantContext, ectx: ExecutionContext, grant:
 			 SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM device_requests WHERE (visitor_grant = ? OR visitor_grant IN (SELECT label FROM mcp_grants WHERE visitor_subject = ? AND revoked_at IS NULL)) AND status = 'pending' AND expires_ms > ?)
 			   AND (SELECT COUNT(*) FROM device_requests WHERE status = 'pending' AND expires_ms > ? AND visitor_grant IS NOT NULL) < ? ON CONFLICT DO NOTHING`,
 		).bind(hash, P.newUserCode(), grant.visitor_name, grant.visitor_ip, grant.visitor_country, now, now + V.LIMITS.requestS * 1000, P.INTERVAL_S,
-			grant.label, grant.client_name || "an MCP app", grant.label, grant.visitor_subject, now, now, V.LIMITS.maxPending).run();
+			grant.label, grant.client_name || "an MCP app", grant.label, grant.visitor_subject, now, now, V.LIMITS.maxPending * scale).run();
 		if (r.meta.changes === 1) break;
 		if (await waiting()) return await waiting(); // a concurrent call filed it
 	}
@@ -5307,7 +5313,7 @@ async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorP
 			const now = Date.now();
 			await ctx.DB.prepare(`UPDATE mcp_grants SET peer_label = ?1, peer_hash = ?2 WHERE label = ?3 AND peer_label IS NULL
 				AND (EXISTS (SELECT 1 FROM mcp_grants o WHERE o.peer_label = ?1 AND o.peer_hash = ?2 AND o.revoked_at IS NULL AND o.refresh_expires_ms > ?4)
-					OR (${VISITOR_COUNT_SQL.replace("?", "?4")}) < ?5)`).bind(account.label, account.hash, g.label, now, V.messageLimits(policy).maxVisitors).run();
+					OR (${VISITOR_COUNT_SQL.replace("?", "?4")}) < ?5)`).bind(account.label, account.hash, g.label, now, V.messageLimits(policy, planLimits(ctx.limits).scale).maxVisitors).run();
 			return (await grantByLabel(ctx, g.label))?.peer_label ? account : { state: "waiting" }; // full: their approval stays
 		}
 		if (account.state === "ended") return { state: "ended" };
@@ -5323,7 +5329,7 @@ async function visitorAccess(ctx: TenantContext, grant: Json, policy: V.VisitorP
 /** Give a visitor their own peer. Its token is random and never handed out, so only this grant can use the peer.
  *  `wanted` is the label the owner approved. Without it the visitor is let in automatically, which never undoes a removal. */
 async function admitVisitor(ctx: TenantContext, grant: Json, policy: V.VisitorPolicy, wanted = ""): Promise<string | null> {
-	const max = V.messageLimits(policy).maxVisitors;
+	const max = V.messageLimits(policy, planLimits(ctx.limits).scale).maxVisitors;
 	let hash = await A.sha256(A.randomToken());
 	let label = wanted || await freeLabel(ctx, V.peerLabelBase(grant.visitor_name || ""));
 	for (let i = 0; i < 5; i++) {
@@ -6082,7 +6088,7 @@ async function sendAsVisitor(ctx: TenantContext, ectx: ExecutionContext, peer: {
 	if (text.length > V.LIMITS.maxText) throw new ToolError(`The message is longer than ${V.LIMITS.maxText} characters. Nothing was sent.`);
 	const current = wanted ? await visitorConversation(ctx, peer.label, wanted) : null;
 	if (wanted && !current) throw new ToolError("There is no conversation with that conversationId. Nothing was sent.");
-	const limits = V.messageLimits(policy);
+	const limits = V.messageLimits(policy, planLimits(ctx.limits).scale);
 	// A question from the agent is answered on its own task; anything else starts a new task in the conversation.
 	const taskId = current && A.knownTaskState(current.latest.status.state) === "input-required" ? current.latest.id : undefined;
 	const tooMany = () => new ToolError(`${limits.unanswered} messages to ${agent} are still unanswered. Nothing was sent. Wait for a reply first.`, "too_many_unanswered");
