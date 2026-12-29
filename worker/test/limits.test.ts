@@ -132,3 +132,22 @@ test("a plan's scale raises pairing and visitor limits, not the password lockout
 		["visitor_messages_per_hour", 300], ["visitor_messages_per_hour", 50], ["visitors_per_hour", 150]]);
 	assert.equal(messageLimits("open", 5).unanswered, messageLimits("open").unanswered);
 });
+
+test("busy visitors below their limit never hide a lockout, and a full visitor list is reported", async (t) => {
+	const s = setup(t, { MCP_VISITORS: "ask", WAKE_WEBHOOK_URL: "" });
+	const db = s.env.DB.db, hour = Math.floor(NOW / 3600000), ends = (hour + 1) * 3600000, resetsAt = new Date(ends).toISOString();
+	const rate = db.prepare("INSERT INTO pairing_rate (key, window_start, count, expires_ms) VALUES (?, ?, ?, ?)");
+	for (let i = 0; i < 250; i++) rate.run(`vis:msg:visitor-${i}`, hour, 51, ends);
+	rate.run("pw:global", hour, 50, ends);
+	const read = () => reachedLimits(s.env.DB, { now: NOW, wakes: false, debounceMs: 0, wakesPerHour: 0, requestsPerMinute: 60, visitors: "ask", scale: 3 });
+	assert.deepEqual(await read(), [{ code: "approval_passwords_per_hour", max: 50, resetsAt }]);
+	db.prepare("DELETE FROM pairing_rate").run();
+	const peer = db.prepare("INSERT INTO peers (label, token_hash, created_at, source) VALUES (?, ?, '2026-01-01T00:00:00Z', 'visitor')");
+	for (let i = 0; i < 99; i++) peer.run(`visitor-${i}`, `hash-${i}`);
+	assert.deepEqual(await s.limits(), []);
+	peer.run("visitor-99", "hash-99");
+	assert.deepEqual(await s.limits(), [{ code: "visitors_full", max: 100, resetsAt: null }]);
+	assert.deepEqual(await read(), [], "a plan's scale leaves room for more");
+	db.prepare("UPDATE peers SET revoked_at = '2026-01-02T00:00:00Z' WHERE label = 'visitor-5'").run();
+	assert.deepEqual(await s.limits(), []);
+});

@@ -1,7 +1,7 @@
 // Limits that hold something back now (docs/owner-inspection.md, "Reached limits"). Read-only: it reads the counters
 // that the limits themselves keep, and counts nothing. No message text, IP address or credential is returned.
 import { LIMITS as PAIRING } from "./pairing.ts";
-import { LIMITS as VISITORS, messageLimits, type VisitorPolicy } from "./mcp-visitor.ts";
+import { LIMITS as VISITORS, messageLimits, VISITOR_COUNT_SQL, type VisitorPolicy } from "./mcp-visitor.ts";
 import type { SqlDb } from "./tenancy.ts";
 import { WAKE_DUE_SQL } from "./wake-status.ts";
 
@@ -13,6 +13,7 @@ export type LimitCode =
 	| "pairing_requests_per_hour"
 	| "visitor_requests_waiting"
 	| "visitors_per_hour"
+	| "visitors_full"
 	| "visitor_messages_per_hour"
 	| "approval_passwords_per_hour";
 
@@ -65,7 +66,8 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 export async function reachedLimits(db: SqlDb, s: LimitSettings): Promise<ReachedLimit[]> {
 	const hour = Math.floor(s.now / 3600000), minute = Math.floor(s.now / 60000);
-	const [budget, wakes, rates, counters, requests] = await db.batch([
+	const perVisitor = messageLimits(s.visitors, s.scale);
+	const [budget, wakes, rates, counters, senders, requests, admitted] = await db.batch([
 		db.prepare("SELECT count FROM wake_budget WHERE hour = ?").bind(hour),
 		db.prepare(`SELECT SUM(due < ?1) AS held, SUM(retry AND due > ?2) AS retrying, MIN(CASE WHEN retry AND due > ?2 THEN due END) AS retry_ms
 			FROM (SELECT COALESCE(json_extract(pending_json, '$.attempts'), 0) > 0 AS retry, (${WAKE_DUE_SQL.replace("?", "?3")}) AS due FROM wakes WHERE pending_json IS NOT NULL)`)
@@ -73,9 +75,11 @@ export async function reachedLimits(db: SqlDb, s: LimitSettings): Promise<Reache
 		db.prepare("SELECT peer, MAX(minute) AS minute FROM rate WHERE minute > ? AND count > ? GROUP BY peer ORDER BY minute DESC, peer LIMIT ?")
 			.bind(minute - MINUTES_SHOWN, s.requestsPerMinute, PEERS_MAX),
 		db.prepare(`SELECT key, count, expires_ms FROM pairing_rate WHERE expires_ms > ?
-			AND (key IN ('dev:global', 'pw:global', 'vis:global', 'vis:requests', 'vis:msg') OR key GLOB 'vis:msg:*')
-			ORDER BY count DESC, key LIMIT 200`).bind(s.now),
+			AND key IN ('dev:global', 'pw:global', 'vis:global', 'vis:requests', 'vis:msg') ORDER BY count DESC, key`).bind(s.now),
+		db.prepare("SELECT key, count, expires_ms FROM pairing_rate WHERE expires_ms > ? AND key GLOB 'vis:msg:*' AND count >= ? ORDER BY count DESC, key LIMIT ?")
+			.bind(s.now, perVisitor.perHour, PEERS_MAX),
 		db.prepare("SELECT visitor_grant IS NOT NULL AS visitor, COUNT(*) AS n FROM device_requests WHERE status = 'pending' AND expires_ms > ? GROUP BY 1").bind(s.now),
+		db.prepare(`SELECT (${VISITOR_COUNT_SQL}) AS n`).bind(s.now),
 	]) as { results?: any[] }[];
 	const out: ReachedLimit[] = [];
 
@@ -97,9 +101,9 @@ export async function reachedLimits(db: SqlDb, s: LimitSettings): Promise<Reache
 	if (waiting(0) >= PAIRING.maxPending * s.scale) out.push({ code: "pairing_requests_waiting", max: PAIRING.maxPending * s.scale, resetsAt: null });
 	if (waiting(1) >= VISITORS.maxPending * s.scale) out.push({ code: "visitor_requests_waiting", max: VISITORS.maxPending * s.scale, resetsAt: null });
 
-	const perVisitor = messageLimits(s.visitors, s.scale);
+	if (s.visitors !== "off" && Number(admitted?.results?.[0]?.n ?? 0) >= perVisitor.maxVisitors) out.push({ code: "visitors_full", max: perVisitor.maxVisitors, resetsAt: null });
+
 	const visitors: ReachedLimit[] = [];
-	let messagesListed = 0;
 	for (const r of counters?.results ?? []) {
 		const key = String(r.key), count = Number(r.count), resetsAt = iso(Number(r.expires_ms));
 		if (key === "dev:global" && count >= PAIRING.perHour * s.scale) out.push({ code: "pairing_requests_per_hour", max: PAIRING.perHour * s.scale, resetsAt });
@@ -109,10 +113,10 @@ export async function reachedLimits(db: SqlDb, s: LimitSettings): Promise<Reache
 			if (!visitors.length) visitors.push({ code: "visitors_per_hour", max: VISITORS.perHour * s.scale, resetsAt });
 		} else if (key === "vis:msg" && perVisitor.totalPerHour !== null && count >= perVisitor.totalPerHour) {
 			out.push({ code: "visitor_messages_per_hour", max: perVisitor.totalPerHour, resetsAt });
-		} else if (key.startsWith("vis:msg:") && count >= perVisitor.perHour && messagesListed < PEERS_MAX) {
-			messagesListed += 1;
-			out.push({ code: "visitor_messages_per_hour", max: perVisitor.perHour, resetsAt, peer: key.slice(8) });
 		}
+	}
+	if (s.visitors !== "off") for (const r of senders?.results ?? []) {
+		out.push({ code: "visitor_messages_per_hour", max: perVisitor.perHour, resetsAt: iso(Number(r.expires_ms)), peer: String(r.key).slice(8) });
 	}
 	return [...out, ...visitors];
 }

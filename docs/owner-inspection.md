@@ -82,6 +82,7 @@ Reading the list counts toward no limit.
 | `pairing_requests_per_hour` | New pairing requests |
 | `visitor_requests_waiting` | New visitors who need approval, until the owner answers some or they expire |
 | `visitors_per_hour` | New visitor sign-ins or approval requests |
+| `visitors_full` | New visitors, until the owner removes some |
 | `visitor_messages_per_hour` | Messages from the visitor `peer`, or from all visitors when there is no `peer` |
 | `approval_passwords_per_hour` | Approvals with the approval password, after too many wrong ones |
 
