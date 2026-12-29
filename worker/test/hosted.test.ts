@@ -1383,3 +1383,34 @@ test("F11 regression: hosted TenantStore reads APPROVAL_OIDC_CLIENT_SECRET from 
 	});
 	assert.equal(legacyPost.status, 302, "legacy plaintext OIDC secret keeps working until migrated");
 });
+
+test("pushed plan limits raise the default Claude wake cap and requests a minute, and an owner's own cap wins", async (t) => {
+	const mf = await start({
+		bindings: { TENANCY: "host", TENANT_DOMAIN: "example.com", TENANT_SECRETS_KEY: "platform-secret", DATA_REGION: "", RATE_PER_MIN: "1" },
+		kvNamespaces: { TENANT_DIRECTORY: "tenants" },
+		durableObjects: { TENANT_DO: { className: "TenantStore", useSQLite: true } },
+	});
+	t.after(() => mf.dispose());
+	const kv = await mf.getKVNamespace("TENANT_DIRECTORY");
+	const ns = await mf.getDurableObjectNamespace("TENANT_DO");
+	await kv.put("tenant:umay", JSON.stringify({ id: "id-umay", status: "active", region: "default", version: 1 }));
+	const stub = ns.get(ns.idFromName("id-umay")) as unknown as { pushConfig(b: Record<string, unknown>): Promise<unknown> };
+	let version = 0;
+	const cap = async (preset: string, limits: Record<string, unknown>, config: Record<string, string> = {}) => {
+		await stub.pushConfig({ version: ++version, tenantId: "id-umay", name: "umay", status: "active", ownerTokenHash: await sha256("owner-umay"), limits, config: { WAKE_PRESET: preset, ...config } });
+		const res = await mf.dispatchFetch("https://umay.example.com/owner/wake/preview", { headers: { authorization: "Bearer owner-umay" } });
+		return (await res.json() as { maxPerHour?: number }).maxPerHour;
+	};
+	const plan = { retentionDays: 90, scale: 3, wakesPerHour: 30 };
+	assert.equal(await cap("claude-code", {}), 25);
+	assert.equal(await cap("claude-code", plan), 30);
+	assert.equal(await cap("claude-code", plan, { WAKE_MAX_PER_HOUR: "7" }), 7);
+	assert.equal(await cap("generic", plan), 0, "a preset without a cap gets none");
+
+	const issued = await (await mf.dispatchFetch("https://umay.example.com/owner/peers", { method: "POST", headers: { authorization: "Bearer owner-umay", "content-type": "application/json" }, body: '{"label":"ada"}' })).json() as { token: string };
+	const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tasks/get", params: { id: "none" } });
+	while (Date.now() % 60_000 > 50_000) await new Promise((r) => setTimeout(r, 500)); // stay in one minute
+	const statuses = [];
+	for (let i = 0; i < 4; i++) statuses.push((await mf.dispatchFetch("https://umay.example.com/", { method: "POST", headers: { authorization: `Bearer ${issued.token}`, "content-type": "application/json" }, body })).status);
+	assert.deepEqual(statuses.map((s) => s === 429), [false, false, false, true], "three times the one request allowed");
+});

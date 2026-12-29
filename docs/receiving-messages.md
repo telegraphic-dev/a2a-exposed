@@ -127,7 +127,7 @@ The hint command is `WAKE_CLI_COMMAND` when set, otherwise `npx -y a2a-exposed@l
 | `address_change` | A paired peer proved a new callback host, or bound a pairing identity for the first time. Tell the human the peer label and the host in the preview. No second approval is required. Revoke the peer token if the change is unexpected |
 | `test` | A test wake. No message on the A2A endpoint |
 
-`--max-per-hour` / `WAKE_MAX_PER_HOUR` of `0`, or leaving it unset, leaves wakes unlimited. The `claude-code` preset defaults to 25 an hour when the cap is unset, and to a 20 second debounce. Other presets default to a 10 second debounce and no hourly cap.
+`--max-per-hour` / `WAKE_MAX_PER_HOUR` of `0`, or leaving it unset, leaves wakes unlimited. The `claude-code` preset defaults to 25 an hour when the cap is unset (a hosted plan can raise that default), and to a 20 second debounce. Other presets default to a 10 second debounce and no hourly cap.
 
 ## Presets
 

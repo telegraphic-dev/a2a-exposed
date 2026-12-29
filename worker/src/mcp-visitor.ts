@@ -38,12 +38,18 @@ export const LIMITS = {
 	waitS: 25, // longest check_reply wait
 };
 
-/** Message limits. Nobody vouched for a visitor of an open agent, so each gets less and all of them share a total. */
-export function messageLimits(policy: VisitorPolicy): { perHour: number; unanswered: number; totalPerHour: number | null; maxVisitors: number } {
+/** Message limits. Nobody vouched for a visitor of an open agent, so each gets less and all of them share a total.
+ *  A hosted plan's `scale` raises all but the unanswered count, which clears with a reply. */
+export function messageLimits(policy: VisitorPolicy, scale = 1): { perHour: number; unanswered: number; totalPerHour: number | null; maxVisitors: number } {
 	return policy === "open"
-		? { perHour: 10, unanswered: 3, totalPerHour: 60, maxVisitors: 500 }
-		: { perHour: 30, unanswered: 10, totalPerHour: null, maxVisitors: 100 };
+		? { perHour: 10 * scale, unanswered: 3, totalPerHour: 60 * scale, maxVisitors: 500 * scale }
+		: { perHour: 30 * scale, unanswered: 10, totalPerHour: null, maxVisitors: 100 * scale };
 }
+
+/** How many visitors take a place. An approved account with no app connected takes none until it comes back. Binds the time in ms. */
+export const VISITOR_COUNT_SQL = `SELECT COUNT(*) FROM peers p WHERE p.source = 'visitor' AND p.revoked_at IS NULL
+	AND (NOT EXISTS (SELECT 1 FROM visitor_accounts a WHERE a.peer_label = p.label AND a.peer_hash = p.token_hash)
+		OR EXISTS (SELECT 1 FROM mcp_grants g WHERE g.peer_label = p.label AND g.peer_hash = p.token_hash AND g.revoked_at IS NULL AND g.refresh_expires_ms > ?))`;
 
 /** How long a Tasks handle follows a reply. Claude stops tracking a task after the same 7 days. */
 export const TASK_TTL_MS = 7 * 86_400_000;
