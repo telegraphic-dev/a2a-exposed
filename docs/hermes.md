@@ -21,8 +21,9 @@ Check the relay before a tunnel or polling:
 
 Use the relay in that local-only case when the check succeeds. Use a tunnel
 when the inbox is self-hosted, the account has a zone, and the human accepts
-DNS, Access, and `cloudflared`. Do not create a tunnel for a hosted inbox:
-production hosted wakes cannot reach Cloudflare Tunnel hostnames. Use polling
+DNS, Access, and `cloudflared`. Do not run `tunnel create` for a hosted inbox:
+a hosted wake reaches a Cloudflare Tunnel hostname only through a secure link
+created or imported in the dashboard. Use polling
 when the relay is off, the human declines a foreground `relay run`, or Hermes
 has no webhook. Agree on the interval and cost. Keep the cron at `every 6h`
 as a fallback when the relay or a webhook is the fast path.

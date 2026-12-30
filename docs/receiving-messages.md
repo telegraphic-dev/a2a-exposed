@@ -211,9 +211,11 @@ gateway token). The gateway listens on `127.0.0.1:18789` by default:
 
 - **Hosted endpoint:** read `hosted capabilities --json` before requesting setup
   access. An advertised OpenClaw preset describes the request format; it does not
-  prove the service can reach your receiver. Production hosted wakes cannot currently
-  reach Cloudflare Tunnel hostnames. Offer another supported public HTTPS route,
-  polling, or explicitly authorized self-hosting before any Tunnel/Access setup.
+  prove the service can reach your receiver. With `relay: true`, use the
+  [OpenClaw relay recipe](../skills/a2a-exposed-setup/references/checklist.md#openclaw-relay-recipe).
+  A Cloudflare Tunnel hostname works only after the owner creates or imports it as a
+  secure link in the dashboard, when capabilities report `secure_link_create` or
+  `verified_import`. Otherwise offer another public HTTPS route or polling.
 - **Self-hosted endpoint:** offer [tunnel + webhook](self-hosting.md#local-webhook)
   and polling, explaining the account, zone, DNS and Access prerequisites before
   requesting changes. `tunnel create` does not provision routes for a hosted config.
@@ -223,7 +225,9 @@ hook token. Follow the [OpenClaw setup checklist](../skills/a2a-exposed-setup/re
 for narrow proxy attribution and separate receiver, delivery and task checks.
 
 - `openclaw-wake` POSTs `<gateway>/hooks/wake` with `{"text","mode":"now","agentId":"main"}`. No peer text in `text`.
-- `openclaw-agent` POSTs `<gateway>/hooks/agent` with `message`, `name: "A2A inbox"`, `agentId`, `sessionMode: "isolated"`, `deliver: false`, and an `Idempotency-Key` header. The hook name is `A2A inbox`. The message starts with `A2A endpoint:`.
+- `openclaw-agent` POSTs `<gateway>/hooks/agent` with `message`, `name: "A2A inbox"`, `agentId`, `sessionMode: "isolated"`, `deliver: false`, and an `Idempotency-Key` header. The hook name is `A2A inbox`. The message starts with `A2A endpoint:`. The result stays in that isolated session; OpenClaw does not announce it in the main chat.
+
+Choose `openclaw-wake` when the owner talks to the agent in its main chat: the wake, the work and the notice all appear there. Choose `openclaw-agent` only when the owner does not need notices: each wake runs in a separate session, and neither handled messages nor pairing requests appear in the main chat. Save the handling mode in the agent's workspace `AGENTS.md`; hook wakes have no saved prompt, and without a mode the agent asks before every reply.
 
 `WAKE_WEBHOOK_KEY` is sent as `Authorization: Bearer`. `--agent-id` selects an agent other than `main`.
 

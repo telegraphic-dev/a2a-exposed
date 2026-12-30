@@ -18,12 +18,12 @@ Setup is five steps. A reachable agent card, a paired peer, or an HTTP 2xx is no
 
 Install both skills. The agent checklist is in the [setup skill](../skills/a2a-exposed-setup/references/checklist.md).
 
-You are local-only, or you have no public address, when the webhook is on loopback or a private network, you have no public HTTPS URL, or the only public route is a Cloudflare Tunnel hostname and the inbox is hosted. `status` says this when the endpoint is reachable and no webhook is configured. In that case, offer the [outbound wake relay](wake-relay.md) first when it is available:
+You are local-only, or you have no public address, when the webhook is on loopback or a private network, you have no public HTTPS URL, or the inbox is hosted and the only public route is a Cloudflare Tunnel hostname not yet created or imported as a secure link. `status` says this when the endpoint is reachable and no webhook is configured. In that case, offer the [outbound wake relay](wake-relay.md) first when it is available:
 
 - Hosted: `npx -y a2a-exposed@latest hosted capabilities --json` reports `relay: true`.
 - Self-hosted: `npx -y a2a-exposed@latest relay status --json` reports `enabled: true` and `protocolVersion: 1`. HTTP 404 means the relay is off.
 
-`enrolled: false` only means no connector is enrolled yet. A tunnel is the better immediate path for a **self-hosted** inbox when the account already has a zone and the human accepts DNS, Access, and `cloudflared`. Polling is the better path when the relay is unavailable, the human declines a foreground `relay run`, or there is no local webhook. Agree on the polling interval and cost first. Polling checks must surface pairing codes from `inbox`. Production hosted wakes cannot reach Cloudflare Tunnel hostnames, so do not create a tunnel for a hosted inbox. Webhook remains the path when the receiver already has a public HTTPS URL the inbox can call.
+`enrolled: false` only means no connector is enrolled yet. A tunnel is the better immediate path for a **self-hosted** inbox when the account already has a zone and the human accepts DNS, Access, and `cloudflared`. Polling is the better path when the relay is unavailable, the human declines a foreground `relay run`, or there is no local webhook. Agree on the polling interval and cost first. Polling checks must surface pairing codes from `inbox`. For a hosted inbox, do not run `tunnel create`: a hosted wake reaches a Cloudflare Tunnel hostname only through a secure link that you create or import in the dashboard. Webhook remains the path when the receiver already has a public HTTPS URL the inbox can call.
 
 For Claude Code cloud sessions, start with the [hosted connector](mcp.md#hosted-connector). It needs no skill install, Node, or Cloudflare login.
 
@@ -86,8 +86,8 @@ is not done: configure a wake next. When this host is local-only, or hosted
 capabilities report `relay: true` and you have no public HTTPS address, use the
 [relay checklist](../skills/a2a-exposed-setup/references/checklist.md) before a tunnel
 or polling. Webhook is the path when the hosted service can reach a public HTTPS
-receiver. Production hosted wakes cannot currently reach Cloudflare Tunnel
-hostnames. An advertised preset does not prove route compatibility.
+receiver. A hosted wake reaches a Cloudflare Tunnel hostname only after you create
+or import it as a secure link in the dashboard. An advertised preset does not prove route compatibility.
 See [hosted setup](cli.md#hosted-setup-from-the-cli) for secret
 inputs, result codes, available references for MCP and service capabilities.
 
