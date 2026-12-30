@@ -86,8 +86,8 @@ is not done: configure a wake next. When this host is local-only, or hosted
 capabilities report `relay: true` and you have no public HTTPS address, use the
 [relay checklist](../skills/a2a-exposed-setup/references/checklist.md) before a tunnel
 or polling. Webhook is the path when the hosted service can reach a public HTTPS
-receiver. Production hosted wakes cannot currently reach Cloudflare Tunnel
-hostnames. An advertised preset does not prove route compatibility.
+receiver. A hosted wake reaches a Cloudflare Tunnel hostname only after you create
+or import it as a secure link in the dashboard. An advertised preset does not prove route compatibility.
 See [hosted setup](cli.md#hosted-setup-from-the-cli) for secret
 inputs, result codes, available references for MCP and service capabilities.
 

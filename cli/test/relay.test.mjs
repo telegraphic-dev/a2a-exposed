@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import http from "node:http";
+import { spawn, spawnSync } from "node:child_process";
 import { localDestination, relayEndpoint, protectedToken, runConnector } from "../lib/relay.mjs";
 
 const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "relay-cli-config-"));
@@ -79,4 +80,25 @@ test("expired/skewed frames and a cancelled request clearing at capacity do not 
 test("wake unset in relay mode refuses before deleting application credentials", () => {
 	const result = spawnSync(process.execPath, [bin.pathname, "wake", "unset"], { encoding: "utf8", env: { ...process.env, A2A_CONFIG_DIR: configDir, DO_NOT_TRACK: "1", WAKE_TRANSPORT: "relay" } });
 	assert.equal(result.status, 1); assert.match(result.stderr, /relay mode: use relay revoke/);
+});
+
+test("relay create names the applied config version by itself, and an explicit one wins", async () => {
+	const bodies = []; let enrolled = false;
+	const server = http.createServer((req, res) => {
+		let body = ""; req.on("data", d => { body += d; }); req.on("end", () => {
+			res.setHeader("content-type", "application/json");
+			if (req.method === "GET") return res.end(JSON.stringify({ enabled: true, enrolled, generation: enrolled ? 1 : 0, configVersion: 7 }));
+			bodies.push(JSON.parse(body)); enrolled = true; res.end(JSON.stringify({ connectorId: "default", generation: 1, protocolVersion: 1 }));
+		});
+	});
+	await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relay-create-"));
+	const create = (name, ...args) => new Promise(resolve => {
+		const child = spawn(process.execPath, [bin.pathname, "relay", "create", "--token-file", path.join(dir, name), ...args], { env: { ...process.env, A2A_CONFIG_DIR: dir, DO_NOT_TRACK: "1", A2A_BASE_URL: `http://127.0.0.1:${server.address().port}`, A2A_OWNER_TOKEN: "dummy-owner" } });
+		let err = ""; child.stderr.on("data", d => { err += d; }); child.on("exit", code => resolve({ code, err }));
+	});
+	try {
+		const auto = await create("auto"); assert.equal(auto.code, 0, auto.err); assert.equal(bodies[0].configVersion, 7);
+		const explicit = await create("explicit", "--config-version", "3"); assert.equal(explicit.code, 0, explicit.err); assert.equal(bodies[1].configVersion, 3);
+	} finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

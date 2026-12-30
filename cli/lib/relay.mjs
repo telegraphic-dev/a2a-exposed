@@ -127,11 +127,13 @@ export async function relay(action, o) {
 	}
 	if (action === 'create') {
 		if (!file) throw new CliError('relay create requires --token-file (credential is never printed)');
+		// A hosted inbox refuses an enrollment that does not name its applied config version. Read it before reserving the file.
+		const configVersion = o['config-version'] ? Number(o['config-version']) : (await owner('GET', '/owner/wake/relay')).configVersion;
 		// Reserve before rotating remote authority; never overwrite a previous credential accidentally.
 		let fd;
 		try { fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600); }
 		catch { throw new CliError("cannot create relay token file; choose a new filename in a writable directory (existing files are never overwritten)"); }
-		try { const token = 'a2ar_' + randomBytes(32).toString('base64url'); fs.writeFileSync(fd, token + '\n'); fs.fsyncSync(fd); const result = await owner('POST', '/owner/wake/relay', { credentialHash: createHash('sha256').update(token).digest('hex'), idempotencyKey: randomBytes(24).toString('base64url'), ...(o['config-version'] ? { configVersion: Number(o['config-version']) } : {}) }); const confirmed = await owner("GET", "/owner/wake/relay"); if (!confirmed.enrolled || confirmed.generation !== result.generation) throw new Error("unconfirmed"); console.log(JSON.stringify({ enrolled: true, generation: result.generation, tokenFile: file })); }
+		try { const token = 'a2ar_' + randomBytes(32).toString('base64url'); fs.writeFileSync(fd, token + '\n'); fs.fsyncSync(fd); const result = await owner('POST', '/owner/wake/relay', { credentialHash: createHash('sha256').update(token).digest('hex'), idempotencyKey: randomBytes(24).toString('base64url'), ...(configVersion ? { configVersion } : {}) }); const confirmed = await owner("GET", "/owner/wake/relay"); if (!confirmed.enrolled || confirmed.generation !== result.generation) throw new Error("unconfirmed"); console.log(JSON.stringify({ enrolled: true, generation: result.generation, tokenFile: file })); }
 		catch { throw new CliError('relay enrollment unconfirmed; credential file retained. Check relay status before rotating again'); } finally { fs.closeSync(fd); }
 		return;
 	}

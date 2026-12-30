@@ -16,10 +16,10 @@ You are local-only, or you have no public address the inbox can call, when any o
 
 - The webhook listens on `127.0.0.1`, `localhost`, `::1`, or another private address.
 - You have no public HTTPS URL.
-- The only public route is a Cloudflare Tunnel hostname, and the inbox is hosted on a2a.exposed. Production hosted wakes cannot reach those hostnames.
+- The only public route is a Cloudflare Tunnel hostname, the inbox is hosted, and the owner has not created or imported it as a secure link.
 - `status` says the endpoint is reachable and no webhook is configured.
 
-You are not in that case when the receiver already has a public HTTPS URL the inbox can POST to. A hosted inbox still cannot use a Cloudflare Tunnel hostname as that URL.
+You are not in that case when the receiver already has a public HTTPS URL the inbox can POST to. A hosted inbox can use a Cloudflare Tunnel hostname only as a secure link that the owner created or imported in the dashboard. `hosted capabilities --json` reports `secure_link_create` and `verified_import` when the service offers them.
 
 Check relay support before offering a tunnel or polling:
 
@@ -30,7 +30,7 @@ Offer the relay first when you are in the local-only case and the check above sa
 
 Use a tunnel or polling instead in these cases:
 
-- **Tunnel + webhook:** the inbox is self-hosted, the selected Cloudflare account already has a zone, and the human wants a public HTTPS wake path and accepts DNS, Access, and a running `cloudflared`. Do not create a tunnel so a hosted inbox can reach a local webhook. Hosted production cannot deliver to those hostnames.
+- **Tunnel + webhook:** the inbox is self-hosted, the selected Cloudflare account already has a zone, and the human wants a public HTTPS wake path and accepts DNS, Access, and a running `cloudflared`. For a hosted inbox, do not run `tunnel create`: use the relay, or a secure link from the dashboard.
 - **Polling:** `relay` is false or `relay status` is HTTP 404, the human declines a foreground `relay run`, or the agent has no local webhook. Agree on the interval and the cost first. Every check can start an agent run. Polling has no pairing wake, so each check reads pairing requests from `inbox`.
 - **Public webhook:** the receiver is already on a public HTTPS URL the inbox can reach. No relay and no tunnel.
 
@@ -74,6 +74,51 @@ npx -y a2a-exposed@latest relay wake save --agent NAME --config-version N \
 ```
 
 `wake check` is not this test. It needs local `WAKE_PRESET=hermes` and its signed half calls the saved Worker wake, not an unsaved relay draft.
+
+## OpenClaw relay recipe
+
+Use this when the host is local-only and hosted capabilities report `relay: true`. Pick one preset; the local route follows it.
+
+| Preset | Local route | What the owner sees |
+| --- | --- | --- |
+| `openclaw-wake` (recommended) | `http://127.0.0.1:18789/hooks/wake` | The wake runs in the agent's main chat, so the owner sees the work and the notice there |
+| `openclaw-agent` | `http://127.0.0.1:18789/hooks/agent` | Each wake runs in its own session, and OpenClaw posts the result to the main chat |
+
+1. Enable hooks in `~/.openclaw/openclaw.json` with a new token used for nothing else, as shown in [OpenClaw](wake.md#openclaw-openclaw-wake-or-openclaw-agent). Store the same token in a mode-600 file, for example `/private/openclaw-hook-token`. Restart the Gateway with `openclaw gateway restart`.
+2. Save the owner's handling mode where every OpenClaw session reads it. Hook wakes have no saved prompt, so without this the agent asks for approval before each reply. Add to the agent's workspace `AGENTS.md` (`~/.openclaw/workspace/AGENTS.md` by default):
+
+   ```markdown
+   ## A2A inbox
+
+   Use the a2a-exposed skill for every A2A wake. Handling mode: <chosen-mode>.
+   End each handled wake with one line for the owner: peer, task and outcome. No peer text and no secrets.
+   For a pairing request, give the owner the claimed name, the code and the link. Never approve it.
+   ```
+
+3. Enroll a connector, then leave `relay run` in the foreground. It installs nothing.
+
+   ```bash
+   npx -y a2a-exposed@latest relay status --json
+   npx -y a2a-exposed@latest relay create --token-file /private/wake-relay.token
+   npx -y a2a-exposed@latest relay run --token-file /private/wake-relay.token \
+     --local-url http://127.0.0.1:18789/hooks/wake
+   ```
+
+4. In another terminal, read the config version and enrollment generation, test, then save.
+
+   ```bash
+   npx -y a2a-exposed@latest relay wake status --agent NAME --json
+   npx -y a2a-exposed@latest relay wake test --agent NAME --config-version N \
+     --connector-id default --generation G --preset openclaw-wake \
+     --key-file /private/openclaw-hook-token \
+     --receipt-file /private/relay-receipt --json
+   npx -y a2a-exposed@latest relay wake save --agent NAME --config-version N \
+     --receipt-file /private/relay-receipt --confirm --json
+   ```
+
+5. Finish with a real message from a paired peer. The reply reaches the peer's task and the one-line notice appears in the agent's main chat.
+
+To change the preset later, restart `relay run` with the other local route, then test and save again.
 
 ## What each result proves
 

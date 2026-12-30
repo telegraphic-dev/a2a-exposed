@@ -68,10 +68,10 @@ test("openclaw-wake: no peer text, mode now, agentId", async () => {
 	assert.ok(!b.text.includes("Please"), "preview must not be included");
 });
 
-test("openclaw-agent: isolated, deliver false, idempotency key", async () => {
+test("openclaw-agent: isolated, result delivered to the main chat, idempotency key", async () => {
 	const r = (await renderWake({ preset: "openclaw-agent", url: "https://gw/hooks/agent", key: "h" }, ev, { requestId: "rid-1" }))!;
 	const b = JSON.parse(r.body);
-	assert.equal(b.sessionMode, "isolated"); assert.equal(b.deliver, false); assert.equal(b.agentId, "main");
+	assert.equal(b.sessionMode, "isolated"); assert.equal(b.deliver, true); assert.ok(!("channel" in b) && !("to" in b)); assert.equal(b.agentId, "main");
 	assert.equal(b.name, "A2A inbox");
 	assert.match(b.message, /^A2A endpoint:/);
 	assert.equal(r.headers["idempotency-key"], "rid-1");
