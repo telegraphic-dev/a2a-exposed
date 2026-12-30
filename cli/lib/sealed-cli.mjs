@@ -282,6 +282,7 @@ export async function openRows(rows, o, { historical = false, markFailure = true
    }, { archive: historical }));
   } catch (error) {
    const codes = { replay: "too_old", key_lost: "key_missing", key_unknown: "key_missing", key_changed: "key_changed", no_pin: "no_pin", key_store_consent: "os_consent_required", binding_mismatch: "binding_mismatch", plaintext_from_pinned_peer: "plaintext_from_pinned_peer", pin_revoked: "pin_revoked", archive_only: "archive_only", keys_rotated: "keys_rotated" };
+   // Without the flag the pin check cannot run, so an ordinary row is held too, but never called encrypted.
    const reason = process.env.A2A_SEALED_ENABLED !== "1" ? "encryption_disabled" : codes[error?.code] || "verification_failed";
    const next = ({
     os_consent_required: "Re-run with --allow-os-consent when a human can answer the OS authorization prompt.",
@@ -297,7 +298,7 @@ export async function openRows(rows, o, { historical = false, markFailure = true
     keys_rotated: error.message,
    })[reason] || "Preserve the original keys and pairing; inspect keys status --json. Do not resend. Report the taskId and contextId shown on this row to the inbox owner for investigation. No plaintext fallback.";
    // Do not echo unverified text, data or provider errors, even in JSON mode.
-   out.push({ taskId: row.taskId ?? row.task_id ?? null, contextId: row.contextId ?? row.context_id ?? null, from: peer, encrypted: reason !== "plaintext_from_pinned_peer", locallyOpened: false, reason, next, text: reason === "plaintext_from_pinned_peer" ? "[unencrypted message refused from pinned peer]" : "[encrypted message]" });
+   out.push({ taskId: row.taskId ?? row.task_id ?? null, contextId: row.contextId ?? row.context_id ?? null, from: peer, encrypted: Boolean(envelope), locallyOpened: false, reason, next, text: envelope ? "[encrypted message]" : reason === "plaintext_from_pinned_peer" ? "[unencrypted message refused from pinned peer]" : "[unencrypted message withheld]" });
    if (markFailure) process.exitCode = 1;
   }
  }

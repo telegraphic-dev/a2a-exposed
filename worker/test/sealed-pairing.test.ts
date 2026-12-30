@@ -458,6 +458,9 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   // Mixed rows: a refused plaintext downgrade cannot hide the valid encrypted history.
   assert.equal((await owner("bob","/owner/history","POST",{contextId:sent.contextId,dir:"in",peer:p.peer,taskId:sent.taskId,text:"untrusted plaintext downgrade"})).status,200);
   const mixed=await cli("bob",["history",sent.contextId,"--json"]);assert.equal(mixed.code,1);const mixedRows=JSON.parse(mixed.out);assert.ok(mixedRows.some((x:any)=>x.text===secret&&x.locallyOpened));assert.ok(mixedRows.some((x:any)=>x.reason==="plaintext_from_pinned_peer"&&x.encrypted===false));assert.equal(mixed.out.includes("untrusted plaintext downgrade"),false);
+  // With the local flag off every row stays held, but only the sealed one is reported as encrypted.
+  const flagOff=await cli("bob",["history",sent.contextId,"--json"],false);assert.equal(flagOff.code,1);const offRows=JSON.parse(flagOff.out).filter((x:any)=>x.reason==="encryption_disabled");
+  assert.ok(offRows.some((x:any)=>x.encrypted===true&&x.text==="[encrypted message]"));assert.ok(offRows.some((x:any)=>x.encrypted===false&&x.text==="[unencrypted message withheld]"));assert.equal(flagOff.out.includes("untrusted plaintext downgrade"),false);
 
  }
  // Exact size boundaries: the last valid character and encoded-byte sizes send; one more

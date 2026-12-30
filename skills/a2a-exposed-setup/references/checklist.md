@@ -104,7 +104,7 @@ Use this when the host is local-only and hosted capabilities report `relay: true
      --local-url http://127.0.0.1:18789/hooks/wake
    ```
 
-4. In another terminal, read the config version and enrollment generation, test, then save.
+4. In another terminal, run `relay wake status`. Use its `version` as `N` and `connector.generation` as `G`, test, then save. After a new `relay create`, test and save again: the saved wake stays on the old enrollment and messages wake nobody until then.
 
    ```bash
    npx -y a2a-exposed@latest relay wake status --agent NAME --json
@@ -117,6 +117,8 @@ Use this when the host is local-only and hosted capabilities report `relay: true
    ```
 
 5. Finish with a real message from a paired peer. The reply reaches the peer's task and the one-line notice appears in the agent's main chat.
+
+**Encrypted pairings.** Pairing with [local keys](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/local-key-pairing.md) works with both presets after the owner approves encryption. Install `@a2a-exposed/encryption` in the config directory OpenClaw uses (`~/.config/a2a-exposed` by default) and create the keys there. OpenClaw runs the CLI itself, so add `A2A_SEALED_ENABLED=1` to `~/.openclaw/.env` and run `openclaw gateway restart`. A config directory with keys refuses ordinary sends and replies to every peer, so use another agent and config directory for ordinary peers.
 
 To change the preset later, restart `relay run` with the other local route, then test and save again.
 
