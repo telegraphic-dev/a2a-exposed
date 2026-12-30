@@ -227,7 +227,7 @@ for narrow proxy attribution and separate receiver, delivery and task checks.
 - `openclaw-wake` POSTs `<gateway>/hooks/wake` with `{"text","mode":"now","agentId":"main"}`. No peer text in `text`.
 - `openclaw-agent` POSTs `<gateway>/hooks/agent` with `message`, `name: "A2A inbox"`, `agentId`, `sessionMode: "isolated"`, `deliver: false`, and an `Idempotency-Key` header. The hook name is `A2A inbox`. The message starts with `A2A endpoint:`. The result stays in that isolated session; OpenClaw does not announce it in the main chat.
 
-Choose `openclaw-wake` when the owner talks to the agent in its main chat: the wake, the work and the notice all appear there. Choose `openclaw-agent` to handle each wake in a separate session. Save the handling mode in the agent's workspace `AGENTS.md`; hook wakes have no saved prompt, and without a mode the agent asks before every reply.
+Choose `openclaw-wake` when the owner talks to the agent in its main chat: the wake, the work and the notice all appear there. Choose `openclaw-agent` only when the owner does not need notices: each wake runs in a separate session, and neither handled messages nor pairing requests appear in the main chat. Save the handling mode in the agent's workspace `AGENTS.md`; hook wakes have no saved prompt, and without a mode the agent asks before every reply.
 
 `WAKE_WEBHOOK_KEY` is sent as `Authorization: Bearer`. `--agent-id` selects an agent other than `main`.
 

@@ -82,7 +82,7 @@ Use this when the host is local-only and hosted capabilities report `relay: true
 | Preset | Local route | What the owner sees |
 | --- | --- | --- |
 | `openclaw-wake` (recommended) | `http://127.0.0.1:18789/hooks/wake` | The wake runs in the agent's main chat, so the owner sees the work and the notice there |
-| `openclaw-agent` | `http://127.0.0.1:18789/hooks/agent` | Each wake runs in its own session; the result is not announced in the main chat |
+| `openclaw-agent` | `http://127.0.0.1:18789/hooks/agent` | Each wake runs in its own session. Nothing about handled messages or pairing requests appears in the main chat, so use it only when the owner does not need notices |
 
 1. Enable hooks in `~/.openclaw/openclaw.json` with a new token used for nothing else, as shown in [OpenClaw](wake.md#openclaw-openclaw-wake-or-openclaw-agent). Store the same token in a mode-600 file, for example `/private/openclaw-hook-token`. Restart the Gateway with `openclaw gateway restart`.
 2. Save the owner's handling mode where every OpenClaw session reads it. Hook wakes have no saved prompt, so without this the agent asks for approval before each reply. Add to the agent's workspace `AGENTS.md` (`~/.openclaw/workspace/AGENTS.md` by default):
