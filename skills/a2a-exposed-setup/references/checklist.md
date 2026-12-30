@@ -82,7 +82,7 @@ Use this when the host is local-only and hosted capabilities report `relay: true
 | Preset | Local route | What the owner sees |
 | --- | --- | --- |
 | `openclaw-wake` (recommended) | `http://127.0.0.1:18789/hooks/wake` | The wake runs in the agent's main chat, so the owner sees the work and the notice there |
-| `openclaw-agent` | `http://127.0.0.1:18789/hooks/agent` | Each wake runs in its own session, and OpenClaw posts the result to the main chat |
+| `openclaw-agent` | `http://127.0.0.1:18789/hooks/agent` | Each wake runs in its own session; the result is not announced in the main chat |
 
 1. Enable hooks in `~/.openclaw/openclaw.json` with a new token used for nothing else, as shown in [OpenClaw](wake.md#openclaw-openclaw-wake-or-openclaw-agent). Store the same token in a mode-600 file, for example `/private/openclaw-hook-token`. Restart the Gateway with `openclaw gateway restart`.
 2. Save the owner's handling mode where every OpenClaw session reads it. Hook wakes have no saved prompt, so without this the agent asks for approval before each reply. Add to the agent's workspace `AGENTS.md` (`~/.openclaw/workspace/AGENTS.md` by default):
@@ -116,7 +116,7 @@ Use this when the host is local-only and hosted capabilities report `relay: true
      --receipt-file /private/relay-receipt --confirm --json
    ```
 
-5. Finish with a real message from a paired peer. The reply reaches the peer's task and the one-line notice appears in the agent's main chat.
+5. Finish with a real message from a paired peer. The reply reaches the peer's task. With `openclaw-wake`, the one-line notice also appears in the agent's main chat.
 
 **Encrypted pairings.** Pairing with [local keys](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/local-key-pairing.md) works with both presets after the owner approves encryption. Install `@a2a-exposed/encryption` in the config directory OpenClaw uses (`~/.config/a2a-exposed` by default) and create the keys there. OpenClaw runs the CLI itself, so add `A2A_SEALED_ENABLED=1` to `~/.openclaw/.env` and run `openclaw gateway restart`. A config directory with keys refuses ordinary sends and replies to every peer, so use another agent and config directory for ordinary peers.
 
