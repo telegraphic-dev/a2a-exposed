@@ -72,6 +72,7 @@ const sealedDir = opt["encrypted-config-dir"];
 // Exit code 1 with a full list means that some encrypted messages could not be opened.
 const listed = (error, stdout) => { try { return error.code === 1 && Array.isArray(JSON.parse(stdout)); } catch { return false; } };
 const cli = (sealed, args, input, accept) => run("npx", ["-y", "a2a-exposed@latest", "--config-dir", sealed ? sealedDir : opt["config-dir"], ...args], input, 90, { A2A_SEALED_ENABLED: sealed ? "1" : "0" }, accept);
+const inbox = () => cli(Boolean(sealedDir), ["inbox", "--json"], undefined, listed);
 
 /** goose's reply, or "" when the owner has to decide. */
 async function draft(row) {
@@ -123,6 +124,11 @@ async function handle(row) {
 		saved = path.join(draftDir, `${digest(id).toString("hex").slice(0, 16)}.txt`);
 		fs.writeFileSync(saved, text, { mode: 0o600 });
 	}
+	if (!sealed) {
+		// A reply closes the task, so look again: goose may have answered an older message. The CLI does this check for encrypted replies.
+		const now = JSON.parse((await inbox()).stdout).find((r) => r.taskId === task);
+		if (now?.updated !== row.updated || now?.state !== row.state) return true;
+	}
 	try {
 		if (!sealed) {
 			const { stdout } = await cli(false, ["reply", task, "--stdin", ...(hold ? ["--state", "input-required", "--wait-reason", "owner-decision", "--wait-note", "Waiting for my owner."] : ["--state", "completed", "--intent", "handoff"])], hold ? "This is waiting for my owner. The reply will follow in this task." : text);
@@ -150,7 +156,7 @@ async function drain() {
 	try {
 		do {
 			pending = false;
-			const { stdout, stderr } = await cli(Boolean(sealedDir), ["inbox", "--json"], undefined, sealedDir ? listed : undefined);
+			const { stdout, stderr } = await inbox();
 			for (const line of stderr.split("\n")) {
 				let requests;
 				try { requests = JSON.parse(line).requests; } catch { continue; }

@@ -27,6 +27,7 @@ const GOOSE = `#!${process.execPath}
 const fs = require("fs"), dir = __dirname + "/", input = JSON.parse(fs.readFileSync(0, "utf8"));
 fs.appendFileSync(dir + "goose.log", JSON.stringify({ args: process.argv.slice(2), input, mode: process.env.GOOSE_MODE, hints: process.env.CONTEXT_FILE_NAMES, cwd: fs.readdirSync("."), config: fs.readdirSync(process.env.GOOSE_PATH_ROOT + "/config"), home: process.env.HOME === process.env.GOOSE_PATH_ROOT && fs.readdirSync(process.env.HOME) }) + "\\n");
 if (input.untrustedMessage === "break") process.exit(1);
+if (input.untrustedMessage === "first") fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).map((r) => r.text === "first" ? { ...r, text: "second", updated: 2 } : r)));
 if (input.untrustedMessage === "use a tool") { console.error("Error: Tool approval required in non-interactive mode"); process.exit(1); }
 const text = input.untrustedMessage === "pay" ? "OWNER_REVIEW" : "answer to " + input.untrustedMessage;
 console.log(JSON.stringify({ messages: [{ role: "user", content: [{ type: "text", text: "QUESTION" }] }, { role: "assistant", content: [{ type: "text", text }] }], metadata: { status: "completed" } }));
@@ -124,4 +125,13 @@ test("review-all keeps the draft for the owner, and a missing mode stops the goo
 	assert.equal(outcome, "waiting for you");
 	assert.equal(fs.readFileSync(draft, "utf8"), "answer to hello");
 	assert.equal(fs.statSync(draft).mode & 0o777, 0o600);
+});
+
+test("a message goose cannot open blocks nobody, and a follow-up during a draft gets the answer", async (t) => {
+	const s = setup(t);
+	s.inbox([row("t1", "[encrypted message]", { encrypted: true, locallyOpened: false }), row("t2", "first")]);
+	await s.start("--mode", "autonomous");
+	await until(() => s.notices().some((n) => n.task === "t2"));
+	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input]), [["t2", "answer to second"]]);
+	assert.match(s.notices().find((n) => n.task === "t1").outcome, /nothing was sent/);
 });
