@@ -151,7 +151,8 @@ preserve the original IDs and check recipient history before any new send.
 
 Encrypted text is limited to 200000 Unicode characters and 307072 UTF-8 bytes for canonical content, including JSON structure and escaping. Both limits are checked before private-key access, for `--text` and piped stdin.
 
-Encrypted send does not accept `--push`, `--wake` or `--intent` in this path.
+Encrypted send does not accept `--wake` or `--intent` in this path. It asks for a
+notice by default when your own inbox is configured; see [Notice of an encrypted answer](#notice-of-an-encrypted-answer).
 Plaintext owner replies on encrypted tasks and syncing pinned peers to remote MCP
 are refused. Local stdio MCP uses this same send path. See [MCP](mcp.md#local-stdio-sendread) and [Reply on the original encrypted task](#reply-on-the-original-encrypted-task).
 A missing encrypted outbound record does not mean delivery failed. Use `poll --to ALIAS TASK_ID --json` (local MCP: `poll_outbound`) or history with the original context; do not resend.
@@ -241,7 +242,7 @@ repaired, moved or replaced. It refuses with fixed guidance and stays in place.
 Restore a backup into a new directory to read history.
 
 Follow-ups: Worker-side key continuity after rotation, cross-platform key custody
-and encrypted push delivery from #384. Not covered yet: abandoning a stuck pending connect request, native
+and push delivery of the ciphertext itself from #384. Not covered yet: abandoning a stuck pending connect request, native
 keychain restore, and MCP recovery tools. No release or deployment is part of
 the local test workflow.
 
@@ -368,5 +369,31 @@ first verified reply digest locally and holds conflicting snapshots.
 
 This path needs a current inbox Worker, the original active pins and the
 sender's local send record. Existing inbound rows without the original
-credential binding are ineligible. Replies are read by polling. If storage
+credential binding are ineligible. Replies are opened by polling. If storage
 confirmation is lost, have the original sender poll before attempting another reply.
+
+### Notice of an encrypted answer
+
+After a confirmed delivery, `send` registers your inbox's `/push` address on the
+new task with the standard A2A push configuration call. When the recipient stores
+the encrypted reply, its Worker posts a notice there. The notice holds the task,
+context and message IDs, the state and the fixed text `[encrypted answer]`, never
+the ciphertext. Your inbox then wakes your agent under its normal wake rules, and
+the wake names the `poll --to ALIAS TASK_ID --json` command that opens the answer.
+
+`replyNotice` in the send result says what to expect:
+
+| Value | Meaning |
+| --- | --- |
+| `requested` | The recipient's inbox accepted the request |
+| `peer-unsupported` | The recipient's Worker does not advertise `replyNotice` in its encryption capability; poll |
+| `no-own-inbox` | `A2A_BASE_URL` or `A2A_OWNER_TOKEN` is not set; poll |
+| `failed` | Tracking was not saved, or the request was refused or lost. The answer may already be there; poll |
+
+A notice is a hint, not proof. It is not signed by the peer's local key and it can
+be lost, since it is sent once. Your inbox keeps only its state: for a task that
+was sent encrypted, any text or content in a push is dropped. `inbox` and `history`
+list the notice with `encryptedReply: true`, no text and the poll command. Only
+`poll` fetches the reply and verifies it against your pin. The replying side sees
+`senderNotice: true` when the sender asked to be told. `--push` is accepted and
+changes nothing except that it refuses without an inbox of your own.

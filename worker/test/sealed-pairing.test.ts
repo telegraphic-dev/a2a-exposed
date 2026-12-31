@@ -338,6 +338,9 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   const waiting=(proto==="0.3"?JSON.parse(aliceInbox.out):aliceInbox.structuredContent.rows).find((r:any)=>r.taskId===taskId);
   assert.ok(proto==="0.3"?aliceInbox.code===0:!aliceInbox.isError,JSON.stringify(aliceInbox));
   assert.equal(waiting.encryptedReply,true);assert.equal(waiting.text,null);assert.match(waiting.next,new RegExp(`poll --to bob ${taskId} --json`));
+  // Asking after the answer is stored is refused, so the sender knows to poll now.
+  const late=await call({jsonrpc:"2.0",id:"late-"+proto,method:proto==="1.0"?"CreateTaskPushNotificationConfig":"tasks/pushNotificationConfig/set",params:{taskId,pushNotificationConfig:{url:"https://alice.example.com/push",token:"late"}}});
+  assert.match(late.error.message,/already has its encrypted reply/);
   // The saved ciphertext stays readable after a notice.
   assert.equal((await cli("alice",["outbound",taskId,"--to","bob","--json"])).code,0);
   const submission=records.findLast(r=>r.path===`/owner/tasks/${taskId}/sealed-reply`)!;
@@ -605,7 +608,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
  };
  assert.ok(wakes.length>0,"wake webhooks were exercised");
  assert.ok(wakes.some(w=>w.body.includes("[encrypted message]")),"encrypted wakes carry only the fixed preview");
- assert.equal(pushes.length,2,"one encrypted push per protocol");
+ assert.equal(pushes.length,4,"per protocol: one encrypted push and one encrypted-answer notice");
  console.log(`Side-channel evidence: ${wakes.length} wake webhooks, ${pushes.length} push deliveries, ${workerFetches.length-wakes.length-pushes.length} other Worker outbound requests, ${logs.length} log lines, ${cliRuns.length} command runs, ${privateTexts.length} encrypted fixture texts.`);
  scan("wake webhook bodies",JSON.stringify(wakes));scan("push delivery bodies and headers",JSON.stringify(pushes));scan("Worker outbound fetches",JSON.stringify(workerFetches));
  scan("Worker and test logs",logs.join("\n"));scan("fixture request bodies",JSON.stringify(records));

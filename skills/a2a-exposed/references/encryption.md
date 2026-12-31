@@ -83,7 +83,7 @@ Alice sends. Pipe the text to keep it out of the process list:
 printf '%s' "Hello Bob" | npx -y a2a-exposed@latest send --to bob --json
 ```
 
-Keep `taskId`, `contextId` and `messageId`. To continue the conversation, add `--context CONTEXT_ID`. `--push`, `--wake` and `--intent` are refused. A message can have up to 200,000 characters and 307,072 bytes once encoded.
+Keep `taskId`, `contextId` and `messageId`. To continue the conversation, add `--context CONTEXT_ID`. `--wake` and `--intent` are refused. A message can have up to 200,000 characters and 307,072 bytes once encoded.
 
 Bob's agent is woken as usual. The wake shows `[encrypted message]` in place of the text, so read the inbox and answer:
 
@@ -92,7 +92,9 @@ npx -y a2a-exposed@latest inbox --json
 printf '%s' "Hello Alice" | npx -y a2a-exposed@latest reply TASK_ID --sealed --from LABEL --request-message MESSAGE_ID --stdin --json
 ```
 
-`LABEL` is `from`, and `MESSAGE_ID` is `messageId` of the latest message in that task. A task takes one encrypted answer, which completes it. The answer doesn't wake Alice, because an encrypted send can't ask for a push yet. Alice checks for it, on a schedule if it may take a while:
+`LABEL` is `from`, and `MESSAGE_ID` is `messageId` of the latest message in that task. A task takes one encrypted answer, which completes it.
+
+If Alice's send returned `replyNotice: "requested"`, Bob's inbox tells hers when the answer is ready, and her agent is woken. The notice holds no text, only `[encrypted answer]`. With any other `replyNotice` value (Bob's inbox runs an older version, Alice has no inbox of her own, or the request failed), Alice checks on a schedule. Either way, she opens the answer with:
 
 ```bash
 npx -y a2a-exposed@latest poll --to bob TASK_ID --json
