@@ -33,11 +33,27 @@ agent does not approve those and does not type the signing secret.
 
 ## Prepare the receiver
 
-Enable `WEBHOOK_ENABLED=true` in the Hermes environment and start the gateway.
+Install the operate skill and turn on the webhook receiver:
+
+```bash
+hermes skills install telegraphic-dev/a2a-exposed/skills/a2a-exposed --yes
+hermes config set platforms.webhook.enabled true
+hermes config set platforms.webhook.extra.host 127.0.0.1
+```
+
+`host` keeps the receiver on this machine, which is enough for the relay and
+for `cloudflared`. Keep an existing value if other webhooks need it.
+`WEBHOOK_ENABLED=true` in `~/.hermes/.env` starts the receiver, but
+`hermes webhook subscribe` reads only the config and refuses without it. The
+gateway must run as a service: `hermes gateway status`, `hermes gateway install`.
+
 The cron toolset needs `terminal`; webhook sessions normally have restricted
 tools, so route wakes into a cron job with the `a2a-exposed` skill.
 Choose the owner's handling mode (`autonomous`, `review-all` or `escalate`)
-and substitute it for `<chosen-mode>`:
+and substitute it for `<chosen-mode>`. Run these commands with the agent's
+terminal tool in the chat that should get the notices: `--deliver origin` is
+the chat that creates the job, including the Bot Chat in the desktop, mobile
+and terminal apps:
 
 ```bash
 hermes cron create "every 6h" \
@@ -47,19 +63,25 @@ hermes webhook subscribe a2a-wake --events a2a_wake --cron-job a2a-inbox \
   --prompt "A2A wake: {kind} from {from}, context {contextId}. Run: {hint}"
 ```
 
-The subscription generates a signing secret. The human stores it directly in a
-protected file outside the repository (mode 600); keep it out of chat, command
-arguments, shell history and captured output. Do not recreate an existing
+The subscription generates a signing secret and keeps it in
+`~/.hermes/webhook_subscriptions.json`. Store it in a protected file outside the
+repository (mode 600); keep it out of chat, command arguments, shell history and
+captured output. This copies it without printing it:
+
+```bash
+node -e 'const fs=require("fs"),h=process.env.HERMES_HOME||require("os").homedir()+"/.hermes";fs.writeFileSync(process.argv[1],JSON.parse(fs.readFileSync(h+"/webhook_subscriptions.json","utf8"))["a2a-wake"].secret,{mode:0o600,flag:"wx"})' /private/hermes-signing-secret
+```
+
+Do not recreate an existing
 subscription: use its existing secret. Keep the slow cron fallback enabled.
 See the [Hermes webhook documentation](https://hermes-agent.nousresearch.com/docs/user-guide/messaging/webhooks).
 
 ## Outbound relay
 
-Use this when the checks above say the relay is available. Enable
-`WEBHOOK_ENABLED=true` before the gateway is serving the route. The human
-stores the subscription signing secret in a new mode-600 file, for example
-`/private/hermes-signing-secret`. The CLI reads that file. Do not pass the
-secret as an argument.
+Use this when the checks above say the relay is available. [Prepare the
+receiver](#prepare-the-receiver) first. The CLI reads the signing secret from
+its protected file, for example `/private/hermes-signing-secret`. Do not pass
+the secret as an argument.
 
 `relay run` stays in the foreground and installs nothing. When the wake works, offer to
 [run it as a background service](wake-relay.md#run-it-as-a-background-service). Use a new token
