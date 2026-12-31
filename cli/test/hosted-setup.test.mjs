@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "../lib/config.mjs";
 import { setupSession } from "../lib/hosted.mjs";
+import { deviceLogin } from "../lib/account.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const grant = "a2asg_" + "a".repeat(64), owner = "a2aot_" + "x".repeat(43);
@@ -214,7 +215,7 @@ test("a denied, used or locally expired saved code is dropped", () => {
 	const run = (value, replies) => { fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 }); fs.writeFileSync(log, ""); return f.run(args, replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log }); };
 	try {
 		const denied = run(saved, answer(400, "access_denied"));
-		assert.equal(denied.status, 1); assert.equal(fs.existsSync(file), false);
+		assert.equal(denied.status, 1); assert.match(denied.stdout, /"code":"login_failed","next":"sign-in was denied"/); assert.equal(fs.existsSync(file), false);
 		for (const error of ["expired_token", "invalid_grant"]) {
 			const r = run(saved, answer(400, error));
 			assert.equal(JSON.parse(r.stdout).user_code, "WXYZ6789", error);
@@ -222,8 +223,17 @@ test("a denied, used or locally expired saved code is dropped", () => {
 		const expired = run({ ...saved, expires_ms: Date.now() - 1 }, answer(400, "authorization_pending"));
 		assert.equal(JSON.parse(expired.stdout).user_code, "WXYZ6789");
 		assert.ok(!fs.readFileSync(log, "utf8").includes("private-old"));
-		// A service failure keeps the code for the next run.
-		assert.equal(run(saved, answer(503, "unavailable")).status, 1); assert.equal(fs.existsSync(file), true);
+		// A temporary failure keeps the code for the next run.
+		for (const [status, error] of [[503, "unavailable"], [429, "rate_limited"], [408, undefined], [400, owner]]) {
+			const failed = run(saved, answer(status, error));
+			assert.equal(failed.status, 1); assert.match(failed.stderr + failed.stdout, /continue with the same code/); assert.ok(!(failed.stderr + failed.stdout).includes(owner));
+			assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).device_code, "private-old");
+		}
+		// The next run keeps the slower pace that the service asked for.
+		const slowed = run(saved, answer(400, "slow_down"));
+		assert.equal(JSON.parse(slowed.stdout).user_code, "ABCD2345");
+		const kept = JSON.parse(fs.readFileSync(file, "utf8"));
+		assert.equal(kept.interval, 6); assert.ok(kept.next_poll_ms > Date.now() + 3000);
 		// A tampered link is refused.
 		assert.equal(run({ ...saved, verification_uri_complete: "https://other.example/app/device" }, answer(400, "authorization_pending")).status, 1);
 	} finally { f.clean(); }
@@ -978,4 +988,16 @@ test("a hosted config refuses init --rotate-owner-token and points to the dashbo
 		assert.equal(fs.readFileSync(f.config, "utf8"), before);
 		assert.ok(!(r.stdout + r.stderr).includes(owner));
 	} finally { f.clean(); }
+});
+
+test("a resumed code waits for its next allowed poll", async () => {
+	const now = Date.now(), waits = [], saves = [];
+	const stored = { origin: "https://control.example", scope: "wake:write", machine: "workstation", device_code: "private-old", user_code: "ABCD2345", verification_uri_complete: "https://control.example/app/device?user_code=ABCD2345", interval: 10, expires_ms: now + 60_000, next_poll_ms: now + 8000 };
+	const result = await deviceLogin({
+		controlUrl: stored.origin, scope: stored.scope, machine: stored.machine, wait: false, write: () => {},
+		pending: { load: () => stored, save: (value) => saves.push({ ...value }) }, sleep: async (ms) => { waits.push(ms); },
+		fetchImpl: async () => Response.json({ error: "authorization_pending" }, { status: 400 }),
+	});
+	assert.equal(result.pending, true); assert.equal(waits.length, 1); assert.ok(waits[0] > 6000 && waits[0] <= 8000);
+	assert.ok(saves.at(-1).next_poll_ms >= now + 10_000);
 });

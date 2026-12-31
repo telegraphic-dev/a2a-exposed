@@ -33,6 +33,9 @@ async function readJson(response) {
 }
 
 /** Ask the service for a new code. Returns the fields a later run needs to collect the approval. */
+/** The service's error code. Other text from the service is not shown. */
+const errorCode = (body) => (typeof body.error === "string" && /^[a-z_]{1,64}$/.test(body.error) ? body.error : "");
+
 async function startDevice({ origin, scope, machine, fetchImpl }) {
 	let codeResponse;
 	try {
@@ -45,7 +48,7 @@ async function startDevice({ origin, scope, machine, fetchImpl }) {
 	} catch (error) { die(`could not start sign-in at ${origin}: ${networkProblem(error, origin).message}`); }
 	const started = await readJson(codeResponse);
 	if (!codeResponse.ok || !started.device_code || !started.user_code || !started.verification_uri_complete) {
-		const reason = typeof started.error === "string" ? started.error : `HTTP ${codeResponse.status}`;
+		const reason = errorCode(started) || `HTTP ${codeResponse.status}`;
 		die(reason === "not_found" || codeResponse.status === 404
 			? `login is not turned on at ${origin}`
 			: `could not start sign-in at ${origin} (${reason})`);
@@ -97,10 +100,14 @@ export async function deviceLogin({
 	else await begin();
 	const outstanding = () => ({ controlUrl: origin, email: "", pending: true, userCode: started.user_code, verificationUrl: started.verification_uri_complete, expiresIn: Math.max(0, Math.round((started.expires_ms - Date.now()) / 1000)) });
 	if (!untilApproved && !resumed) return outstanding();
-	let wait = started.interval, first = resumed;
+	let first = resumed;
 	while (Date.now() < started.expires_ms) {
-		if (!first) await sleep(wait * 1000 * scale());
+		// A resumed code keeps the polling pace of the run before it.
+		const delay = first ? Math.min(60_000, Math.max(0, (Number(started.next_poll_ms) || 0) - Date.now())) : started.interval * 1000;
+		if (delay) await sleep(delay * scale());
 		first = false;
+		started.next_poll_ms = Date.now() + started.interval * 1000;
+		pending.save(started);
 		const tokenResponse = await fetchImpl(`${origin}/api/auth/device/token`, {
 			method: "POST",
 			redirect: "error", signal: AbortSignal.timeout(30_000),
@@ -125,20 +132,24 @@ export async function deviceLogin({
 			write(email ? `Signed in as ${email}.` : "Signed in.");
 			return { controlUrl: origin, email };
 		}
-		const error = typeof body.error === "string" ? body.error : "";
+		const error = errorCode(body);
 		if (error === "authorization_pending" || error === "slow_down") {
+			if (error === "slow_down") {
+				started.interval += 5;
+				started.next_poll_ms = Date.now() + started.interval * 1000;
+				pending.save(started);
+			}
 			if (!untilApproved) return outstanding();
-			if (error === "slow_down") wait += 5;
 			continue;
 		}
-		if (tokenResponse.status >= 500) die(`sign-in failed (HTTP ${tokenResponse.status}); run the command again to continue with the same code`);
+		// Only these answers mean that the code is finished. After any other failure the next run tries it again.
+		if (!tokenResponse.ok && !["access_denied", "expired_token", "invalid_grant"].includes(error)) die(`sign-in failed (${error || `HTTP ${tokenResponse.status}`})${scope ? "; run the command again to continue with the same code" : ""}`);
 		pending.save(null);
 		// The saved code was already used or expired at the service: ask for a new one.
 		if (resumed && ["expired_token", "invalid_grant"].includes(error)) {
 			resumed = false;
 			await begin();
 			if (!untilApproved) return outstanding();
-			wait = started.interval;
 			continue;
 		}
 		if (error === "access_denied") die("sign-in was denied");
