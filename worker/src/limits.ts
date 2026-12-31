@@ -24,7 +24,7 @@ export interface ReachedLimit {
 	max: number | null;
 	/** When there is room again. Null when that depends on the owner, not on time. */
 	resetsAt: string | null;
-	/** Wakes held until then. */
+	/** Wakes held until then. Absent when none is queued: a relay sends one fresh wake once it connects again. */
 	waiting?: number;
 	/** The peer label the limit applies to. Absent when it applies to everyone. */
 	peer?: string;
@@ -37,6 +37,8 @@ export interface LimitSettings {
 	/** A webhook or relay wake is set. */
 	wakes: boolean;
 	debounceMs: number;
+	/** The relay connector is offline, and the inbox has something to wake the agent for. */
+	relayOffline?: boolean;
 	/** 0: unlimited. */
 	wakesPerHour: number;
 	requestsPerMinute: number;
@@ -93,6 +95,8 @@ export async function reachedLimits(db: SqlDb, s: LimitSettings): Promise<Reache
 	}
 	if (s.wakes && Number(held?.offline ?? 0) > 0) {
 		out.push({ code: "wake_receiver_offline", max: null, resetsAt: iso(Number(held.offline_ms)), waiting: Number(held.offline) });
+	} else if (s.wakes && s.relayOffline) {
+		out.push({ code: "wake_receiver_offline", max: null, resetsAt: null });
 	}
 
 	for (const r of rates?.results ?? []) {
