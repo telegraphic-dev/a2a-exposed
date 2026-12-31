@@ -28,6 +28,7 @@ test("the Pi extension wakes the open window only for the saved key and never fo
 	await assert.rejects(post(key), "a one-shot run does not listen");
 
 	const pi = open("tui");
+	t.after(() => pi.close());
 	await until(() => pi.status.length);
 	assert.equal(await post(), 401);
 	assert.equal(await post("x".repeat(64)), 401);
