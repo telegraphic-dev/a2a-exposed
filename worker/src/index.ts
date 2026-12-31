@@ -3093,7 +3093,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 		const pairing = Number(pending?.n ?? 0);
 		// The counts matter more: a failed read leaves `limits` out, which is not the same as an empty list.
 		const wakes = wakeHooked(ctx);
-		const limits = await (async () => reachedLimits(ctx.DB, { now: Date.now(), wakes, wakesPerHour: wakes ? maxPerHour(ctx) : 0, debounceMs: debounceMs(ctx),
+		const limits = await (async () => reachedLimits(ctx.DB, { now: Date.now(), wakes, relayOffline: await relayOffline(ctx), wakesPerHour: wakes ? maxPerHour(ctx) : 0, debounceMs: debounceMs(ctx),
 			requestsPerMinute: requestsPerMinute(ctx), visitors: await visitorPolicy(ctx), scale: planLimits(ctx.limits).scale }))().catch(() => { log("limits_unavailable", {}); return undefined; });
 		return json({ tasks: counts.tasks, pairingPending: Number.isSafeInteger(pairing) && pairing >= 0 ? pairing : 0, groups: counts.groups, peers: counts.peers, outbound: counts.outbound, ...(limits ? { limits } : {}) });
 	}
@@ -6728,12 +6728,32 @@ async function route(req: Request, ctx: TenantContext, ectx: ExecutionContext, h
 	}
 }
 
-/** Regenerate one fresh wake hint from authoritative inbox state; never replay a prior POST. */
-async function relayCatchUp(ctx: TenantContext, ectx: ExecutionContext): Promise<void> {
+/** What a relay connector gets a catch-up wake for when it connects. */
+async function relayWorkWaiting(ctx: TenantContext): Promise<boolean> {
 	const pending = await ctx.DB.prepare("SELECT 1 AS n FROM tasks WHERE state IN ('submitted', 'working') LIMIT 1").first();
 	const wakes = await ctx.DB.prepare("SELECT 1 AS n FROM wakes WHERE pending_json IS NOT NULL LIMIT 1").first();
 	const outbound = await ctx.DB.prepare("SELECT 1 AS n FROM outbound WHERE updates_seen = 0 AND updates_json != '[]' LIMIT 1").first();
-	if ((pending || wakes || outbound) && await wakeBudgetOk(ctx)) await sendWake(ctx, ectx, { contextId: "relay-catchup", taskId: "none", taskIds: [], from: "", preview: "", kind: "catchup" });
+	return !!(pending || wakes || outbound);
+}
+
+/** The last wake did not arrive, its work still waits, and the connector is not back. The machine is asleep or off.
+ *  A relay that is only disconnected is not reported: nothing is held back. Asks the connector last, as most agents never need it. */
+async function relayOffline(ctx: TenantContext): Promise<boolean> {
+	if (ctx.WAKE_TRANSPORT !== "relay" || !wakeHooked(ctx)) return false;
+	try {
+		const row: Json = await ctx.DB.prepare("SELECT value FROM settings WHERE key = 'wake_last_attempt'").first();
+		const last = attemptView(row?.value);
+		if (last?.transport !== "relay" || last.httpStatus !== null || !await relayWorkWaiting(ctx)) return false;
+		const response = await relayFetch(ctx, "/status");
+		const relay = await response.json() as { enabled?: boolean; enrolled?: boolean; connected?: boolean };
+		// Without a credential it was revoked or never set up: no machine can come back by itself.
+		return response.ok && relay.enabled === true && relay.enrolled === true && relay.connected === false;
+	} catch { log("relay_status_unavailable", {}); return false; }
+}
+
+/** Regenerate one fresh wake hint from authoritative inbox state; never replay a prior POST. */
+async function relayCatchUp(ctx: TenantContext, ectx: ExecutionContext): Promise<void> {
+	if (await relayWorkWaiting(ctx) && await wakeBudgetOk(ctx)) await sendWake(ctx, ectx, { contextId: "relay-catchup", taskId: "none", taskIds: [], from: "", preview: "", kind: "catchup" });
 }
 
 /** ROBOTS_POLICY=disallow: X-Robots-Tag on every response. A WebSocket upgrade (101) is passed through untouched. */

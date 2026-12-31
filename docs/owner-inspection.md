@@ -77,7 +77,7 @@ Reading the list counts toward no limit.
 | --- | --- |
 | `wakes_per_hour` | The [hourly wake cap](receiving-messages.md). `waiting` wakes go out after `resetsAt`; the messages are already in the inbox. Pairing requests in that time send no wake |
 | `wake_receiver_busy` | The wake receiver answered 429 or 503. `waiting` wakes are sent again from `resetsAt` |
-| `wake_receiver_offline` | The agent's machine did not take the wake: it is asleep, off, or its tunnel is down. `waiting` wakes are tried again from `resetsAt`, for [up to a day](receiving-messages.md#when-the-agents-machine-is-asleep) |
+| `wake_receiver_offline` | The agent's machine did not take the wake: it is asleep, off, or its tunnel is down. `waiting` wakes are tried again from `resetsAt`, for [up to a day](receiving-messages.md#when-the-agents-machine-is-asleep). With the [wake relay](wake-relay.md#after-sleep-a-restart-or-a-network-change) nothing is queued: `resetsAt` is `null`, `waiting` is absent, and one wake goes out when the connector is back. It is listed only while a wake failed and its work still waits |
 | `requests_per_minute` | Requests from `peer`, or from the MCP client `client`, were refused. Listed for up to five minutes, so `resetsAt` can be in the past |
 | `pairing_requests_waiting` | New pairing requests, until the owner answers some or they expire |
 | `pairing_requests_per_hour` | New pairing requests |
