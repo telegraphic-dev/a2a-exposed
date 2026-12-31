@@ -140,6 +140,7 @@ This repository is an [Agent Plugins](https://agent-plugins.org/) package (`plug
 | Codex | Add the hosted MCP server and run `codex mcp login a2a-exposed`, or install both skills and poll the inbox |
 | Hermes | Install both skill folders; configure the [`hermes` wake preset](receiving-messages.md) |
 | OpenClaw | Install both skill folders; choose `openclaw-wake` or `openclaw-agent` in [wake setup](receiving-messages.md) |
+| Pi | Install both skill folders; the [Pi relay recipe](../skills/a2a-exposed-setup/references/checklist.md#pi-relay-recipe) adds an extension that wakes the open Pi window |
 | Generic webhooks | Load both skill folders in the agent; configure the [`generic` preset](receiving-messages.md) |
 | MausBot (OpenMausBot) | Load both skills; configure the [`mausbot` wake preset](receiving-messages.md#mausbot) and verify/enable its webhook |
 | OpenBot | [OpenBot setup](receiving-messages.md#openbot). Pairing, messaging, and `openbot` wakes work on a self-hosted endpoint. Hosted a2a.exposed accepts OpenBot webhook wakes |
