@@ -16,6 +16,7 @@ import * as fb from "./feedback.mjs";
 import * as un from "./uninstall.mjs";
 import { relay } from "./relay.mjs";
 import { relayHttp } from "./http-relay.mjs";
+import { relayService } from "./relay-service.mjs";
 import { finishLink, createLink, linkOutput, linkUsage, linkSetupSession } from "./link-finish.mjs";
 
 const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -370,7 +371,7 @@ Status
   url                           print the public base URL (exit 1 if none is configured)
   config                        print config (secrets masked) and its location
 
-Wake relay (optional Worker feature, no tunnel or service install)
+Wake relay (optional Worker feature, no tunnel)
   relay create --token-file FILE [--config-version N]
                                 enroll/rotate; writes a NEW mode-600 credential file, never prints the secret
   relay status [--json]          authenticated runtime capability and connection/enrollment status
@@ -380,10 +381,17 @@ Wake relay (optional Worker feature, no tunnel or service install)
             (--token-file FILE | --token-env VAR) [--url wss://agent.example.com/relay/connect]
                                 foreground fixed-loopback connector; no JSON/stdout stream, safe diagnostics on stderr
                                 exit 0 on Ctrl-C/SIGTERM; exit 1 on setup/protocol/policy failure
-                                reconnect waits 500ms–30s; stop after 3 failed 10s handshakes
+                                keeps reconnecting (500ms–30s waits) after sleep, network loss or an outage;
+                                stops after 3 refusals: revoked credential, or a wrong URL at the first connect
                                 busy/uncertain tests are unconfirmed: check receiver and inbox before retesting
                                 self-host deploy --wake-relay 1 --wake-transport relay enables it;
                                 application bearer/HMAC credentials still apply. See docs/wake-relay.md
+  relay service install --token-file FILE --local-url URL [--url WSS_URL] [--json]
+                                run the connector in the background: a systemd user service on Linux, a launchd
+                                agent on macOS. Starts again after a restart. Run it again to update or change it
+  relay service status [--json]  list installed services, whether they run, and where their logs are
+  relay service uninstall --name NAME [--json]
+                                remove a service listed by status; the connector stays enrolled
 
 Hosted relay wake configuration (only on services advertising wake.relay)
   relay wake status --agent NAME [--json]
@@ -416,7 +424,7 @@ HTTP endpoint relays (separate opt-in Worker feature; --http-relay 1 on init/dep
                                 fixed loopback receiver; a2a profile uses optional same-origin card URL
                                 create/status/revoke always print JSON; run is silent on stdout
                                 foreground only: keep running; exit 0 on Ctrl-C/SIGTERM, 1 on failure
-                                retries 500ms-30s; stops after 3 failed 10s handshakes
+                                keeps reconnecting 500ms-30s; stops after 3 refusals
                                 ingress callers need X-A2A-Relay-Authorization: Bearer <ingress token>
                                 required for discovery too: invited callers, not URL-only public access
                                 --forward-headers explicitly allows original app bearer/signature headers
@@ -712,7 +720,7 @@ const SPEC = {
 	status: { json: B, agent: S, "control-url": S },
 	env: { json: B },
 	export: { sql: B },
-	relay: { acp: S, "acp-cwd": S, "acp-peers-file": S, "acp-session": S, "acp-session-peer": S, "acp-mode": S, "acp-diagnostics-file": S, agent: S, "control-url": S, preset: S, "key-header": S, "key-file": S, "key-env": S, "key-stdin": B, "hmac-secret-file": S, "hmac-secret-env": S, "receipt-file": S, generation: S, "connector-id": S, confirm: B, clear: B, "forward-headers": S, "ingress-token-file": S, "local-headers-file": S, "card-url": S, "token-file": S, "token-env": S, "local-url": S, url: S, json: B, "config-version": S },
+	relay: { name: S, acp: S, "acp-cwd": S, "acp-peers-file": S, "acp-session": S, "acp-session-peer": S, "acp-mode": S, "acp-diagnostics-file": S, agent: S, "control-url": S, preset: S, "key-header": S, "key-file": S, "key-env": S, "key-stdin": B, "hmac-secret-file": S, "hmac-secret-env": S, "receipt-file": S, generation: S, "connector-id": S, confirm: B, clear: B, "forward-headers": S, "ingress-token-file": S, "local-headers-file": S, "card-url": S, "token-file": S, "token-env": S, "local-url": S, url: S, json: B, "config-version": S },
 	upstream: { json: B },
 	connect: { "sealed-key-id": S, alias: S, name: S, json: B, "no-wait": B, replace: B, force: B, "card-url": S },
 	// Internal hosted-service integration commands. Keep out of public help until the production flow is available.
@@ -844,8 +852,9 @@ Print the full task as JSON, including messages and artifacts.`);
 		}
 		case "relay":
 			if (p[0] === "wake" && p.length === 2) return hosted.output(() => hosted.relayWake(p[1], o), o);
+			if (p[0] === "service" && p.length === 2) return relayService(p[1], o);
 			if (p[0] === "http" || p[0] === "a2a") return relayHttp(p, o);
-			if (p.length !== 1) throw new CliError("usage: relay create|status|revoke|run");
+			if (p.length !== 1) throw new CliError("usage: relay create|status|revoke|run|service");
 			return relay(p[0], o);
 		case "wake": {
    if (p[0] === "policy") return cmd.wakePolicy(p, o);

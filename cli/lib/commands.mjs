@@ -201,7 +201,7 @@ export async function wakeStatus(o) {
 	const d = r.data;
 	console.log(`wake: ${d.configured ? d.transport : "not configured"}; ${d.pendingCount} pending conversation(s)`);
 	for (const row of d.pending || []) console.log(`${sanitizeUntrusted(row.peer, { singleLine: true })}/${sanitizeUntrusted(row.contextId, { singleLine: true })}: ${sanitizeUntrusted(row.reason, { singleLine: true })}, eligible from ${sanitizeUntrusted(row.dueAt, { singleLine: true })}${row.reason === "retry" ? `; ${row.attempts} retry attempt(s)` : ""}`);
-	if ((d.pending || []).length) console.log("busy = cooling down after the last wake; debounce = batching new messages; retry = retrying an HTTP 429/503 response.");
+	if ((d.pending || []).length) console.log("busy = cooling down after the last wake; debounce = batching new messages; retry = retrying an HTTP 429/503 response; offline = the agent's machine did not answer, tried again until it is back.");
 	if (d.pendingCount > (d.pending || []).length) console.log(`Showing the first ${(d.pending || []).length} of ${d.pendingCount} pending conversations.`);
 	console.log(`last attempt: ${d.lastAttempt ? `${d.lastAttempt.at}, HTTP ${d.lastAttempt.httpStatus ?? "unknown"}` : "unknown"}`);
 	console.log(`last receiver acceptance: ${d.lastAccepted?.at || "unknown"}`);

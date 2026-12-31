@@ -14,8 +14,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { CliError } from './a2a.mjs';
 import { owner, ownerTry, baseUrl } from './commands.mjs';
 import { get as configGet } from './config.mjs';
-import { protectedToken, reconnectDelay } from './relay.mjs';
-import { relayDispatcher } from './relay-dispatcher.mjs';
+import { protectedToken } from './relay.mjs';
+import { reconnectPolicy, watchSleep } from './relay-reconnect.mjs';
 
 const PROTOCOL = 'a2a-http-relay-v2';
 const CAPS = ['http-response-v1', 'response-stream-v1'];
@@ -60,18 +60,18 @@ export async function runHttpConnector({ url, token, profile, localUrl, cardUrl,
 	if (!/^a2ah_[A-Za-z0-9_-]{43}$/.test(token || '')) throw new CliError('invalid HTTP connector credential; use a fresh protected token file');
 	if (!localHeaders || typeof localHeaders !== 'object' || Array.isArray(localHeaders) || !headersValid(Object.entries(localHeaders))) throw new CliError('invalid fixed local headers');
 	const statusGuidance = `run relay ${profile === 'webhook' ? 'http' : 'a2a'} status and check Worker/connector v2 compatibility`;
-	let failures = 0, attempt = 0;
+	const retry = reconnectPolicy({ name: 'HTTP relay', guidance: `Check --url and run relay ${profile === 'webhook' ? 'http' : 'a2a'} status before enrolling again`, onDiagnostic });
 	while (!signal?.aborted) {
-		let permanent, helloReceived = false;
+		let permanent, helloReceived = false, handshakeTimeout = false;
 		await new Promise(resolve => {
-			let ws; try { ws = new WebSocket(url, { protocols: [PROTOCOL, token], dispatcher: relayDispatcher }); } catch { permanent = 'HTTP relay connection setup failed; Node 22.18+ is required'; resolve(); return; }
-			let generation, hello = false, finished = false, ping, pongAt = Date.now();
+			let ws; const dispatcher = retry.dispatcher(); try { ws = new WebSocket(url, { protocols: [PROTOCOL, token], dispatcher }); } catch { permanent = 'HTTP relay connection setup failed; Node 22.18+ is required'; resolve(); return; }
+			let generation, hello = false, finished = false, ping, stopSleepWatch, pongAt = Date.now();
 			const active = new Map(), retired = new Set();
 			const remember = id => { retired.add(id); if (retired.size > 64) retired.delete(retired.values().next().value); };
-			const handshake = setTimeout(() => close(), handshakeMs);
+			const handshake = setTimeout(() => { handshakeTimeout = true; close(); }, handshakeMs);
 			const stop = () => close();
 			const finish = () => {
-				if (finished) return; finished = true; clearTimeout(handshake); clearInterval(ping); signal?.removeEventListener('abort', stop);
+				if (finished) return; finished = true; dispatcher.release(); clearTimeout(handshake); clearInterval(ping); stopSleepWatch?.(); signal?.removeEventListener('abort', stop);
 				for (const a of active.values()) a.cancel(); active.clear(); resolve();
 			};
 			const close = (code, reason) => { if (finished) return; finish(); try { ws.close(code, reason); } catch { try { ws.close(); } catch { /* already settled */ } } };
@@ -92,7 +92,7 @@ export async function runHttpConnector({ url, token, profile, localUrl, cardUrl,
 					const m = JSON.parse(e.data);
 					if (!m || m.v !== 2 || !Number.isSafeInteger(m.generation) || m.generation < 1) throw new Error();
 					if (!hello && m.type === 'hello' && exact(m, 'v,type,generation,profile,capabilities') && m.profile === profile && JSON.stringify(m.capabilities) === JSON.stringify(CAPS)) {
-						generation = m.generation; hello = true; helloReceived = true; failures = 0; attempt = 0; clearTimeout(handshake);
+						generation = m.generation; hello = true; helloReceived = true; retry.connected(); clearTimeout(handshake); stopSleepWatch = watchSleep(() => close());
 						send({ type: 'ready', profile, capabilities: CAPS });
 						ping = setInterval(() => { if (Date.now() - pongAt > 75000) close(); else try { ws.send('ping'); } catch { close(); } }, 25000);
 						onReady({ generation, profile, capabilities: CAPS }); return;
@@ -176,8 +176,8 @@ export async function runHttpConnector({ url, token, profile, localUrl, cardUrl,
 			if (signal?.aborted) stop();
 		});
 		if (signal?.aborted) return; if (permanent) throw new CliError(permanent);
-		if (!helloReceived) { if (++failures >= 3) throw new CliError(`HTTP relay handshake failed three consecutive times on Node ${process.version}; check endpoint, network reachability and enrollment; run relay ${profile === 'webhook' ? 'http' : 'a2a'} status`); onDiagnostic('HTTP relay handshake failed; retrying with bounded backoff'); }
-		try { await sleep(reconnectDelay(attempt++), undefined, { signal }); } catch { return; }
+		if (!helloReceived) retry.failed(handshakeTimeout);
+		try { await sleep(retry.delay(), undefined, { signal }); } catch { return; }
 	}
 }
 

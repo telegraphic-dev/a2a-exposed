@@ -399,9 +399,10 @@ the differently shaped wake-v1 revocation result.
 `/relay/http/a2a/connect`. No background service is installed: keep the process
 and local receiver running. Ctrl-C/SIGTERM exits 0 and aborts active local
 requests; setup/protocol/policy errors exit 1 with secret-free stderr recovery
-guidance. Reconnect delays are bounded from 500ms to 30s and stop after three
-consecutive failed 10-second handshakes; a successful handshake resets that
-budget. Reconnection never replays previous requests. Each attempt sends one
+guidance. The connector keeps reconnecting, with delays from 500ms to 30s, after
+network errors, timeouts, 5xx answers and a machine's sleep. It stops after three
+HTTP 401 answers in a row, or three other refusals before its first connection.
+Reconnection never replays previous requests. Each attempt sends one
 WebSocket upgrade request, including when the server rejects it with HTTP 401.
 Upgrade redirects and automatic authentication retries are refused.
 

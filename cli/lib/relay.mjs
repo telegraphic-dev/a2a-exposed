@@ -1,10 +1,11 @@
-// Dependency-free, foreground-only wake connector. The destination is trusted local configuration.
+// Dependency-free wake connector. The destination is trusted local configuration.
 import fs from "node:fs";
 import { randomBytes, createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { owner, baseUrl } from "./commands.mjs";
 import { CliError } from "./a2a.mjs";
-import { relayDispatcher } from "./relay-dispatcher.mjs";
+import { reconnectPolicy, watchSleep, watchReceiver, connectionRefused } from "./relay-reconnect.mjs";
+export { reconnectDelay } from "./relay-reconnect.mjs";
 
 const MAX_FRAME = 128 * 1024;
 export function localDestination(value) {
@@ -27,25 +28,22 @@ export function protectedToken(file) {
 	catch (e) { if (e instanceof CliError) throw e; throw new CliError("cannot read relay token file; check file ownership and permissions"); }
 	finally { fs.closeSync(fd); }
 }
-export function reconnectDelay(attempt, random = Math.random) {
-	return 500 + Math.floor(random() * (Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)) - 500));
-}
 export async function runConnector({ url, token, localUrl, signal, onReady = () => {}, onDiagnostic = message => console.error(message), handshakeMs = 10000 }) {
 	url = relayEndpoint(url); localUrl = localDestination(localUrl);
 	if (!/^a2ar_[A-Za-z0-9_-]{43}$/.test(token || '')) throw new CliError("invalid relay credential; use a protected token file or named environment variable from a fresh enrollment");
-	let attempt = 0, handshakesFailed = 0;
+	const retry = reconnectPolicy({ name: 'relay', guidance: 'Check --url and run relay status before enrolling again', onDiagnostic });
 	while (!signal?.aborted) {
 		let permanent, helloReceived = false, handshakeTimeout = false;
 		await new Promise(resolve => {
-			let ws;
-			try { ws = new WebSocket(url, { protocols: ['a2a-wake-v1', token], dispatcher: relayDispatcher }); }
+			let ws; const dispatcher = retry.dispatcher();
+			try { ws = new WebSocket(url, { protocols: ['a2a-wake-v1', token], dispatcher }); }
 			catch { permanent = "relay connection setup failed; check --url and Node 22.18+ support"; resolve(); return; }
-			let generation, hello = false, ping;
+			let generation, hello = false, ping, stopSleepWatch, stopReceiverWatch;
 			const active = new Map();
 			const handshake = setTimeout(() => { handshakeTimeout = true; close(); }, handshakeMs);
 			const shutdown = () => close();
 			let finished = false;
-			const finish = () => { if (finished) return; finished = true; clearTimeout(handshake); clearInterval(ping); for (const a of active.values()) a.abort(); active.clear(); signal?.removeEventListener('abort', shutdown); resolve(); };
+			const finish = () => { if (finished) return; finished = true; dispatcher.release(); clearTimeout(handshake); clearInterval(ping); stopSleepWatch?.(); stopReceiverWatch?.(); for (const a of active.values()) a.abort(); active.clear(); signal?.removeEventListener('abort', shutdown); resolve(); };
 			const close = (code, reason) => {
 				if (finished) return;
 				// Settle and abort local work even if socket cleanup throws. Never let a
@@ -65,7 +63,9 @@ export async function runConnector({ url, token, localUrl, signal, onReady = () 
 					const m = JSON.parse(e.data);
 					if (m.v !== 1 || !Number.isSafeInteger(m.generation) || m.generation < 1) throw new Error();
 					if (!hello && m.type === 'hello' && Object.keys(m).sort().join(',') === 'generation,type,v') {
-						generation = m.generation; hello = true; helloReceived = true; attempt = 0; handshakesFailed = 0; clearTimeout(handshake);
+						generation = m.generation; hello = true; helloReceived = true; retry.connected(); clearTimeout(handshake);
+						// Reconnecting makes the inbox send one fresh wake for whatever arrived during the sleep.
+						stopSleepWatch = watchSleep(() => close());
 						let pongAt = Date.now();
 						ws.addEventListener('message', ev => { if (ev.data === 'pong') pongAt = Date.now(); });
 						ping = setInterval(() => { try { if (Date.now() - pongAt > 75000) close(); else if (ws.readyState === WebSocket.OPEN) ws.send('ping'); } catch { close(); } }, 25000);
@@ -88,7 +88,11 @@ export async function runConnector({ url, token, localUrl, signal, onReady = () 
 					const timeout = setTimeout(() => abort.abort(), Math.min(10000, Math.max(1, m.deadline - Date.now())));
 					let status = 0;
 					try { const r = await fetch(localUrl, { method: 'POST', headers, body: m.body, redirect: 'manual', signal: abort.signal }); status = r.status; await r.body?.cancel(); }
-					catch { /* Execution may already have happened. Never retry the POST. */ }
+					catch (error) {
+						// Execution may already have happened. Never retry the POST. A refused connection did not run:
+						// reconnect when the receiver is listening, so the inbox sends one fresh wake.
+						if (!finished && connectionRefused(error)) stopReceiverWatch ??= watchReceiver(localUrl, () => close());
+					}
 					finally { clearTimeout(timeout); active.delete(m.id); }
 					if (!finished && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ v: 1, type: 'result', id: m.id, generation, status }));
 				} catch {
@@ -101,13 +105,8 @@ export async function runConnector({ url, token, localUrl, signal, onReady = () 
 		});
 		if (signal?.aborted) return;
 		if (permanent) throw new CliError(permanent);
-		if (!helloReceived) {
-			handshakesFailed++;
-			const category = handshakeTimeout ? "relay handshake timed out" : "relay handshake failed";
-			if (handshakesFailed >= 3) throw new CliError(`${category} three consecutive times on Node ${process.version}; check endpoint, network reachability and credential enrollment; run relay status before restarting`);
-			onDiagnostic(`${category}; retrying with backoff (${handshakesFailed}/3). Check endpoint and relay enrollment.`);
-		}
-		const delay = reconnectDelay(attempt++);
+		if (!helloReceived) retry.failed(handshakeTimeout);
+		const delay = retry.delay();
 		try { await sleep(delay, undefined, { signal }); } catch { return; }
 	}
 }

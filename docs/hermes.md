@@ -61,7 +61,8 @@ stores the subscription signing secret in a new mode-600 file, for example
 `/private/hermes-signing-secret`. The CLI reads that file. Do not pass the
 secret as an argument.
 
-`relay run` stays in the foreground and installs nothing. Use a new token
+`relay run` stays in the foreground and installs nothing. When the wake works, offer to
+[run it as a background service](wake-relay.md#run-it-as-a-background-service). Use a new token
 file. `relay create` refuses to overwrite an existing file.
 
 ```bash
