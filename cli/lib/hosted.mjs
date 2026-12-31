@@ -8,8 +8,11 @@ import { networkProblem } from "./net.mjs";
 export const SETUP_SCOPES = ["agents:read", "agents:create", "agents:owner-token", "wake:write", "wake:test", "upstream:write", "upstream:test", "secure-link:create"];
 /** The hosted service when neither an option nor a saved login names one. */
 const DEFAULT_ORIGIN = "https://stringphone.app";
-/** The same service's earlier address. Its saved logins stay on it, and agents may still have their address there. */
+/** The same service's earlier address. Its saved logins stay on it, and agents can have their address on either one. */
 const EARLIER_ORIGIN = "https://a2a.exposed";
+/** An agent as `hosted list` shows it: its name, or its full address (NAME.DOMAIN) when the name alone is not enough. */
+const AGENT = /^[a-z0-9][a-z0-9-]{2,30}[a-z0-9](?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,4}$/;
+const AMBIGUOUS = "More than one of your agents has that name. Pass its full address from hosted list --json: --agent NAME.DOMAIN.";
 const SETUP_UNSUPPORTED = "This service does not expose scoped hosted setup capabilities. Check the --control-url service origin. Use the service dashboard to create an agent and configure Wake settings, or hosted MCP create_agent/set_wake with human confirmation and secret entry. Do not run init or deploy to repair a hosted address; no setup approval was requested.";
 const NEXT = "Run hosted capabilities --json to list scopes and presets; login --machine NAME --scopes SCOPES to approve setup. Use the same --config-dir DIR for login and subsequent hosted commands.";
 // The CLI has no delete command: name the dashboard Agents page and the plan page on the same service.
@@ -69,10 +72,10 @@ async function request(origin, path, { token = "", method = "GET", body, fetchIm
 	if (discovery && response.status === 404) fail("unsupported", SETUP_UNSUPPORTED);
 	if (!data || typeof data !== "object" || Array.isArray(data)) fail("invalid_response", "The hosted service returned an invalid setup response.");
 	if (!response.ok && path.includes("/wake/relay")) {
-		const known = ["invalid_grant", "insufficient_scope", "conflict", "invalid_reference", "confirmation", "offline", "unavailable", "not_found", "draft", "body", "local_http", "timeout", "busy", "uncertain", "stale_enrollment", "revoked"];
+		const known = ["ambiguous_agent", "invalid_grant", "insufficient_scope", "conflict", "invalid_reference", "confirmation", "offline", "unavailable", "not_found", "draft", "body", "local_http", "timeout", "busy", "uncertain", "stale_enrollment", "revoked"];
 		const supplied = typeof data.error === "string" ? data.error : data.code;
 		const code = known.includes(supplied) ? supplied : `http_${response.status}`;
-		const next = "Relay setup was refused or unconfirmed. Run relay wake status --agent NAME --json and hosted capabilities --json, then check the receiver and approved scopes. A receipt may be spent; do not automatically repeat a test or save.";
+		const next = code === "ambiguous_agent" ? AMBIGUOUS : "Relay setup was refused or unconfirmed. Run relay wake status --agent NAME --json and hosted capabilities --json, then check the receiver and approved scopes. A receipt may be spent; do not automatically repeat a test or save.";
 		const error = new CliError(next);
 		error.result = { ok: false, code, next, ...(Number.isInteger(data.localStatus) && data.localStatus >= 100 && data.localStatus <= 599 ? { localStatus: data.localStatus } : {}) };
 		throw error;
@@ -95,10 +98,11 @@ async function request(origin, path, { token = "", method = "GET", body, fetchIm
 			error.result = { ok: false, code: "too_many_references", next, ...(message ? { message } : {}), ...(seconds === undefined ? {} : { retry_after: seconds }) };
 			throw error;
 		}
-		const known = ["taken", "limit", "invalid_name", "reserved_name", "invalid_grant", "insufficient_scope", "conflict", "unavailable", "not_found", "test", "signing", "unreadable", "preset", "url", "header", "access", "invalid_reference", "body", "confirmation", "offline", "draft", "not_configured", "key", "relay_browser_required"];
+		const known = ["ambiguous_agent", "taken", "limit", "invalid_name", "reserved_name", "invalid_grant", "insufficient_scope", "conflict", "unavailable", "not_found", "test", "signing", "unreadable", "preset", "url", "header", "access", "invalid_reference", "body", "confirmation", "offline", "draft", "not_configured", "key", "relay_browser_required"];
 		const code = known.includes(data.error) ? data.error : `http_${response.status}`;
 		const next = code === "insufficient_scope" && path === "/api/v1/tenants" ? 'Creating an agent requires agents:create and agents:owner-token. Run hosted capabilities --json, then login --machine NAME --scopes "agents:create agents:owner-token" using the same --config-dir DIR as hosted create.'
 			: code === "not_configured" ? "No agent address is saved. Run hosted upstream preview --agent NAME --json, then hosted upstream set with its version and explicit credentials before verifying."
+			: code === "ambiguous_agent" ? AMBIGUOUS
 			: code === "taken" || code === "reserved_name" ? "Choose another --name using hosted names --name NAME --json before creating."
 			: code === "limit" ? LIMIT_CREATE(origin)
 			: code === "conflict" && path.includes("/upstream") ? "Upstream settings changed. Run hosted upstream preview --agent NAME --json, then repeat with its explicit --version."
@@ -228,16 +232,18 @@ function wakeCredential(o, preferOwner = false) {
 	const source = process.env.A2A_BASE_URL || process.env.A2A_OWNER_TOKEN ? process.env : saved;
 	const owner = source.A2A_OWNER_TOKEN || "", base = source.A2A_BASE_URL || "";
 	if (!name && base) { try { name = new URL(base).hostname.split(".")[0]; } catch {} }
-	if (!/^[a-z0-9][a-z0-9-]{2,30}[a-z0-9]$/.test(name || "")) fail("agent", "Pass --agent NAME selected from hosted list --json.");
+	if (!AGENT.test(name || "")) fail("agent", "Pass --agent NAME selected from hosted list --json.");
 	// An explicit agent must not borrow a different agent's owner token.
 	let ownerOrigin = "";
 	if (controlOrigin(base)) {
 		const parsed = new URL(base);
-		if (parsed.hostname.startsWith(`${name}.`)) ownerOrigin = controlOrigin(`${parsed.protocol}//${parsed.host.slice(name.length + 1)}`);
+		const bare = name.split(".")[0];
+		if (parsed.hostname === name || (name === bare && parsed.hostname.startsWith(`${name}.`))) ownerOrigin = controlOrigin(`${parsed.protocol}//${parsed.host.slice(bare.length + 1)}`);
 	}
-	// An agent on the earlier address belongs to the default service. Its owner token still goes only to its own domain.
-	const sameService = ownerOrigin === origin || (origin === DEFAULT_ORIGIN && ownerOrigin === EARLIER_ORIGIN);
-	const ownerMatches = owner && base && sameService && controlOrigin(base) && new URL(base).hostname.split(".")[0] === name;
+	// Both addresses are one service, and a login on either can create agents on the other. The owner token still goes
+	// only to its agent's own domain.
+	const services = [DEFAULT_ORIGIN, EARLIER_ORIGIN];
+	const ownerMatches = owner && ownerOrigin && (ownerOrigin === origin || (services.includes(origin) && services.includes(ownerOrigin)));
 	const token = preferOwner && ownerMatches ? owner : session.origin === origin && session.token ? session.token : ownerMatches ? owner : "";
 	if (!token) fail("login_required", NEXT);
 	return { origin: token === owner ? ownerOrigin : origin, token, name };
@@ -250,7 +256,7 @@ function previewUrl(value) {
 }
 
 export async function status(o = {}) {
-	if (!/^[a-z0-9][a-z0-9-]{2,30}[a-z0-9]$/.test(o.agent || "")) fail("agent", "Pass --agent NAME selected from hosted list --json.");
+	if (!AGENT.test(o.agent || "")) fail("agent", "Pass --agent NAME selected from hosted list --json.");
 	const preview = await wake("preview", o);
 	return { ...preview, code: "status", agent: o.agent, next: preview.configured
 		? "Wake settings are configured. Run wake test --agent NAME with explicit draft inputs to check delivery."
@@ -347,9 +353,11 @@ export async function wake(sub, o = {}) {
 		"access-403": "Cloudflare Access refused the test. Check the selected Access service token and policy without disabling Access or hook authentication.",
 	};
  // Accept only the fixed selected-agent path; never render arbitrary service text or URLs.
- const importPath = `/app/agents/${name}/secure-link?import=1`;
+ // The service may name the agent by its full address when only its name was given.
+ const importAgent = /^\/app\/agents\/([^/?#]+)\/secure-link\?import=1$/.exec(String(result.recovery?.path))?.[1] ?? "";
+ const importPath = AGENT.test(importAgent) && (importAgent === name || importAgent.startsWith(`${name}.`)) ? result.recovery.path : "";
  const importRecovery = !ok && result.saved === false && code === "cloudflare-target-unsupported"
-  && result.recovery?.code === "verified-import" && result.recovery?.path === importPath;
+  && result.recovery?.code === "verified-import" && Boolean(importPath);
  const recoveryUrl = importRecovery ? new URL(importPath, origin).href : "";
  return { ok, code, saved: result.saved === true, ...(recoveryUrl ? { recovery_url: recoveryUrl } : {}), next: ok ? sub === "set" ? "Check the receiver for the test wake." : "The draft passed. Run wake set with the same inputs to test and save." : `Saved settings were not changed. ${recoveryUrl ? `Import or manage your existing tunnel: ${recoveryUrl} — connect Cloudflare, check the exact route and confirm the Access service-token secret rotation (the old secret stops working). Then send one authenticated test wake and save. Keep Access and webhook authentication enabled; no import or retry was performed.` : recovery[code] || "Check the receiver, credentials and draft, then test again."}` };
 }

@@ -256,6 +256,21 @@ test("logins and agents saved with a2a.exposed keep working after the default be
 			const sent = calls.filter(c => c.headers.authorization === `Bearer ${owner}`);
 			assert.ok(sent.length); assert.ok(sent.every(c => c.url.startsWith(`${earlier}/`)));
 		}
+		// The other way round: a login still on a2a.exposed creates agents on stringphone.app.
+		for (const config of [agent("stringphone.app"), agent("stringphone.app") + `HOSTED_SETUP_URL=${earlier}\n`, agent("stringphone.app") + setup(earlier)]) {
+			const { r, calls } = requests(config, ["wake", "preview"]);
+			assert.equal(r.status, 0, r.stdout);
+			const sent = calls.filter(c => c.headers.authorization === `Bearer ${owner}`);
+			assert.ok(sent.length); assert.ok(sent.every(c => c.url.startsWith(`${current}/`)));
+		}
+		// A full address selects one agent, and never borrows the token of its namesake on the other domain.
+		replies[`${current}/api/v1/agents/example-agent.stringphone.app/wake`] = replies[`${current}/api/v1/agents/example-agent/wake`];
+		const full = ["wake", "preview", "--agent", "example-agent.stringphone.app"];
+		assert.ok(requests(agent("stringphone.app"), full).calls.some(c => c.headers.authorization === `Bearer ${owner}` && c.url.endsWith("/agents/example-agent.stringphone.app/wake")));
+		assert.ok(requests(agent("a2a.exposed") + setup(current), full).calls.every(c => c.headers.authorization !== `Bearer ${owner}`));
+		replies[`${current}/api/v1/agents/example-agent/wake`] = { status: 409, body: { error: "ambiguous_agent", message: owner } };
+		const twin = requests(setup(current), ["status", "--agent", "example-agent"]).r;
+		assert.equal(JSON.parse(twin.stdout).code, "ambiguous_agent"); assert.match(twin.stdout, /--agent NAME\.DOMAIN/); assert.ok(!twin.stdout.includes(owner));
 		// Neither another service nor a look-alike domain gets the token.
 		for (const [config, args] of [
 			[agent("a2a.exposed"), ["wake", "preview", "--control-url", "https://other.example"]],
@@ -829,6 +844,8 @@ test("verified-import recovery only accepts the exact selected-agent path and pe
  const expectedPath = '/app/agents/sample-agent/secure-link?import=1';
  const cases = [
   [{code:'verified-import',path:expectedPath}, true],
+  [{code:'verified-import',path:'/app/agents/sample-agent.stringphone.app/secure-link?import=1'}, true],
+  [{code:'verified-import',path:'/app/agents/sample-agentx.stringphone.app/secure-link?import=1'}, false],
   [{code:'verified-import',path:'https://evil.example'+expectedPath}, false],
   [{code:'verified-import',path:'//evil.example'+expectedPath}, false],
   [{code:'verified-import',path:'/app/agents/another-agent/secure-link?import=1'}, false],
@@ -850,7 +867,7 @@ test("verified-import recovery only accepts the exact selected-agent path and pe
    assert.equal(r.status,1,r.stdout+r.stderr);
    const result=JSON.parse(r.stdout);assert.equal(result.saved,false);
    if(accepted){
-    assert.equal(result.recovery_url,'https://control.example'+expectedPath);
+    assert.equal(result.recovery_url,'https://control.example'+recovery.path);
     assert.match(result.next,/Import or manage your existing tunnel/);
     assert.match(result.next,/connect Cloudflare, check the exact route and confirm the Access service-token secret rotation \(the old secret stops working\)\. Then send one authenticated test wake and save\./);
     assert.match(result.next,/Saved settings were not changed/);

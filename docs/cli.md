@@ -198,7 +198,9 @@ is enough for `wake preview|test|set --json`. The CLI selects the agent from
 needed. The service origin defaults to `https://stringphone.app`; use `--control-url`
 for another compatible service. A login saved with `https://a2a.exposed`, the same
 service's earlier address, stays there and keeps working. So does a saved agent
-under `a2a.exposed`: its owner token is sent only to that domain. An explicit `--agent` cannot borrow a different
+under `a2a.exposed`: its owner token is sent only to that domain. `--agent` takes a
+name or a full address (`name.domain`); when two of your agents share a name, the
+service answers `ambiguous_agent` and needs the address. An explicit `--agent` cannot borrow a different
 agent's owner token. Scoped setup without an owner token still selects an
 explicit agent from `hosted list --json`. Hosted `wake preview` only reads the
 saved settings and refuses draft flags such as `--url` or `--preset`; try a draft
