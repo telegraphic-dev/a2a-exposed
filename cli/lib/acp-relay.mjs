@@ -147,7 +147,7 @@ export function createAcpTarget({ command, cwd, peers, sessionId, sessionPeer, a
 			entry.prepared = false;
 			if (entry.stopped || terminal(task.state)) return;
 			entry.phase = 'prompt';
-			const result = await entry.client.call('session/prompt', { sessionId: entry.id, prompt });
+			const result = await entry.client.call('session/prompt', { sessionId: entry.id, prompt }, acpLimits.promptMs);
 			if (!terminal(task.state)) set(task, result.stopReason === 'end_turn' ? 'completed' : result.stopReason === 'cancelled' ? 'canceled' : 'failed', result.stopReason === 'end_turn' ? undefined : 'ACP turn stopped without completion');
 		} catch { const phase = entry.stopped || entry.phase; set(task, 'failed', phases[phase]); stop(entry, phase); }
 		finally { entry.current = null; entry.busy = false; }

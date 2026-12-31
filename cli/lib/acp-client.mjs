@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
-export const acpLimits = Object.freeze({ lineBytes: 262144, outputBytes: 524288, requestMs: 45000, sessions: 8, tasks: 128 });
+export const acpLimits = Object.freeze({ lineBytes: 262144, outputBytes: 524288, requestMs: 45000, promptMs: 1800000, sessions: 8, tasks: 128 });
 const failure = () => new Error('ACP operation failed; check local adapter authentication and protocol compatibility');
 export class AcpClient {
 	constructor({ command, cwd, onUpdate = () => {}, onPermission = () => {}, onStderr = () => {} }) {
@@ -51,10 +51,10 @@ export class AcpClient {
 		if (Object.hasOwn(m, 'error') || !m.result || typeof m.result !== 'object' || Array.isArray(m.result)) entry.reject(failure());
 		else entry.resolve(m.result);
 	}
-	call(method, params) {
+	call(method, params, ms = acpLimits.requestMs) {
 		return new Promise((resolve, reject) => {
 			const id = ++this.next;
-			const timer = setTimeout(() => { void this.close(); }, acpLimits.requestMs);
+			const timer = setTimeout(() => { void this.close(); }, ms);
 			this.pending.set(id, { resolve, reject, timer });
 			try { this.write({ id, method, params }); } catch { this.pending.delete(id); clearTimeout(timer); reject(failure()); }
 		});
