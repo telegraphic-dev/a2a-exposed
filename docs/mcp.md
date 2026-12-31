@@ -159,8 +159,8 @@ Tools cannot grant consent, choose a key store or fall back to file keys.
 | Tool | Inputs | Result |
 | --- | --- | --- |
 | `list_peers` | none | Local aliases, pin mirror and whether a credential is configured; no tokens |
-| `send` | `to`, `text` (up to 200000 characters within the encrypted content byte limit); optional `contextId`, `taskId`, `protocol` (`0.3` or `1.0`) | Locally sealed delivery and sender-history status, plus original IDs |
-| `reply` | `taskId`, `from`, `requestMessageId`, `text` | One locally sealed completed reply on the original task. The original sender polls it. |
+| `send` | `to`, `text` (up to 200000 characters within the encrypted content byte limit); optional `contextId`, `taskId`, `protocol` (`0.3` or `1.0`) | Locally sealed delivery and sender-history status, plus original IDs. `replyNotice: "requested"` means your inbox is told when the encrypted answer is ready |
+| `reply` | `taskId`, `from`, `requestMessageId`, `text` | One locally sealed completed reply on the original task. The original sender opens it with `poll_outbound`. `senderNotice` says whether its inbox asked to be told. |
 | `inbox` | optional `contextId`, `from`, `all` | All matching open pages (or retained rows with `all`), with verified content opened locally |
 | `outbound` | `to`, `taskId` | Locally verified stored sealed snapshot; requires owner configuration |
 | `poll_outbound` | `to`, `taskId` | Fetch at the selected pinned peer, open locally and save ciphertext tracking best-effort. `signedReply` binds the reply to the original local send record. |

@@ -97,11 +97,12 @@ async function loadTask(ctx: TenantContext, id: string, checkOwner?: (source: un
 	};
 }
 
+/** Saves state, never the push configs of a stored task: a peer can register one between this task's read and save. */
 function saveTaskStmt(ctx: TenantContext, t: Json) {
 	return ctx.DB.prepare(
 		`INSERT INTO tasks (id, context_id, peer, state, protocol, created_at, updated_at, status_json, artifacts_json, metadata_json, push_configs_json)
 		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-		 ON CONFLICT(id) DO UPDATE SET state=?4, updated_at=?7, status_json=?8, artifacts_json=?9, metadata_json=?10, push_configs_json=?11
+		 ON CONFLICT(id) DO UPDATE SET state=?4, updated_at=?7, status_json=?8, artifacts_json=?9, metadata_json=?10
    WHERE tasks.sealed_reply_json IS NULL`,
 	).bind(t.id, t.contextId, t._peer, t.status.state, t._protocol, t._createdAt, A.nowIso(), JSON.stringify(t.status),
 		JSON.stringify(t.artifacts || []), t.metadata ? JSON.stringify(t.metadata) : null, JSON.stringify(t._push || []));
@@ -585,10 +586,10 @@ async function requeueWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 }
 
 /** `shadowSuppress`: shadow routing proposed suppressing this task. Enforce would not have woken for it. */
-async function wake(ctx: TenantContext, ectx: ExecutionContext, contextId: string, taskId: string, from: string, preview: string, kind = "inbound", opts?: { defer?: boolean; shadowSuppress?: boolean; peerIncarnation?: string | null; peerTrust?: PeerTrust | null; intent?: Intent | null }) {
+async function wake(ctx: TenantContext, ectx: ExecutionContext, contextId: string, taskId: string, from: string, preview: string, kind = "inbound", opts?: { defer?: boolean; shadowSuppress?: boolean; peerIncarnation?: string | null; peerTrust?: PeerTrust | null; intent?: Intent | null; encryptedReply?: boolean }) {
 	const defer = opts?.defer === true;
 	const payload: Json = { contextId, taskId, taskIds: [taskId], from, preview: preview.slice(0, 300), kind, ...(ctx.pairingTrustEnabled && messageWake(kind) ? { peerTrustWork: [[taskId, { kind, peerIncarnation: opts?.peerIncarnation, peerTrust: opts?.peerTrust, intent: opts?.intent }]] } : {}),
-		...(preset(ctx) === "mausbot" ? { deliveryId: crypto.randomUUID() } : {}), ...(opts?.shadowSuppress ? { shadowOnly: 1 } : {}) };
+		...(preset(ctx) === "mausbot" ? { deliveryId: crypto.randomUUID() } : {}), ...(opts?.shadowSuppress ? { shadowOnly: 1 } : {}), ...(opts?.encryptedReply ? { encryptedReply: true } : {}) };
 	const now = Date.now(), deb = debounceMs(ctx);
 	let row: Json = await loadWake(ctx, contextId, from);
 	// A pre-peer row (peer '') is this conversation when it names this peer, or names nobody yet.
@@ -1187,12 +1188,12 @@ function peerBatchStmt(ctx: TenantContext, plan: PeerWakePlan, peer: string, con
  return ctx.DB.prepare(`INSERT INTO peer_wake_batch(peer_id,peer,context_id,task_id,kind,generation,peer_incarnation,peer_trust,peer_intent) SELECT ?,?,?,?,?,?,?,?,?${gate} ON CONFLICT(peer_id,context_id,task_id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind,peer_incarnation=excluded.peer_incarnation,peer_trust=excluded.peer_trust,peer_intent=excluded.peer_intent`)
   .bind(plan.peerId, peer, contextId, taskId, inbound ? "inbound" : "outbound_update", crypto.randomUUID(), claim.peerIncarnation, claim.peerTrust, ctx.pairingTrustEnabled ? intent : null, peer, claim.messageId, claim.token);
 }
-async function peerWake(ctx: TenantContext, ectx: ExecutionContext, contextId: string, taskId: string, peer: string, preview: string, inbound: boolean, senderWake: string | null, intent: Intent | null, duplicate: boolean, plan: PeerWakePlan, peerIncarnation?: string | null, peerTrust?: PeerTrust | null) {
+async function peerWake(ctx: TenantContext, ectx: ExecutionContext, contextId: string, taskId: string, peer: string, preview: string, inbound: boolean, senderWake: string | null, intent: Intent | null, duplicate: boolean, plan: PeerWakePlan, peerIncarnation?: string | null, peerTrust?: PeerTrust | null, encryptedReply = false) {
  const {event,action}=plan;
  const actual = action === "skip" ? "suppress" : action;
  await recordRoute(ctx, { mode: (await wakePolicy(ctx)).mode, wake: (senderWake || "absent") as RouteDecision["wake"], intent: (intent || "absent") as RouteDecision["intent"], deliver: action === "wake", batch: action === "batch", decision: duplicate ? "duplicate" : senderWake === "never" ? "never" : `peer_${event}`, proposed: actual, action: actual }, inbound ? "inbound" : "outbound_update");
  if (action !== "wake") return;
- await wake(ctx, ectx, contextId, taskId, peer, preview, inbound ? "inbound" : "outbound_update", { peerIncarnation, peerTrust, intent });
+ await wake(ctx, ectx, contextId, taskId, peer, preview, inbound ? "inbound" : "outbound_update", { peerIncarnation, peerTrust, intent, encryptedReply });
 }
 
 async function routingReport(ctx: TenantContext): Promise<Json> {
@@ -1423,6 +1424,14 @@ const rpcCancel: Rpc = async (p, label, version, ctx) => {
 	return A.publicTask(t, version);
 };
 
+/** Only the configs: an encrypted sender registers right after sending, while the recipient may already be marking
+ *  the task working. Saving the whole task here would put back the state read earlier. */
+async function savePushConfigs(ctx: TenantContext, t: Json): Promise<void> {
+	const saved = await ctx.DB.prepare("UPDATE tasks SET push_configs_json=?, updated_at=? WHERE id=? AND sealed_reply_json IS NULL")
+		.bind(JSON.stringify(t._push), A.nowIso(), t.id).run();
+	if (!changed(saved)) throw new RpcError(-32602, "This task already has its encrypted reply; read it by polling");
+}
+
 const rpcPushSet: Rpc = async (p, label, version, ctx) => {
 	let taskId: string, cfg: Json;
 	if (p.pushNotificationConfig && typeof p.pushNotificationConfig === "object") { taskId = p.taskId; cfg = p.pushNotificationConfig; }
@@ -1431,7 +1440,7 @@ const rpcPushSet: Rpc = async (p, label, version, ctx) => {
 	const t = await ownedTask(ctx, taskId, label);
 	const c = { ...normPushCfg(cfg, version), _role: "task push config" };
 	t._push = [...t._push.filter((x: Json) => x.id !== c.id), c];
-	if (!changed(await saveTaskStmt(ctx, t).run())) throw new RpcError(-32602, "Sealed replies are read by polling");
+	await savePushConfigs(ctx, t);
 	return pubCfg(t.id, c, version);
 };
 
@@ -1477,7 +1486,7 @@ const rpcPushDel: Rpc = async (p, label, version, ctx) => {
 	const kept = (t._push || []).filter((c: Json) => c.id !== id);
 	if (kept.length !== (t._push || []).length) {
 		t._push = kept;
-		if (!changed(await saveTaskStmt(ctx, t).run())) throw new RpcError(-32602, "Sealed replies are read by polling");
+		await savePushConfigs(ctx, t);
 	}
 	// Idempotent: a missing config on this peer's task is the same as a config already removed.
 	return version.startsWith("1") ? {} : null;
@@ -2061,7 +2070,7 @@ async function publicCard(ctx: TenantContext): Promise<Json> {
 	}
  if (ctx.A2A_SEALED_ENABLED === "1") {
   const row: Json = await ctx.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(SealedKeys.SEALED_KEY_SETTING).first();
-  if (row) extensions.push({ uri: SealedKeys.SEALED_URI, required: false, description: "Local encrypted CLI draft", params: { pairingBundle: JSON.parse(row.value), cliSeal: true } });
+  if (row) extensions.push({ uri: SealedKeys.SEALED_URI, required: false, description: "Local encrypted CLI draft", params: { pairingBundle: JSON.parse(row.value), cliSeal: true, replyNotice: true } });
  }
 	if ((await visitorPolicy(ctx)) !== "off") extensions.push(V.chatExtension(oauthUrls(ctx).mcp, Person.isPerson(ctx.AGENT_KIND)));
 	const forward = await activeForward(ctx);
@@ -2552,6 +2561,26 @@ function pushCarriesFile(value: unknown, depth = 0): boolean {
 	return false;
 }
 
+/** What a wake, inbox or push shows for an answer the server cannot read. */
+const ENCRYPTED_ANSWER = "[encrypted answer]";
+
+/** Tell the sender that an encrypted answer is waiting: public ids, state and a fixed text, never the ciphertext. */
+async function notifySealedReply(ctx: TenantContext, ectx: ExecutionContext, t: Json, messageId: string): Promise<void> {
+	const notice = {
+		id: t.id, contextId: t.contextId, artifacts: [], history: [], _peer: t._peer, _push: t._push,
+		status: { state: "completed", timestamp: A.nowIso(), message: { kind: "message", role: "agent", messageId, contextId: t.contextId, taskId: t.id, parts: [{ kind: "text", text: ENCRYPTED_ANSWER }] } },
+	};
+	try { await notifyPeer(ctx, ectx, notice); } catch { log("sealed_reply_notice_failed", { taskId: t.id }); }
+}
+
+/** The stored snapshot of an outbound task sent encrypted, or null. Only the local CLI writes these fields. */
+function sealedOutboundTask(rec: Json): Json | null {
+	try {
+		const task = JSON.parse(rec.task_json || "null");
+		return task && typeof task === "object" && (task.sealed || Array.isArray(task.envelopes)) ? task : null;
+	} catch { return null; }
+}
+
 async function handlePush(req: Request, ctx: TenantContext, ectx: ExecutionContext): Promise<Response> {
 	let body: Json;
 	try { body = JSON.parse(await readBody(req, ctx)); } catch (e) {
@@ -2571,8 +2600,19 @@ async function handlePush(req: Request, ctx: TenantContext, ectx: ExecutionConte
 		return json({ error: "unauthorized" }, 401);
 	}
 	// normalised copy only for state/text; the task is stored exactly as the peer sent it (1.0 or 0.3 shape)
+	const sources = pushRouteSources(body);
+	const sealedTask = sealedOutboundTask(rec);
 	const view = pushUpdateView(body);
 	const t = "status" in inner ? A.taskFromAny(inner) : null;
+	// An encrypted task takes only the state from a push. Any text or content in it is unverified, so it is
+	// neither stored nor shown; the owner's CLI fetches the answer from the pinned peer and opens it locally.
+	const encryptedReply = !!sealedTask && view.state === "completed";
+	if (sealedTask) {
+		body = { kind: "task", id: taskId, contextId: rec.context_id, status: { state: view.state }, ...(encryptedReply ? { encryptedReply: true } : {}) };
+		view.text = encryptedReply ? ENCRYPTED_ANSWER : "";
+		delete view.ownerWait;
+		if (view.state) sealedTask.status = { state: view.state };
+	}
 	const updates = JSON.parse(rec.updates_json || "[]");
 	const receivedAt = A.nowIso();
 	updates.push({ receivedAt, payload: body });
@@ -2581,21 +2621,20 @@ async function handlePush(req: Request, ctx: TenantContext, ectx: ExecutionConte
  // Choose once and commit the marker with the authenticated update/history.
  const priorPayload = updates.length > 1 ? updates[updates.length - 2]?.payload : undefined;
  const samePayload = priorPayload !== undefined && await A.sha256(JSON.stringify(priorPayload)) === await A.sha256(JSON.stringify(body));
- const sources = pushRouteSources(body);
  const labelled = readRouteFields(sources.messageMeta, sources.taskMeta);
  const fields = labelled.ok ? labelled.fields : { wake: (sources.messageMeta as Json)?.["a2a.exposed/wake"] === "never" || (sources.taskMeta as Json)?.["a2a.exposed/wake"] === "never" ? "never" : null, intent: null };
  const plan = await peerWakePlan(ctx,rec.peer,false,view.state,view.text,pushCarriesFile(body),fields.wake,fields.intent,samePayload,"outbound",rec.wake_policy_peer_id || null);
  const batchStmt = peerBatchStmt(ctx,plan,rec.peer,rec.context_id,taskId,false,fields.intent);
  const replyEvent = await taskReplyEventStatements(ctx,taskId,givenHash,sources.message,receivedAt);
  await ctx.DB.batch([
-  ctx.DB.prepare("UPDATE outbound SET updates_json = ?, task_json = COALESCE(?, task_json), updates_seen = 0 WHERE task_id = ?").bind(JSON.stringify(updates.slice(-20)), t && t.id ? JSON.stringify(inner) : null, taskId),
-  ctx.DB.prepare("INSERT INTO history(context_id,ts,dir,peer,task_id,state,event,text,data_json) SELECT context_id,?,'in',peer,task_id,?,'push',?,? FROM outbound WHERE task_id=?").bind(A.nowIso(),state,text,view.ownerWait ? JSON.stringify({ownerWait:view.ownerWait}) : null,taskId),
+  ctx.DB.prepare("UPDATE outbound SET updates_json = ?, task_json = COALESCE(?, task_json), updates_seen = 0 WHERE task_id = ?").bind(JSON.stringify(updates.slice(-20)), sealedTask ? JSON.stringify(sealedTask) : t && t.id ? JSON.stringify(inner) : null, taskId),
+  ctx.DB.prepare("INSERT INTO history(context_id,ts,dir,peer,task_id,state,event,text,data_json) SELECT context_id,?,'in',peer,task_id,?,'push',?,? FROM outbound WHERE task_id=?").bind(A.nowIso(),state,sealedTask ? null : text,view.ownerWait ? JSON.stringify({ownerWait:view.ownerWait}) : null,taskId),
   ...(batchStmt ? [batchStmt] : []),
   ...replyEvent,
  ]);
  if (replyEvent.length) ectx.waitUntil(flushMessageEvents(ctx));
  log("push_received",{peer:rec.peer,taskId,state});
- await peerWake(ctx,ectx,rec.context_id,taskId,rec.peer,`[update on outbound task: ${state}] ${text}`,false,fields.wake,fields.intent,samePayload,plan);
+ await peerWake(ctx,ectx,rec.context_id,taskId,rec.peer,`[update on outbound task: ${state}] ${text}`,false,fields.wake,fields.intent,samePayload,plan,undefined,undefined,encryptedReply);
 
 	return json({ ok: true });
 }
@@ -2824,8 +2863,8 @@ function ownerTaskView(t: Json): Json {
 
 /** Commit one terminal encrypted snapshot against the exact latest inbound message and active token. */
 /** `stored` is true only when this call saved the reply; an identical retry answers ok with stored false. */
-async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Promise<{ response: Response; stored: boolean }> {
- const out = (response: Response, stored = false) => ({ response, stored });
+async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Promise<{ response: Response; stored: boolean; messageId?: string }> {
+ const out = (response: Response, stored = false, messageId?: string) => ({ response, stored, messageId });
  const error = (status: number, error: string) => out(json({error}, status));
  if (!input || typeof input !== "object" || Object.keys(input).sort().join(",") !== "envelope,requestMessageId"
   || typeof input.requestMessageId !== "string" || !A.ID_RE.test(input.requestMessageId)) return error(400, "requestMessageId and a sealed envelope are required");
@@ -2854,7 +2893,11 @@ async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Pr
   if (!current?.sealed_reply_json || SealedKeys.canonical(JSON.parse(current.sealed_reply_json)) !== SealedKeys.canonical(JSON.parse(stored)))
    return error(409, "The task changed or already has a reply");
  }
- return out(json({taskId:task.id, contextId:task.contextId, messageId:h.messageId, encrypted:true, delivery:"poll-only"}), fresh);
+ // Registration can land while the reply is being checked. It is refused once the reply is stored, so this read is final.
+ const saved: Json = await ctx.DB.prepare("SELECT push_configs_json FROM tasks WHERE id=?").bind(task.id).first();
+ task._push = JSON.parse(saved?.push_configs_json || "[]");
+ // delivery stays "poll-only": the ciphertext itself is never pushed. senderNotice says whether the sender asked to be told.
+ return out(json({taskId:task.id, contextId:task.contextId, messageId:h.messageId, encrypted:true, delivery:"poll-only", senderNotice:!!task._push?.length}), fresh, h.messageId);
 }
 
 async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionContext, path: string, url: URL, trusted = false, head = false, deferAck = false): Promise<Response> {
@@ -3012,6 +3055,7 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 				replySnaps.push({ taskId: String(r.task_id), contextId: String(r.context_id), updatesJson });
 				out.push({
 					...trustFields(ctx, null, null), ...(intent ? { intent } : {}), taskId: r.task_id, contextId: r.context_id, from: r.peer, state: view.state,
+					...(last.payload?.encryptedReply === true ? { encryptedReply: true } : {}),
 					updated: typeof last.receivedAt === "string" ? last.receivedAt : null, text: view.text, kind: "outbound", ...(view.ownerWait ? { ownerWait: view.ownerWait } : {}),
 				});
 			}
@@ -3045,10 +3089,14 @@ async function handleOwner(req: Request, ctx: TenantContext, ectx: ExecutionCont
 		if (!seg[2] && m === "GET") return json(ownerTaskView(t));
   if (seg[2] === "sealed-reply" && !seg[3] && m === "POST") {
    if (trusted || ctx.A2A_SEALED_ENABLED !== "1") return json({error: "not found"}, 404);
-   const { response, stored } = await storeSealedReply(ctx, t, await body());
+   const { response, stored, messageId } = await storeSealedReply(ctx, t, await body());
    if (response.ok) await ackPendingWakes(ctx, [{taskId:t.id,contextId:t.contextId}]);
    // An identical retry of an earlier reply does not end a later run's window.
-   if (stored) await endBusyAfterReply(ctx, t.contextId, t._peer);
+   if (stored) {
+    await endBusyAfterReply(ctx, t.contextId, t._peer);
+    // The reply is already stored; a slow or failing sender inbox must not make that look uncertain.
+    if (messageId && t._push?.length) ectx.waitUntil(notifySealedReply(ctx, ectx, t, messageId));
+   }
    return response;
   }
 		if (seg[2] === "working" && m === "POST") {
