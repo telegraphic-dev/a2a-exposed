@@ -322,3 +322,40 @@ test("the pinned socket says whether the receiver was reached", async (t) => {
 	assert.equal(await attempt(Promise.reject(new Error("connect ECONNREFUSED"))), false);
 	assert.equal(wakeConnection(new Error("other")), null);
 });
+
+test("a relay agent whose connector is offline is listed only while a wake failed and its work waits", async (t) => {
+	const relay = { connected: false, enrolled: true, asked: 0, delivered: 0 };
+	const namespace = { idFromName: (name: string) => name, get: () => ({ fetch: async (req: Request) => {
+		if (new URL(req.url).pathname === "/status") { relay.asked++; return Response.json({ enabled: true, enrolled: relay.enrolled, connected: relay.connected }); }
+		if (!relay.connected) return Response.json({ error: "connector_offline" }, { status: 503 });
+		relay.delivered++;
+		return Response.json({ status: 200 });
+	} }) };
+	const s = setup(t, { WAKE_TRANSPORT: "relay", WAKE_RELAY_ENABLED: "1", WAKE_RELAY: namespace as any });
+	const limits = async () => (await s.call("GET", "/owner/summary")).limits;
+	const send = await s.pair("ada");
+	assert.deepEqual(await limits(), []);
+	assert.equal(relay.asked, 0, "an agent with no failed wake does not ask the connector");
+
+	const { result: task } = await send("c1");
+	assert.deepEqual(await limits(), [{ code: "wake_receiver_offline", max: null, resetsAt: null }]);
+	relay.enrolled = false;
+	assert.deepEqual(await limits(), [], "a revoked connector cannot come back by itself");
+	relay.enrolled = true;
+	await s.call("GET", "/owner/inbox");
+	assert.equal((await limits()).length, 1, "a task that was only read still gets the catch-up wake");
+	await s.call("POST", `/owner/tasks/${task.id}/reply`, { text: "done", state: "completed" });
+	assert.deepEqual(await limits(), [], "nothing waits");
+
+	await send("c2");
+	assert.equal((await limits()).length, 1);
+	relay.connected = true;
+	assert.deepEqual(await limits(), [], "gone as soon as the connector is back");
+	await send("c3");
+	relay.connected = false;
+	const asked = relay.asked;
+	assert.deepEqual(await limits(), [], "offline after a wake that arrived: nothing is held back");
+	assert.equal(relay.asked, asked);
+	assert.equal(relay.delivered, 1);
+	assert.equal(s.state.sent.length, 0);
+});
