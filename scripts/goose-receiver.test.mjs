@@ -21,10 +21,11 @@ if (dash >= 0) {
 	console.error(JSON.stringify({ requests: [{ userCode: "ABCD-1234", clientName: "new-peer", verificationUriComplete: "https://example.com/pair?code=ABCD-1234" }] }));
 	if (rows.some((r) => r.locallyOpened === false)) process.exitCode = 1;
 } else if (args.includes("show")) {
-	const task = args[args.indexOf("show") + 1], row = JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).find((r) => r.taskId === task);
-	const message = (messageId, text) => ({ role: "user", messageId, parts: [{ kind: "text", text }] });
-	const late = row || !fs.existsSync(dir + "late-" + task) ? [] : [message("late", fs.readFileSync(dir + "late-" + task, "utf8"))];
-	console.log(JSON.stringify({ status: { state: row?.state ?? "completed", timestamp: row?.updated }, ...(late[0]?.parts[0].text === "thanks" ? { intent: "ack" } : {}), history: [message("first", "x"), ...late, ...(row ? [] : [{ role: "agent", parts: [] }])] }));
+	const task = args[args.indexOf("show") + 1], saved = dir + "history-" + task, row = JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).find((r) => r.taskId === task);
+	const message = (text, metadata) => ({ role: "user", messageId: text, parts: [{ kind: "text", text }], ...(metadata ? { metadata } : {}) });
+	if (row) fs.writeFileSync(saved, JSON.stringify([...(row.earlier ?? []).map((m) => typeof m === "string" ? message(m) : m), message(row.text)]));
+	const history = JSON.parse(fs.readFileSync(saved, "utf8")), late = !row && fs.existsSync(dir + "late-" + task) ? fs.readFileSync(dir + "late-" + task, "utf8") : "";
+	console.log(JSON.stringify({ status: { state: row?.state ?? "completed", timestamp: row?.updated }, ...(row?.intent || late === "thanks" ? { intent: "ack" } : {}), history: [...history, ...(late ? [message(late)] : []), ...(row ? [] : [{ role: "agent", parts: [] }])] }));
 } else {
 	if (fs.existsSync(dir + "stop-after-reply")) process.on("exit", () => { fs.rmSync(dir + "stop-after-reply"); process.kill(process.ppid, "SIGKILL"); });
 	const task = args[args.indexOf("reply") + 1], state = args[args.indexOf("--state") + 1];
@@ -37,7 +38,7 @@ const GOOSE = `#!${process.execPath}
 const fs = require("fs"), dir = __dirname + "/", input = JSON.parse(fs.readFileSync(0, "utf8"));
 fs.appendFileSync(dir + "goose.log", JSON.stringify({ args: process.argv.slice(2), input, env: process.env, cwd: fs.readdirSync("."), config: fs.readdirSync(process.env.GOOSE_PATH_ROOT + "/config"), home: process.env.HOME === process.env.GOOSE_PATH_ROOT && fs.readdirSync(process.env.HOME) }) + "\\n");
 if (input.untrustedMessage === "break") process.exit(1);
-if (input.untrustedMessage === "first") fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).map((r) => r.text === "first" ? { ...r, text: "second", updated: 2 } : r).concat({ taskId: "t9", from: "peer", text: "late", kind: "outbound", updated: 1 })));
+if (input.untrustedMessage === "first") fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).map((r) => r.text === "first" ? { ...r, text: "second", updated: 2, earlier: ["first"] } : r).concat({ taskId: "t9", from: "peer", text: "late", kind: "outbound", updated: 1 })));
 if (input.untrustedMessage === "use a tool") { console.error("Error: Tool approval required in non-interactive mode"); process.exit(1); }
 const text = input.untrustedMessage === "pay" ? "OWNER_REVIEW" : "answer to " + input.untrustedMessage;
 console.log(JSON.stringify({ messages: [{ role: "user", content: [{ type: "text", text: "QUESTION" }] }, { role: "assistant", content: [{ type: "text", text }] }], metadata: { status: "completed" } }));
@@ -159,7 +160,7 @@ test("a message goose cannot open blocks nobody, and a follow-up during a draft 
 	s.inbox([row("t1", "[encrypted message]", { encrypted: true, locallyOpened: false }), row("t2", "first")]);
 	await s.start("--mode", "autonomous");
 	await until(() => s.notices().some((n) => n.task === "t2"));
-	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input]), [["t2", "answer to second"]]);
+	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input]), [["t2", "answer to first\n\nsecond"]]);
 	assert.equal(s.notices().find((n) => n.task === "t9")?.outcome, "a peer answered a message you sent", "an answer that came during the draft is noted");
 	assert.match(s.notices().find((n) => n.task === "t1").outcome, /nothing was sent/);
 });
@@ -203,4 +204,18 @@ test("a goose reply without a confirmation still leads to an answer for the late
 	assert.deepEqual(s.replies().map((r) => r.input), ["answer to hello", "answer to wait"], "the first reply is not sent twice");
 	assert.match(s.notices().find((n) => n.key === "t1 1").outcome, /not confirmed/);
 	await until(() => fs.readFileSync(path.join(s.dir, "closing.json"), "utf8") === "[]");
+});
+
+test("the goose receiver answers every message that waits in a task, not only the newest", async (t) => {
+	const s = setup(t), agent = (metadata) => ({ role: "agent", messageId: "a", parts: [{ kind: "text", text: "x" }], metadata });
+	const sealed = { encrypted: true, locallyOpened: true, messageIdAuthenticated: true, messageId: "m" };
+	s.inbox([
+		row("t1", "two", { earlier: ["one"] }), row("t2", "two", { earlier: ["old", agent({}), "one"] }), row("t3", "two", { earlier: ["one", agent({ "a2a.exposed/owner-wait": {} })] }),
+		row("t4", "thanks", { earlier: ["one"], intent: "ack" }), row("t5", "two", { ...sealed, earlier: ["one"] }),
+	]);
+	await s.start("--mode", "autonomous", "--encrypted-config-dir", "/sealed");
+	await until(() => s.notices().some((n) => n.task === "t5"));
+	const both = "answer to one\n\ntwo";
+	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input]), [["t1", both], ["t2", both], ["t3", both], ["t4", "answer to one"]]);
+	assert.match(s.notices().find((n) => n.task === "t5").outcome, /several encrypted messages.*waiting for you/);
 });

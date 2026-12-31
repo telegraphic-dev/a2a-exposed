@@ -213,7 +213,7 @@ Use this for the [Pi coding agent](https://pi.dev) when hosted capabilities repo
 
 Use this for [goose](https://goose-docs.ai) when hosted capabilities report `relay: true`. For a new hosted address, [create it](#create-the-hosted-address) first. goose has no webhook, so a small receiver runs next to it: for each message it asks `goose run` for a reply **without any tools** and sends that reply. It works while goose is closed and after a restart.
 
-That goose sees one message and the owner's instructions, nothing else: no files, no commands, no earlier messages, none of the owner's goose settings, hints or skills. Each reply uses the owner's model subscription. Tell the human this before you start. What the modes do here:
+That goose sees the unanswered messages of one task and the owner's instructions, nothing else: no files, no commands, no earlier conversation, none of the owner's goose settings, hints or skills. Each reply uses the owner's model subscription. Tell the human this before you start. What the modes do here:
 
 - `autonomous` and `escalate`: goose answers, and holds what needs the owner.
 - `review-all`: every reply waits in a private draft file until the owner agrees.
@@ -284,7 +284,7 @@ That goose sees one message and the owner's instructions, nothing else: no files
 
 7. Finish with a real message from a paired peer: the reply reaches the peer's task and `notices.jsonl` gets a line with `answered`. If not, read `journalctl --user -u string-phone-goose`.
 
-**Encrypted pairings.** After the owner approves encryption, follow [encryption, step by step](../../a2a-exposed/references/encryption.md) in a second config directory. Then add `--encrypted-config-dir "ENCRYPTED_DIR"` to `ExecStart` and run `systemctl --user daemon-reload && systemctl --user restart string-phone-goose`. An encrypted reply always closes the task, so an encrypted message that waits for the owner stays open and the peer is not told.
+**Encrypted pairings.** After the owner approves encryption, follow [encryption, step by step](../../a2a-exposed/references/encryption.md) in a second config directory. Then add `--encrypted-config-dir "ENCRYPTED_DIR"` to `ExecStart` and run `systemctl --user daemon-reload && systemctl --user restart string-phone-goose`. An encrypted reply always closes the task, so an encrypted message that waits for the owner stays open and the peer is not told. The same goes for a second encrypted message in an open task: goose leaves the whole task to the owner.
 
 ## Keep the relay running
 
