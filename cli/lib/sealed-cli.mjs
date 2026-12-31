@@ -1,6 +1,6 @@
 // Thin local CLI path. The Worker sees public routing and authenticated ciphertext only.
 import fs from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as C from "./config.mjs";
 import { CliError, ID_RE, checkId, fetchCard, httpJson, newId, pickEndpoint } from "./a2a.mjs";
 import { owner, peerToken } from "./commands.mjs";
@@ -67,7 +67,7 @@ export async function sealedReply(taskId, o, { emit = value => console.log(JSON.
  const tid = checkId(taskId, "taskId"), requestId = checkId(o["request-message"], "request message ID");
  if (!o.from || !/^[A-Za-z0-9_-]{1,32}$/.test(o.from)) fail("Select the inbound peer label from inbox --json (local MCP: inbox).");
  if ((o.state !== undefined && o.state !== "completed") || o.artifact || o.force || o.wake !== undefined || o.intent !== undefined || o["wait-reason"] !== undefined || o["wait-note"] !== undefined)
-  fail("A sealed reply is a completed text response read by polling. State overrides, artifacts, wake controls and force are unavailable.");
+  fail("A sealed reply is a completed text response that the sender opens by polling. State overrides, artifacts, wake controls and force are unavailable.");
  if (o.text === undefined && process.stdin.isTTY) fail("Supply --text or piped stdin to reply --sealed.");
  const text = o.text ?? await readInput();
  const base = C.get("A2A_BASE_URL").replace(/\/$/, ""), ownerToken = C.get("A2A_OWNER_TOKEN");
@@ -100,7 +100,9 @@ export async function sealedReply(taskId, o, { emit = value => console.log(JSON.
   catch { fail("The encrypted reply outcome is unknown. Ask the original sender to poll the task; do not send another reply.", "reply_unknown"); }
   if (stored.status !== 200 || stored.data?.taskId !== tid || stored.data?.contextId !== h.contextId || stored.data?.messageId !== b.messageId || stored.data?.delivery !== "poll-only")
    fail(stored.status === 409 ? "The task, latest request, or pairing changed. Read inbox/history and ask the original sender to poll before trying again." : "Encrypted reply was not confirmed. Ask the original sender to poll before trying again.", "reply_not_confirmed");
-  const result = {taskId:tid,contextId:h.contextId,messageId:b.messageId,encrypted:true,serverReadable:false,delivery:"poll-only"};
+  // An older Worker has no senderNotice field: it never tells the sender.
+  const senderNotice = stored.data.senderNotice === true;
+  const result = {taskId:tid,contextId:h.contextId,messageId:b.messageId,encrypted:true,serverReadable:false,delivery:"poll-only",senderNotice};
   emit(result); return result;
  });
 }
@@ -113,7 +115,8 @@ export async function send(o, { emit = value => console.log(JSON.stringify(value
  if (o.recover !== undefined) return recoverSend(o, emit);
  if (!o.to || !C.loadPeers()[o.to]?.sealed) fail("This config directory has local keys. Select a pinned outbound alias with peers list --json. If none exists, select the existing local ID with keys status --json, verify the peer URL with its owner, and ask your human before running connect <peer URL> --sealed-key-id <id> --alias ALIAS --no-wait. Do not pair automatically or create replacement keys. Use a separate --config-dir for ordinary sends. No plaintext was sent.");
  if (o.text === undefined && process.stdin.isTTY) fail("Encrypted send requires --text TEXT or piped stdin; no terminal prompt is used. Nothing was sent.");
- if (o.push || o.wake || o.intent) fail("Encrypted send does not support --push, --wake or --intent yet; nothing was sent.");
+ if (o.wake || o.intent) fail("Encrypted send does not support --wake or --intent yet; nothing was sent.");
+ if (o.push && !(C.get("A2A_BASE_URL") && C.get("A2A_OWNER_TOKEN"))) fail("--push needs A2A_BASE_URL and A2A_OWNER_TOKEN (your inbox); configure both or omit --push and poll instead. Nothing was sent.");
  const pe = C.loadPeers()[o.to], token = peerToken(pe.token_env);
  if (!token) fail("The paired peer token is missing; inspect peers list --json. No plaintext was sent.");
  const text = o.text ?? await readInput();
@@ -148,12 +151,12 @@ export async function send(o, { emit = value => console.log(JSON.stringify(value
   recheck();
   if (api.canonicalJSON(C.loadPeers()[o.to]) !== api.canonicalJSON(pe) || C.get(pe.token_env) !== token) fail(sealedFailure);
   const record = outbox.create({ alias: o.to, endpoint: url, protocol, localId: pinned.localId, pinDigest: pin.current_digest, contextId: b.contextId, messageId: b.messageId, requestedTaskId: taskId, envelope });
-  return transmit({ api, url, protocol, token, envelope, b, o, record, emit });
+  return transmit({ api, url, protocol, token, envelope, b, o, record, emit, notices: advertised[0].params.replyNotice === true });
  });
 }
 // One delivery attempt of an already-recorded envelope. The same bytes and message ID are
 // used for the first attempt and every explicit recovery; nothing is resealed or renamed.
-async function transmit({ api, url, protocol, token, envelope, b, o, record, emit, recovering = false }) {
+async function transmit({ api, url, protocol, token, envelope, b, o, record, emit, recovering = false, notices = false }) {
  const recover = `Do not send a new message. To reconcile, run send --to ${o.to} --recover ${b.messageId}: it re-submits the same encrypted message and ID, which the recipient inbox stores at most once. You can also ask the recipient's owner to check history for context ${b.contextId} and message ${b.messageId}. No plaintext fallback.`;
  const mark = changes => { const next = outbox.update(record, changes); if (next) record = next; return next; };
  const message = api.makeMessageCarrier(envelope, protocol);
@@ -198,18 +201,34 @@ async function transmit({ api, url, protocol, token, envelope, b, o, record, emi
  if (!sendRecordSaved) console.error(`warning: encrypted message delivered; the local send record was not updated. Do not resend. A later send --recover ${b.messageId} only confirms this delivery.`);
  // Persist only the envelope, never the locally opened content or peer-returned text.
  let stored = false, outboundSaved = false;
- if (C.get("A2A_BASE_URL") && C.get("A2A_OWNER_TOKEN")) {
+ const ownInbox = !!(C.get("A2A_BASE_URL") && C.get("A2A_OWNER_TOKEN"));
+ const noticeToken = notices && ownInbox ? randomBytes(24).toString("base64url") : null;
+ if (ownInbox) {
   try { await owner("POST", "/owner/history", { contextId: b.contextId, dir: "out", peer: o.to, taskId: task.id, role: "user", text: "[encrypted message]", state: "submitted", data: { sealed: envelope, messageId: b.messageId } }); stored = true; }
   catch { console.error("warning: encrypted message delivered; sender history was not saved. Do not resend."); }
  } else console.error("warning: encrypted message delivered; sender history was not saved because A2A_BASE_URL / A2A_OWNER_TOKEN is missing. Do not resend.");
  try {
   const safeTask = { id: task.id, contextId: b.contextId, status: { state: taskState(task) }, sealed: envelope };
-  await owner("POST", "/owner/outbound", { taskId: task.id, contextId: b.contextId, peer: o.to, endpoint: url, protocol, task: safeTask });
+  await owner("POST", "/owner/outbound", { taskId: task.id, contextId: b.contextId, peer: o.to, endpoint: url, protocol, task: safeTask, ...(noticeToken ? { pushToken: noticeToken } : {}) });
   outboundSaved = true;
  } catch { console.error("warning: encrypted message delivered; outbound tracking was not saved. Use poll --to ALIAS TASK_ID or history with the original context; do not resend."); }
- const result = { taskId: task.id, contextId: b.contextId, messageId: b.messageId, encrypted: true, serverReadable: false, senderHistorySaved: stored, outboundSaved, sendRecordSaved, taskStateAuthenticated: false, ...(recovering ? { recovered: true } : {}) };
+ // Ask only after the own inbox knows the token, so even an immediate answer is recognised.
+ const replyNotice = !ownInbox ? "no-own-inbox" : !notices ? "peer-unsupported" : !outboundSaved ? "failed" : await requestReplyNotice({ url, protocol, token, taskId: task.id, noticeToken });
+ const result = { taskId: task.id, contextId: b.contextId, messageId: b.messageId, encrypted: true, serverReadable: false, senderHistorySaved: stored, outboundSaved, replyNotice, sendRecordSaved, taskStateAuthenticated: false, ...(recovering ? { recovered: true } : {}) };
  emit(result);
  return result;
+}
+// Register this inbox's push endpoint on the delivered task (standard A2A). The peer's Worker then posts a
+// content-free notice when the encrypted answer is stored. Best-effort: delivery is already confirmed and
+// poll always works. One fixed config ID, so a follow-up or recovery replaces the earlier registration.
+async function requestReplyNotice({ url, protocol, token, taskId, noticeToken }) {
+ const id = newId(), v1 = protocol === "1.0";
+ const config = { id: "encrypted-reply-notice", url: C.get("A2A_BASE_URL").replace(/\/$/, "") + "/push", token: noticeToken };
+ try {
+  const r = await httpJson(url, { redirect: "error", maxResponseBytes: 65536, body: { jsonrpc: "2.0", id, method: v1 ? "CreateTaskPushNotificationConfig" : "tasks/pushNotificationConfig/set", params: v1 ? { taskId, ...config } : { taskId, pushNotificationConfig: config } }, headers: { authorization: `Bearer ${token}`, "A2A-Version": protocol } });
+  if (r.status === 200 && r.data?.jsonrpc === "2.0" && r.data.id === id && !r.data.error && r.data.result) return "requested";
+ } catch { /* fall through: poll still works */ }
+ return "failed";
 }
 // Explicit reconciliation of an unconfirmed send. Re-submits the recorded envelope with its
 // original message ID; the recipient inbox deduplicates by peer and message ID, so a delivered
@@ -243,7 +262,7 @@ async function recoverSend(o, emit) {
   if (api.canonicalJSON(C.loadPeers()[o.to]) !== api.canonicalJSON(pe) || C.get(pe.token_env) !== token) fail(sealedFailure);
   const record = outbox.update(saved, { state: "unknown", recoveries: saved.recoveries + 1 });
   if (!record) fail("Could not update the local send record. Nothing was sent; check permissions in the config directory.", "outbox_write_failed");
-  return transmit({ api, url, protocol, token, envelope: saved.envelope, b: { contextId: saved.contextId, messageId: id }, o, record, emit, recovering: true });
+  return transmit({ api, url, protocol, token, envelope: saved.envelope, b: { contextId: saved.contextId, messageId: id }, o, record, emit, recovering: true, notices: advertised[0].params.replyNotice === true });
  });
 }
 // Historical reads authenticate archived content without granting live/replay authorization.
@@ -253,6 +272,14 @@ export async function openRows(rows, o, { historical = false, markFailure = true
   const envelope = row.sealed ?? row.data?.sealed, peer = row.from ?? row.peer;
   try {
    if (!envelope) {
+    // A notice that an encrypted answer waits on the peer. It is server metadata with no message in it, so
+    // it is neither opened nor refused; poll fetches the answer and verifies it against the pin.
+    const taskId = row.taskId ?? row.task_id;
+    const waiting = (row.kind === "outbound" && row.encryptedReply === true) || (row.event === "push" && row.dir === "in" && row.state === "completed");
+    if (waiting && !row.text && typeof peer === "string" && C.loadPeers()[peer]?.sealed?.policy === "required" && typeof taskId === "string" && ID_RE.test(taskId)) {
+     out.push({ ...row, text: null, encryptedReply: true, next: `An encrypted answer is waiting. Open it with poll --to ${peer} ${taskId} --json (local MCP: poll_outbound).` });
+     continue;
+    }
     // An event row without a message body is task metadata, not a message. With no text (the owner
     // marking a task working, a peer cancel) it carries nothing to refuse. An owner-side event with text
     // (a push status) is kept with its server-written text withheld for a pinned peer. Message rows and

@@ -231,7 +231,8 @@ export async function inbox(o) {
 		if (r.ownerWait) fenced.push(`peer says (owner wait / ${clean1(r.ownerWait.code)}): ${sanitizeUntrusted(r.ownerWait.note)}`);
 		printPeerFence(fenced);
 		if (r.locallyOpened === false) console.log(clean1(r.next));
-		if (reply) console.log(`(a reply to a message you sent; read it with \`${CLI} history ${clean1(r.contextId)}\`. Continue with send, not reply.)`);
+		if (r.encryptedReply === true) console.log(clean1(r.next));
+		else if (reply) console.log(`(a reply to a message you sent; read it with \`${CLI} history ${clean1(r.contextId)}\`. Continue with send, not reply.)`);
 		if (!guidedPeers.has(r.from) && r.continuation?.kind !== "send" && r.continuation?.next) {
 			console.log(`${clean1(r.continuation.next)}${r.continuation.command ? " Command after human approval: " + clean1(r.continuation.command) : ""}`);
 			guidedPeers.add(r.from);
@@ -290,7 +291,7 @@ export async function history(ctx, o) {
 		const tag = [e.event, e.state ? knownState(e.state) : e.role].filter(Boolean).map(clean1).join("/");
 		const wait = e.data?.ownerWait;
 		const forced = e.data?.forced ? `forced: ${knownState(e.data.previousState) || "unknown"} → ${knownState(e.data.state) || "unknown"}; ` : "";
-		const suffix = e.locallyOpened === false ? ` ${clean1(e.next)}` : "";
+		const suffix = e.locallyOpened === false || e.encryptedReply === true ? ` ${clean1(e.next)}` : "";
 		console.log(`${e.ts ? isoStamp(e.ts) || "timestamp unavailable" : "-"} ${clean1(e.dir || "").padEnd(5)} ${clean1(e.peer || e.from || "-").padEnd(10)} ${clean1(e.task_id || e.taskId || "-")} ${tag}:${forced ? ` ${forced}` : ""}${suffix}`);
 		const fenced = [];
 		if (e.text) fenced.push(String(e.text).slice(0, 400));
