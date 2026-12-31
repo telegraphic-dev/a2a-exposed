@@ -24,8 +24,9 @@ if (dash >= 0) {
 	const task = args[args.indexOf("show") + 1], row = JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).find((r) => r.taskId === task);
 	const message = (messageId, text) => ({ role: "user", messageId, parts: [{ kind: "text", text }] });
 	const late = row || !fs.existsSync(dir + "late-" + task) ? [] : [message("late", fs.readFileSync(dir + "late-" + task, "utf8"))];
-	console.log(JSON.stringify({ status: { state: row?.state ?? "completed", timestamp: row?.updated }, history: [message("first", "x"), ...late] }));
+	console.log(JSON.stringify({ status: { state: row?.state ?? "completed", timestamp: row?.updated }, ...(late[0]?.parts[0].text === "thanks" ? { intent: "ack" } : {}), history: [message("first", "x"), ...late, ...(row ? [] : [{ role: "agent", parts: [] }])] }));
 } else {
+	if (fs.existsSync(dir + "stop-after-reply")) process.on("exit", () => { fs.rmSync(dir + "stop-after-reply"); process.kill(process.ppid, "SIGKILL"); });
 	const task = args[args.indexOf("reply") + 1], state = args[args.indexOf("--state") + 1];
 	fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).filter((r) => r.taskId !== task)));
 	console.log(args.includes("--sealed") ? JSON.stringify({ taskId: task, encrypted: true, serverReadable: false }) : "task state saved: " + state);
@@ -164,10 +165,23 @@ test("a message goose cannot open blocks nobody, and a follow-up during a draft 
 
 test("a message that arrives just before the goose receiver's reply is answered in the closed task", async (t) => {
 	const s = setup(t);
-	for (const [task, text] of [["t1", "wait"], ["t2", "pay"]]) fs.writeFileSync(path.join(s.dir, "bin", `late-${task}`), text);
-	s.inbox([row("t1", "hello"), row("t2", "hi")]);
+	for (const [task, text] of [["t1", "wait"], ["t2", "pay"], ["t3", "thanks"]]) fs.writeFileSync(path.join(s.dir, "bin", `late-${task}`), text);
+	s.inbox([row("t1", "hello"), row("t3", "bye"), row("t2", "hi")]);
 	await s.start("--mode", "autonomous");
 	await until(() => s.notices().filter((n) => /later message/.test(n.outcome)).length === 2);
-	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input, r.args.includes("--force")]), [["t1", "answer to hello", false], ["t1", "answer to wait", true], ["t2", "answer to hi", false]]);
+	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input, r.args.includes("--force")]), [["t1", "answer to hello", false], ["t1", "answer to wait", true], ["t3", "answer to bye", false], ["t2", "answer to hi", false]]);
 	assert.deepEqual(s.notices().filter((n) => /later message/.test(n.outcome)).map((n) => [n.task, /answered too/.test(n.outcome)]), [["t1", true], ["t2", false]]);
+});
+
+test("a goose receiver that stops right after its reply still answers the later message", async (t) => {
+	const s = setup(t);
+	fs.writeFileSync(path.join(s.dir, "bin", "late-t1"), "wait");
+	fs.writeFileSync(path.join(s.dir, "bin", "stop-after-reply"), "");
+	s.inbox([row("t1", "hello")]);
+	await (await s.start("--mode", "autonomous")).exited;
+	assert.equal(s.replies().length, 1);
+	await s.start("--mode", "autonomous");
+	await until(() => s.notices().some((n) => /answered too/.test(n.outcome)));
+	assert.deepEqual(s.replies().map((r) => r.input), ["answer to hello", "answer to wait"]);
+	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.dir, "closing.json"), "utf8")), []);
 });

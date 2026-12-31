@@ -113,24 +113,52 @@ async function reply(task, text, args) {
 }
 const DONE = ["--state", "completed", "--intent", "handoff"];
 
+// Tasks being closed: written before the reply and removed after the look for later messages, so that a stop in
+// between loses nothing. Each entry has the peer and the messages that the reply answers.
+const closingFile = file("closing.json");
+const closing = new Map(fs.existsSync(closingFile) ? JSON.parse(fs.readFileSync(closingFile, "utf8")) : []);
+function saveClosing() {
+	fs.writeFileSync(`${closingFile}.new`, JSON.stringify([...closing]), { mode: 0o600 });
+	fs.renameSync(`${closingFile}.new`, closingFile);
+}
+
 /** A reply closes the task, also when another message came in just before it. A closed task takes no more messages, so one look finds them all. */
-async function answerLate(row, before) {
-	const task = row.taskId, about = { peer: clean(row.from), task };
-	let late;
-	try { late = asked(await show(task)).filter((message) => !before.has(message.messageId)); } catch {
-		notice(`${task} late`, { ...about, outcome: "answered, but could not check for a later message; look at the task" });
-		return;
+async function answerLate(task, { from, before }) {
+	const view = await show(task); // on failure the entry stays, and the next check tries again
+	const settle = (outcome) => {
+		if (outcome) notice(`${task} late`, { peer: clean(from), task, outcome });
+		closing.delete(task);
+		saveClosing();
+	};
+	if (view.status.state !== "completed") return settle(); // the reply did not get there: the task is still in the inbox
+	const known = new Set(before);
+	const late = asked(view).filter((message) => !known.has(message.messageId));
+	const replies = view.history.slice(view.history.findLastIndex((message) => message.role === "user") + 1).length;
+	if (!late.length || replies > 1) return settle(); // nothing came, or a stop came right after the second reply
+	const last = late.at(-1);
+	if (view.intent === "ack" || last.metadata?.["a2a.exposed/intent"] === "ack") late.pop();
+	if (!late.length) return settle();
+	let text;
+	try { text = await draft({ from, text: late.flatMap((message) => message.parts).map((part) => part.text ?? "").join("\n") }); } catch (error) {
+		const count = (tries.get(task) ?? 0) + 1;
+		tries.set(task, count);
+		if (count < 3) throw error;
 	}
-	if (!late.length) return;
-	let outcome = "a later message in this closed task is unanswered; waiting for you";
-	try {
-		const text = await draft({ ...row, text: late.flatMap((message) => message.parts).map((part) => part.text ?? "").join("\n") });
-		if (text) {
-			await reply(task, text, [...DONE, "--force"]);
-			outcome = "a later message was answered too";
+	if (text) await reply(task, text, [...DONE, "--force"]);
+	settle(text ? "a later message was answered too" : "a later message in this closed task is unanswered; waiting for you");
+}
+
+async function finish(task) {
+	const entry = closing.get(task);
+	try { await answerLate(task, entry); } catch { // one task must not stop the others
+		entry.failed = (entry.failed ?? 0) + 1;
+		if (entry.failed < 30) again();
+		else {
+			notice(`${task} late`, { peer: clean(entry.from), task, outcome: "answered, but could not check for a later message; look at the task" });
+			closing.delete(task);
 		}
-	} catch { /* the owner is told */ }
-	notice(`${task} late`, { ...about, outcome });
+		saveClosing();
+	}
 }
 
 async function handle(row) {
@@ -166,12 +194,16 @@ async function handle(row) {
 		// goose may have answered an older message. The server checks this itself for encrypted replies.
 		const view = await show(task);
 		if (view.status.timestamp !== row.updated || view.status.state !== row.state) return true;
-		before = new Set(asked(view).map((message) => message.messageId));
+		before = asked(view).map((message) => message.messageId);
 	}
 	try {
 		if (!sealed) {
 			if (hold) await reply(task, "This is waiting for my owner. The reply will follow in this task.", ["--state", "input-required", "--wait-reason", "owner-decision", "--wait-note", "Waiting for my owner."]);
-			else await reply(task, text, DONE);
+			else {
+				closing.set(task, { from: row.from, before });
+				saveClosing();
+				await reply(task, text, DONE);
+			}
 		} else if (!hold) { // an encrypted reply always completes the task, so a held one stays open and silent
 			const receipt = JSON.parse((await cli(true, ["reply", task, "--sealed", "--from", row.from, "--request-message", row.messageId, "--stdin", "--json"], text)).stdout);
 			if (receipt.taskId !== task || receipt.encrypted !== true || receipt.serverReadable !== false) throw new Error("not confirmed");
@@ -181,7 +213,7 @@ async function handle(row) {
 		return false;
 	}
 	notice(id, { ...about, outcome: hold ? "waiting for you" : "answered", ...(saved ? { draft: saved } : {}) });
-	if (!sealed && !hold) await answerLate(row, before);
+	if (closing.has(task)) await finish(task);
 	return true;
 }
 
@@ -196,6 +228,7 @@ async function drain() {
 	try {
 		do {
 			pending = false;
+			for (const task of [...closing.keys()]) await finish(task);
 			const { stdout, stderr } = await cli(Boolean(sealedDir), ["inbox", "--json"], undefined, listed);
 			for (const line of stderr.split("\n")) {
 				let requests;
