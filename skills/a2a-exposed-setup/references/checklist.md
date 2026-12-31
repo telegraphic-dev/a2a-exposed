@@ -88,7 +88,7 @@ npx -y a2a-exposed@latest login --control-url https://SITE --machine NAME \
 npx -y a2a-exposed@latest hosted create --name NAME --json
 ```
 
-`login --no-wait` prints a link and a code and exits. Show the human the link, the code, the machine and the scopes at once: a code lasts about 10 minutes. After they approve, run the same `login` command again. When it reports `approved`, create the address.
+`login --no-wait` prints a link and a code and exits. Show the human the link, the code, the machine and the scopes at once: a code lasts about 10 minutes. After they approve, run the command in its `next` field: the same `login`, with the same `--control-url`. When it reports `approved`, create the address.
 
 Pick one preset; the local route follows it.
 
