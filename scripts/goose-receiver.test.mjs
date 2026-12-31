@@ -21,8 +21,10 @@ if (dash >= 0) {
 	console.error(JSON.stringify({ requests: [{ userCode: "ABCD-1234", clientName: "new-peer", verificationUriComplete: "https://example.com/pair?code=ABCD-1234" }] }));
 	if (rows.some((r) => r.locallyOpened === false)) process.exitCode = 1;
 } else if (args.includes("show")) {
-	const { state, updated } = JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).find((r) => r.taskId === args[args.indexOf("show") + 1]);
-	console.log(JSON.stringify({ status: { state, timestamp: updated } }));
+	const task = args[args.indexOf("show") + 1], row = JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).find((r) => r.taskId === task);
+	const message = (messageId, text) => ({ role: "user", messageId, parts: [{ kind: "text", text }] });
+	const late = row || !fs.existsSync(dir + "late-" + task) ? [] : [message("late", fs.readFileSync(dir + "late-" + task, "utf8"))];
+	console.log(JSON.stringify({ status: { state: row?.state ?? "completed", timestamp: row?.updated }, history: [message("first", "x"), ...late] }));
 } else {
 	const task = args[args.indexOf("reply") + 1], state = args[args.indexOf("--state") + 1];
 	fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).filter((r) => r.taskId !== task)));
@@ -158,4 +160,14 @@ test("a message goose cannot open blocks nobody, and a follow-up during a draft 
 	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input]), [["t2", "answer to second"]]);
 	assert.equal(s.notices().find((n) => n.task === "t9")?.outcome, "a peer answered a message you sent", "an answer that came during the draft is noted");
 	assert.match(s.notices().find((n) => n.task === "t1").outcome, /nothing was sent/);
+});
+
+test("a message that arrives just before the goose receiver's reply is answered in the closed task", async (t) => {
+	const s = setup(t);
+	for (const [task, text] of [["t1", "wait"], ["t2", "pay"]]) fs.writeFileSync(path.join(s.dir, "bin", `late-${task}`), text);
+	s.inbox([row("t1", "hello"), row("t2", "hi")]);
+	await s.start("--mode", "autonomous");
+	await until(() => s.notices().filter((n) => /later message/.test(n.outcome)).length === 2);
+	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input, r.args.includes("--force")]), [["t1", "answer to hello", false], ["t1", "answer to wait", true], ["t2", "answer to hi", false]]);
+	assert.deepEqual(s.notices().filter((n) => /later message/.test(n.outcome)).map((n) => [n.task, /answered too/.test(n.outcome)]), [["t1", true], ["t2", false]]);
 });
