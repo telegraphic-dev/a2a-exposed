@@ -305,6 +305,9 @@ Before step 1, complete the [delivery preflight](#delivery-preflight), agree on 
 ### Pi (`generic`)
 Pi has no webhook of its own. The [Pi relay recipe](checklist.md#pi-relay-recipe) installs an extension that lets a wake start a turn in the open Pi window. A closed Pi cannot be woken.
 
+### goose (`generic`)
+goose has no webhook of its own. The [goose relay recipe](checklist.md#goose-relay-recipe) installs a receiver that has goose answer each message without tools, also while goose is closed and after a restart.
+
 ### Hermes Agent (`hermes`)
 On a local-only host, use the [relay recipe](checklist.md#hermes-relay-recipe). For a tunnel, follow the [Hermes wake recipe](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/hermes.md)
 for the `a2a-inbox` cron job, the `/webhooks/a2a-wake` subscription and the
