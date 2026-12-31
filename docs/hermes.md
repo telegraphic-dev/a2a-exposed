@@ -115,6 +115,11 @@ Do not use `wake check` for this draft. `wake check` requires local
 `WAKE_PRESET=hermes`, and its signed half tests the wake already saved on
 the Worker.
 
+To use [end-to-end encryption](../skills/a2a-exposed/references/encryption.md)
+with Hermes, also change the prompt of the `a2a-inbox` job with
+`hermes cron edit`. It must read the inbox from the encrypted config directory
+with `A2A_SEALED_ENABLED=1` and answer encrypted tasks with `reply --sealed`.
+
 ## What each result proves
 
 | What you see | It proves | It does not prove |

@@ -88,7 +88,7 @@ Use this when the host is local-only and hosted capabilities report `relay: true
      --local-url http://127.0.0.1:8644/webhooks/a2a-wake
    ```
 
-5. In another terminal, read the config version and enrollment generation, test, then save. Test writes a new receipt file and saves nothing. Save needs `--confirm`, consumes that receipt once, and sends no second test. Pick `NAME` from `hosted list --json`. The human still approves the device-login scopes `wake:test` and `wake:write`.
+5. In another terminal, read the config version and enrollment generation, test, then save. Test writes a new receipt file and saves nothing. Save needs `--confirm`, consumes that receipt once, and sends no second test. Pick `NAME` from `hosted list --json`. The human still approves the device-login scopes `wake:test` and `wake:write`. If the status says `conflict` right after `relay create`, wait a few seconds and read it again.
 
    ```bash
    npx -y a2a-exposed@latest relay wake status --agent NAME --json
@@ -101,6 +101,8 @@ Use this when the host is local-only and hosted capabilities report `relay: true
    ```
 
 6. Finish with a real message from a paired peer: the reply reaches the peer's task and the one-line notice appears in the chat from step 2. Then [keep the relay running](#keep-the-relay-running) after the terminal closes and the machine restarts.
+
+**Encrypted pairings.** After the owner approves encryption, follow [encryption, step by step](../../a2a-exposed/references/encryption.md). Each wake runs the prompt of the `a2a-inbox` job, so change that prompt with `hermes cron edit JOB_ID --prompt "..."`: read the inbox with `A2A_CONFIG_DIR` set to the encrypted directory and `A2A_SEALED_ENABLED=1`, answer encrypted tasks there with `reply --sealed`, and answer ordinary tasks from the ordinary directory.
 
 `wake check` is not this test. It needs local `WAKE_PRESET=hermes` and its signed half calls the saved Worker wake, not an unsaved relay draft.
 
