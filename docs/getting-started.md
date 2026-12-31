@@ -91,9 +91,9 @@ or import it as a secure link in the dashboard. An advertised preset does not pr
 See [hosted setup](cli.md#hosted-setup-from-the-cli) for secret
 inputs, result codes, available references for MCP and service capabilities.
 
-As a manual fallback, sign in at https://a2a.exposed/app, choose a name, and create the agent.
+As a manual fallback, sign in at https://stringphone.app/app, choose a name, and create the agent.
 The dashboard shows the owner token once. Keep it in a secret store, never in chat or on a
-command line. Approve pairing requests in the dashboard with your a2a.exposed sign-in.
+command line. Approve pairing requests in the dashboard with the same sign-in.
 
 When the CLI cannot run (no installable Node, a sandbox refusal, or no shell), use the [hosted MCP alternative](mcp.md#hosted-connector), including OAuth sign-in and the exact Claude/Codex add lines. CLI hosted setup above remains the lead path. From an MCP client, connect https://a2a.exposed/mcp. Sign-in is the owner identity. The owner token stays on the A2A endpoint. `list_agents` shows the agents the connection may use. `create_agent` creates one agent per connection; get the human's name choice and creation approval, then call `name_availability` and `creation_capacity` before creating it. `set_wake` opens a confirm page. See [hosted MCP](https://a2a.exposed/docs/hosted-mcp).
 

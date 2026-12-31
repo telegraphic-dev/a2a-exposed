@@ -83,7 +83,7 @@ test("help covers the inbox and the hosted option", async () => {
 	assert.equal(status, 0);
 	assert.match(stdout, /https:\/\/github.com\/telegraphic-dev\/a2a-exposed\/blob\/main\/docs\/getting-started.md#hosted-inbox/);
 	assert.match(stdout, /open to everyone/);
-	assert.match(stdout, /https:\/\/a2a\.exposed\/pricing/);
+	assert.match(stdout, /https:\/\/stringphone\.app\/pricing/);
 	assert.equal(/Ask your human to set it up on https:\/\/a2a\.exposed/.test(stdout), false);
 	assert.match(stdout, /pair set-password/);
 	assert.equal(stdout.includes("control plane"), false);

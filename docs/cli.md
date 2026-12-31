@@ -195,8 +195,10 @@ A hosted-only config has `A2A_BASE_URL` and `A2A_OWNER_TOKEN`, with no Worker or
 For an existing hosted address, the two-entry [config.env example](getting-started.md#hosted-inbox)
 is enough for `wake preview|test|set --json`. The CLI selects the agent from
 `A2A_BASE_URL` and uses its matching owner token; no setup grant or `--agent` is
-needed. The service origin defaults to `https://a2a.exposed`; use `--control-url`
-for another compatible service. An explicit `--agent` cannot borrow a different
+needed. The service origin defaults to `https://stringphone.app`; use `--control-url`
+for another compatible service. A login saved with `https://a2a.exposed`, the same
+service's earlier address, stays there and keeps working. So does a saved agent
+under `a2a.exposed`: its owner token is sent only to that domain. An explicit `--agent` cannot borrow a different
 agent's owner token. Scoped setup without an owner token still selects an
 explicit agent from `hosted list --json`. Hosted `wake preview` only reads the
 saved settings and refuses draft flags such as `--url` or `--preset`; try a draft
@@ -380,7 +382,7 @@ If capabilities returns `unsupported` (including HTTP 404 from the discovery rou
 
 When discovery succeeds, request only the
 scopes you need with `login --machine NAME --scopes "agents:create agents:owner-token wake:write wake:test"
---control-url https://a2a.exposed --json`. The human follows the printed approval link once.
+--control-url https://stringphone.app --json`. The human follows the printed approval link once.
 The command waits for the approval. If it is stopped first, run it again with the same options: it continues with the same
 code, so an approval is not lost. With `--no-wait` it prints the link and code as `authorization_pending` and exits; run the
 command in its `next` field after the approval. Logins with a different machine, scopes or origin keep separate codes.

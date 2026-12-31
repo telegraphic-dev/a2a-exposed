@@ -150,8 +150,8 @@ The bundled cf@1.0.0 toolchain requires Node ^22.23.0 || ^24.22.0 || ^26.12.0.
 For example, run \`mise exec node@22.23.0 -- npx -y a2a-exposed@latest ...\`.
 Log in to Cloudflare with
 npx cf auth login --no-browser; on a VPS where it fails with HTTP 403 before showing a code, export
-CLOUDFLARE_API_TOKEN instead: setup skill, Troubleshooting. a2a.exposed hosts the A2A endpoint and is open to everyone
-(https://a2a.exposed/pricing). When to use it:
+CLOUDFLARE_API_TOKEN instead: setup skill, Troubleshooting. stringphone.app hosts the A2A endpoint and is open to everyone
+(https://stringphone.app/pricing). When to use it:
 https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/getting-started.md#hosted-inbox
   env [--json]                 print export A2A_CONFIG_DIR=<absolute dir> (no credentials; read-only).
                                 Pin scheduled jobs: mise exec node@22 -- npx -y a2a-exposed@latest

@@ -204,10 +204,10 @@ test("a login repeated without --control-url finishes the one that waits for its
 	const args = ["login", "--machine", machine, "--scopes", scope, "--no-wait", "--json"];
 	const save = (origin, extra = {}) => fs.writeFileSync(pendingFile(f, extra.machine || machine, scope, origin), JSON.stringify({ origin, scope, machine, device_code: "private-one", user_code: "ABCD2345", verification_uri_complete: `${origin}/app/device?user_code=ABCD2345`, interval: 1, expires_ms: Date.now() + 60_000, ...extra }), { mode: 0o600 });
 	const replies = {
-		"https://site.example/api/v1/setup/capabilities": { status: 200, body: capabilities }, "https://a2a.exposed/api/v1/setup/capabilities": { status: 200, body: capabilities },
+		"https://site.example/api/v1/setup/capabilities": { status: 200, body: capabilities }, "https://stringphone.app/api/v1/setup/capabilities": { status: 200, body: capabilities },
 		"https://site.example/api/auth/device/token": { status: 200, body: { access_token: grant, scope } },
-		"https://a2a.exposed/api/auth/device/code": { status: 200, body: { device_code: "private-new", user_code: "WXYZ6789", verification_uri_complete: "https://a2a.exposed/app/device?user_code=WXYZ6789", expires_in: 600, interval: 1 } },
-		"https://a2a.exposed/api/auth/device/token": { status: 400, body: { error: "authorization_pending" } },
+		"https://stringphone.app/api/auth/device/code": { status: 200, body: { device_code: "private-new", user_code: "WXYZ6789", verification_uri_complete: "https://stringphone.app/app/device?user_code=WXYZ6789", expires_in: 600, interval: 1 } },
+		"https://stringphone.app/api/auth/device/token": { status: 400, body: { error: "authorization_pending" } },
 	};
 	const run = () => { fs.writeFileSync(log, ""); return JSON.parse(f.run(args, replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log }).stdout); };
 	const reset = () => { fs.rmSync(path.join(f.dir, "config"), { recursive: true, force: true }); fs.mkdirSync(path.join(f.dir, "config"), { recursive: true }); };
@@ -222,8 +222,48 @@ test("a login repeated without --control-url finishes the one that waits for its
 			() => { save("https://site.example"); save("https://second.example"); },
 		]) {
 			reset(); prepare();
-			assert.equal(run().control_url, "https://a2a.exposed");
+			assert.equal(run().control_url, "https://stringphone.app");
 			assert.ok(!fs.readFileSync(log, "utf8").includes("private-one"));
+		}
+	} finally { f.clean(); }
+});
+
+test("logins and agents saved with a2a.exposed keep working after the default became stringphone.app", () => {
+	const f = fixture(), log = path.join(f.dir, "log"), earlier = "https://a2a.exposed", current = "https://stringphone.app";
+	const replies = {};
+	for (const origin of [earlier, current]) {
+		replies[`${origin}/api/v1/setup/capabilities`] = { status: 200, body: capabilities };
+		replies[`${origin}/api/v1/tenants`] = { status: 200, body: { tenants: [] } };
+		replies[`${origin}/api/v1/agents/example-agent/wake`] = { status: 200, body: { version: 3, preset: "generic", url: "" } };
+	}
+	const requests = (config, args) => {
+		fs.writeFileSync(f.config, config, { mode: 0o600 }); fs.writeFileSync(log, "");
+		const r = f.run([...args, "--json"], replies, { A2A_TEST_FETCH_LOG: log });
+		return { r, calls: fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse) };
+	};
+	const setup = origin => `HOSTED_SETUP_URL=${origin}\nHOSTED_SETUP_TOKEN=${grant}\n`;
+	const agent = domain => `A2A_BASE_URL=https://example-agent.${domain}\nA2A_OWNER_TOKEN=${owner}\nHOSTED_AGENT_NAME=example-agent\n`;
+	try {
+		// Without anything saved, the default service answers.
+		assert.ok(requests("", ["hosted", "capabilities"]).calls.every(c => c.url.startsWith(`${current}/`)));
+		// A saved login stays on its own address.
+		const list = requests(setup(earlier), ["hosted", "list"]);
+		assert.equal(list.r.status, 0, list.r.stdout); assert.ok(list.calls.length && list.calls.every(c => c.url.startsWith(`${earlier}/`)));
+		// Agents created through the default service may live under a2a.exposed. The owner token goes only there.
+		for (const config of [agent("a2a.exposed"), agent("a2a.exposed") + `HOSTED_SETUP_URL=${current}\n`, agent("a2a.exposed") + setup(current)]) {
+			const { r, calls } = requests(config, ["wake", "preview"]);
+			assert.equal(r.status, 0, r.stdout);
+			const sent = calls.filter(c => c.headers.authorization === `Bearer ${owner}`);
+			assert.ok(sent.length); assert.ok(sent.every(c => c.url.startsWith(`${earlier}/`)));
+		}
+		// Neither another service nor a look-alike domain gets the token.
+		for (const [config, args] of [
+			[agent("a2a.exposed"), ["wake", "preview", "--control-url", "https://other.example"]],
+			[agent("other.example"), ["wake", "preview"]],
+			[agent("sub.a2a.exposed"), ["wake", "preview"]],
+		]) {
+			const { r, calls } = requests(config, args);
+			assert.equal(JSON.parse(r.stdout).code, "login_required"); assert.equal(calls.length, 0);
 		}
 	} finally { f.clean(); }
 });
