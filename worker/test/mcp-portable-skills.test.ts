@@ -82,7 +82,7 @@ test("strict official server extension and SkillsClient load both portable skill
 				files++;
 			}
 		}
-		assert.equal(files, 16);
+		assert.equal(files, 17);
 	} finally { await client.close(); }
 });
 

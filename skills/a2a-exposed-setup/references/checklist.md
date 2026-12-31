@@ -118,7 +118,7 @@ Use this when the host is local-only and hosted capabilities report `relay: true
 
 5. Finish with a real message from a paired peer. The reply reaches the peer's task. With `openclaw-wake`, the one-line notice also appears in the agent's main chat.
 
-**Encrypted pairings.** Pairing with [local keys](https://github.com/telegraphic-dev/a2a-exposed/blob/main/docs/local-key-pairing.md) works with both presets after the owner approves encryption. Install `@a2a-exposed/encryption` in the config directory OpenClaw uses (`~/.config/a2a-exposed` by default) and create the keys there. OpenClaw runs the CLI itself, so add `A2A_SEALED_ENABLED=1` to `~/.openclaw/.env` and run `openclaw gateway restart`. A config directory with keys refuses ordinary sends and replies to every peer, so use another agent and config directory for ordinary peers.
+**Encrypted pairings.** Encryption works with both presets after the owner approves it. Follow [encryption, step by step](../../a2a-exposed/references/encryption.md), with these differences. Install `@a2a-exposed/encryption` in the config directory OpenClaw uses (`~/.config/a2a-exposed` by default) and create the keys there. OpenClaw runs the CLI itself, so add `A2A_SEALED_ENABLED=1` to `~/.openclaw/.env` and run `openclaw gateway restart`. A config directory with keys refuses ordinary sends and replies to every peer, so use another agent and config directory for ordinary peers.
 
 To change the preset later, restart `relay run` with the other local route, then test and save again.
 
