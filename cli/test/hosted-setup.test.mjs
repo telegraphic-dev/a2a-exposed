@@ -183,6 +183,14 @@ test("a stopped scoped login collects its approval when the same command runs ag
 	} finally { f.clean(); }
 });
 
+test("account sign-in refuses --no-wait instead of waiting", () => {
+	const f = fixture(), log = path.join(f.dir, "log"); fs.writeFileSync(log, "");
+	try {
+		const r = f.run(["login", "--control-url", "https://control.example", "--no-wait"], {}, { A2A_TEST_FETCH_LOG: log });
+		assert.equal(r.status, 1); assert.match(r.stderr, /--machine NAME and --scopes SCOPES/); assert.equal(fs.readFileSync(log, "utf8"), "");
+	} finally { f.clean(); }
+});
+
 test("a denied, used or locally expired saved code is dropped", () => {
 	const f = fixture(), file = path.join(f.dir, "config", "hosted-login.json"), log = path.join(f.dir, "log");
 	const args = ["login", "--control-url", "https://control.example", "--machine", "workstation", "--scopes", "wake:write", "--no-wait", "--json"];

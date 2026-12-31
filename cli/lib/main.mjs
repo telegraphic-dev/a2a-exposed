@@ -896,6 +896,7 @@ Print the full task as JSON, including messages and artifacts.`);
 		case "signup":
 		case "login": {
 			if (o.machine || o.scopes) return hosted.output(() => hosted.login(o), o);
+			if (o["no-wait"]) throw new CliError("--no-wait is for hosted setup access: add --machine NAME and --scopes SCOPES");
 			const result = await account.deviceLogin({ controlUrl: o["control-url"] || C.get("CONTROL_URL"), intent: name });
 			if (o.json) console.log(JSON.stringify({ control_url: result.controlUrl, email: result.email }));
 			return;
