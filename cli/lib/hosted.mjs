@@ -116,21 +116,26 @@ export async function capabilities(o = {}) {
 }
 
 export async function login(o = {}) {
-	const origin = originFor(o), machine = o.machine || "";
+	const machine = o.machine || "";
 	if (!machine.trim() || machine.length > 80 || !printable(machine)) fail("machine", "Pass --machine NAME (1–80 printable characters). " + NEXT);
 	const scopes = [...new Set(String(o.scopes || "").split(/[ ,]+/).filter(Boolean))];
 	if (!scopes.length || scopes.some(s => !SETUP_SCOPES.includes(s))) fail("scope", "Pass --scopes with choices from hosted capabilities --json.");
+	const scope = scopes.join(" ");
+	// Without --control-url, finish the login that already waits for its approval instead of starting one elsewhere.
+	const waiting = o["control-url"] ? [] : C.pendingLoginOrigins({ scope, machine: machine.trim() });
+	const origin = originFor(waiting.length === 1 ? { "control-url": waiting[0] } : o);
 	const available = await capabilities({ "control-url": origin });
 	if (scopes.some(s => !available.scopes.includes(s))) fail("unsupported_scope", NEXT);
-	const request = { origin, scope: scopes.join(" "), machine: machine.trim() };
+	const request = { origin, scope, machine: machine.trim() };
 	const result = await deviceLogin({
 		controlUrl: origin, scope: request.scope, machine: request.machine, wait: !o["no-wait"],
 		pending: { load: () => C.loadPendingLogin(request), save: pending => C.savePendingLogin(request, pending) }, save: updates => C.saveConfig(updates),
 	}).catch(error => fail("login_failed", error instanceof CliError ? error.message : C.loadPendingLogin(request)
 		? "Sign-in did not finish. Run the same login command again; it continues with the same code."
 		: "Sign-in did not finish and its code is not saved. Check that the config directory is writable, then run login again for a new approval."));
+	const again = `${C.CLI_COMMAND} login --control-url ${C.shellQuote(origin)} --machine=${C.shellQuote(request.machine)} --scopes "${scope}" --no-wait --json`;
 	if (result.pending) return {
-		ok: true, code: "authorization_pending", next: "Show the human the link, the code, the machine and the scopes. After they approve, run the same login command again before the code expires.",
+		ok: true, code: "authorization_pending", next: `Show the human the link, the code, the machine and the scopes. After they approve, and before the code expires, run: ${again}`,
 		control_url: origin, machine: machine.trim(), scopes, user_code: result.userCode, verification_uri_complete: result.verificationUrl, expires_in: result.expiresIn,
 	};
 	return { ok: true, code: "approved", next: "Run hosted list --json, then hosted create --name NAME --json.", control_url: origin };
