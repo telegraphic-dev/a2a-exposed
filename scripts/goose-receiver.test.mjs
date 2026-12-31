@@ -16,7 +16,8 @@ fs.appendFileSync(dir + "cli.log", JSON.stringify({ args, input, sealed: process
 if (dash >= 0) {
 	const rows = JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8"));
 	console.log(JSON.stringify(rows));
-	fs.writeFileSync(dir + "inbox.json", JSON.stringify(rows.filter((r) => r.kind !== "outbound"))); // listed only once
+	const open = rows.filter((r) => r.kind !== "outbound"); // an answer from a peer is listed only once
+	if (open.length < rows.length) fs.writeFileSync(dir + "inbox.json", JSON.stringify(open));
 	console.error(JSON.stringify({ requests: [{ userCode: "ABCD-1234", clientName: "new-peer", verificationUriComplete: "https://example.com/pair?code=ABCD-1234" }] }));
 	if (rows.some((r) => r.locallyOpened === false)) process.exitCode = 1;
 } else if (args.includes("show")) {
@@ -40,7 +41,11 @@ console.log(JSON.stringify({ messages: [{ role: "user", content: [{ type: "text"
 
 function setup(t) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "goose-receiver-")), bin = path.join(dir, "bin");
-	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const running = [];
+	t.after(async () => {
+		await Promise.all(running.map((receiver) => receiver.stop()));
+		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+	});
 	fs.mkdirSync(bin);
 	fs.writeFileSync(path.join(bin, "npx"), NPX, { mode: 0o755 });
 	fs.writeFileSync(path.join(bin, "goose"), GOOSE, { mode: 0o755 });
@@ -57,11 +62,15 @@ function setup(t) {
 		notices: () => lines("notices.jsonl"),
 		replies: () => lines("bin/cli.log").filter((c) => c.args.includes("reply")),
 		start: async (...args) => {
-			const child = spawn(process.execPath, [path.join(dir, "receiver.mjs"), "--config-dir", "/plain", "--provider", "example", "--model", "example-model", "--login", "tokens", "--pass-env", "EXAMPLE_API_KEY", "--retry-seconds", "0.05", ...args], { env: { ...process.env, ...STRAY, PATH: bin, EXAMPLE_API_KEY: "model-key", GOOSE_PATH_ROOT: "", XDG_CONFIG_HOME: path.join(dir, "xdg") }, stdio: ["ignore", "pipe", "pipe"] });
+			const child = spawn(process.execPath, [path.join(dir, "receiver.mjs"), "--config-dir", "/plain", "--provider", "example", "--model", "example-model", "--login", "tokens", "--pass-env", "EXAMPLE_API_KEY", "--retry-seconds", "0.05", ...args], { env: { ...process.env, ...STRAY, PATH: bin, EXAMPLE_API_KEY: "model-key", GOOSE_PATH_ROOT: "", XDG_CONFIG_HOME: path.join(dir, "xdg") }, stdio: ["ignore", "pipe", "pipe"], detached: true });
 			const exited = new Promise((r) => child.on("exit", r));
-			t.after(() => child.kill());
+			const receiver = { exited, stop: () => { // also what it started, which would still write here
+				try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+				return exited;
+			} };
+			running.push(receiver);
 			await Promise.race([new Promise((r) => child.stdout.once("data", r)), exited]);
-			return { exited, stop: () => { child.kill(); return exited; } };
+			return receiver;
 		},
 	};
 }
