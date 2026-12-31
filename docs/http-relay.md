@@ -265,7 +265,8 @@ that bypasses native permissions for untrusted peer work.
 Bindings and tasks are in memory for this connector invocation, not durable
 Worker inbox data. There are at most eight bindings and 128 tasks, retained until
 shutdown; reaching either cap refuses new work rather than evicting a session
-silently. Each ACP request has a 45-second deadline, frames are at most 256 KiB,
+silently. Each ACP request has a 45-second deadline, except a turn (`session/prompt`),
+which may run for 30 minutes. Frames are at most 256 KiB,
 assistant output at most 512 KiB, and each SSE response is bounded to 900,000 bytes
 and 1,024 updates. Existing relay limits still apply. Cancel or stream disconnect
 cancels the turn and reaps its process group. Shutdown reaps every owned child.

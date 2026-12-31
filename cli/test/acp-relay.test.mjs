@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { createAcpTarget, acpOptions, acpPeerFile } from '../lib/acp-relay.mjs';
+import { AcpClient, acpLimits } from '../lib/acp-client.mjs';
 import { relayHttp } from '../lib/http-relay.mjs';
 const fixture = fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url));
 const hash = token => createHash('sha256').update(token).digest();
@@ -137,4 +138,19 @@ test('owner-only peer hash file and argv validation reject ambiguous targeting a
 	fs.chmodSync(file, 0o644); assert.throws(() => acpPeerFile(file), /mode-600/);
 	await assert.rejects(relayHttp(['a2a', 'run'], { ...flags, 'token-file': 'unused', 'local-url': 'http://127.0.0.1/' }), /cannot be combined/);
 	await assert.rejects(relayHttp(['http', 'run'], { ...flags, 'token-file': 'unused' }), /require relay a2a/);
+});
+test('a turn may outlast the deadline of other ACP requests', async t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const client = new AcpClient({ command: [process.execPath, '-e', 'process.stdin.resume()'], cwd: os.tmpdir() });
+	t.after(async () => { t.mock.timers.reset(); client.child.kill('SIGKILL'); await client.close(); });
+	const turn = client.call('session/prompt', {}, acpLimits.promptMs); turn.catch(() => {});
+	t.mock.timers.tick(acpLimits.requestMs + 1); assert.equal(client.closed, false);
+	t.mock.timers.tick(acpLimits.promptMs); assert.equal(client.closed, true);
+	await assert.rejects(turn);
+});
+test('the ACP target gives turns the longer deadline', async t => {
+	const s = await setup(t), limits = []; const call = AcpClient.prototype.call;
+	t.mock.method(AcpClient.prototype, 'call', function (method, params, ms) { limits.push([method, ms]); return call.call(this, method, params, ms); });
+	await s.done((await s.send('hi')).result.id);
+	assert.deepEqual(limits.filter(([, ms]) => ms !== undefined), [['session/prompt', acpLimits.promptMs]]);
 });
