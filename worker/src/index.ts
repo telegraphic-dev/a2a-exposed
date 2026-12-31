@@ -583,7 +583,8 @@ async function requeueOffline(ctx: TenantContext, ectx: ExecutionContext, sent: 
 	const now = Date.now(), contextId = sent.contextId;
 	// A wake that never arrived does not use up the hourly cap.
 	if (outage === "offline" && sent.chargedHour) await ctx.DB.prepare("UPDATE wake_budget SET count = MAX(count - 1, 0) WHERE hour = ?").bind(sent.chargedHour).run();
-	const payload = withoutTasks(sent, await seenSince(ctx, sent.kind, contextId, startedAt));
+	const seen = await seenSince(ctx, sent.kind, contextId, startedAt);
+	const payload = withoutTasks(sent, seen);
 	if (!payload) return log("wake_dropped", { contextId, reason: "already read" });
 	const next = nextOffline((payload.offline ?? payload.carried?.offline) as OfflineState | undefined, outage, now);
 	if (!next) return log("wake_dropped", { contextId, reason: outage === "unsure" ? "delivery unconfirmed" : "receiver offline for a day" });
@@ -593,6 +594,9 @@ async function requeueOffline(ctx: TenantContext, ectx: ExecutionContext, sent: 
 		UNION ALL SELECT 1 FROM outbound WHERE task_id IN (SELECT value FROM json_each(?1)) AND updates_seen = 0 LIMIT 1`).bind(ids).first();
 	if (!open) return log("wake_dropped", { contextId, reason: "already handled" });
 	await keepWake(ctx, payload, { offline: next.state }, next.waitMs);
+	// A read between the check above and this write found no pending wake to clear.
+	const late = [...await seenSince(ctx, sent.kind, contextId, startedAt)].filter((id) => !seen.has(id));
+	if (late.length) await dropPendingTasks(ctx, contextId, new Set(late), sent.kind, false);
 	// One failed request answers for the whole inbox: the other waiting conversations are not tried before this one.
 	await ctx.DB.prepare(`UPDATE wakes SET last_sent_ms = ?1 WHERE ${OFFLINE_PENDING_SQL} AND last_sent_ms < ?1`).bind(now + next.waitMs - debounceMs(ctx)).run();
 	log("wake_requeued", { contextId, retryInS: Math.round(next.waitMs / 1000), reason: outage });
@@ -2868,19 +2872,23 @@ const IN_FLIGHT_MS = 60000;
 const seenKey = (kind: string, contextId: string) => `wake_seen:${kind}:${contextId}`;
 
 /** The agent took these tasks while their wake may still be waiting for its answer. If that request then fails, the
- *  wake is not put back for them. Notes from earlier requests are removed with each write. */
+ *  wake is not put back for them. One statement merges the ids, so reads at the same moment keep each other's.
+ *  Notes from earlier requests are removed with each write. */
 async function noteSeen(ctx: TenantContext, kind: string, contextId: string, ids: Set<string>, now: number): Promise<void> {
-	const all = new Set([...await seenSince(ctx, kind, contextId, now - IN_FLIGHT_MS), ...ids]);
+	const value = JSON.stringify({ at: now, ids: Object.fromEntries([...ids].map((id) => [id, now])) });
 	await ctx.DB.batch([
 		ctx.DB.prepare("DELETE FROM settings WHERE key GLOB 'wake_seen:*' AND json_extract(value, '$.at') <= ?").bind(now - IN_FLIGHT_MS),
-		ctx.DB.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(seenKey(kind, contextId), JSON.stringify({ at: now, ids: [...all] })),
+		ctx.DB.prepare(`INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = json_object('at', json_extract(excluded.value, '$.at'), 'ids', json((
+			SELECT json_group_object(id, at) FROM (SELECT id, MAX(at) AS at FROM (
+				SELECT key AS id, value AS at FROM json_each(settings.value, '$.ids') WHERE value > ?3
+				UNION ALL SELECT key, value FROM json_each(excluded.value, '$.ids')) GROUP BY id))))`).bind(seenKey(kind, contextId), value, now - IN_FLIGHT_MS),
 	]);
 }
 
 async function seenSince(ctx: TenantContext, kind: string, contextId: string, since: number): Promise<Set<string>> {
 	const row: Json = await ctx.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(seenKey(kind, contextId)).first();
-	const seen = row ? JSON.parse(row.value) : null;
-	return new Set(seen && seen.at >= since ? seen.ids : []);
+	const ids = Object.entries((row ? JSON.parse(row.value).ids : {}) as Record<string, number>);
+	return new Set(ids.filter(([, at]) => at >= since).map(([id]) => id));
 }
 
 /** Drop these task ids from the pending wake for that conversation. A wake for another conversation, or an
@@ -2898,8 +2906,20 @@ async function ackPendingWakes(ctx: TenantContext, seen: { taskId: string; conte
 	}
 	const now = Date.now();
 	for (const [contextId, seenIds] of byContext) {
-		const rows = await ctx.DB.prepare("SELECT peer, pending_json, last_sent_ms FROM wakes WHERE context_id = ? AND (pending_json IS NOT NULL OR last_sent_ms > ?)").bind(contextId, now - IN_FLIGHT_MS).all();
-		if (ctx.WAKE_TRANSPORT !== "relay" && wakeHooked(ctx) && ((rows.results || []) as Json[]).some((row) => Number(row.last_sent_ms) > now - IN_FLIGHT_MS)) await noteSeen(ctx, kind, contextId, seenIds, now);
+		if (ctx.WAKE_TRANSPORT !== "relay" && wakeHooked(ctx)) {
+			// Before the pending rows are read: a request that fails right after that read finds the note.
+			const sent = await ctx.DB.prepare("SELECT 1 AS n FROM wakes WHERE context_id = ? AND last_sent_ms > ? LIMIT 1").bind(contextId, now - IN_FLIGHT_MS).first();
+			if (sent) await noteSeen(ctx, kind, contextId, seenIds, now);
+		}
+		await dropPendingTasks(ctx, contextId, seenIds, kind, read);
+	}
+}
+
+/** The pending text is replaced only when it still matches the row just read, and a lost race retries. */
+async function dropPendingTasks(ctx: TenantContext, contextId: string, seenIds: Set<string>, kind: string, read: boolean): Promise<void> {
+	for (let attempt = 0; attempt < 8; attempt++) {
+		let lost = false;
+		const rows = await ctx.DB.prepare("SELECT peer, pending_json FROM wakes WHERE context_id = ? AND pending_json IS NOT NULL").bind(contextId).all();
 		for (const row of (rows.results || []) as Json[]) {
 			if (typeof row?.pending_json !== "string") continue;
 			let payload: Json;
@@ -2908,17 +2928,17 @@ async function ackPendingWakes(ctx: TenantContext, seen: { taskId: string; conte
 			if (wakeKind !== kind) continue;
 			if (read && kind === "inbound" && payload?.busy) continue;
 			if (typeof payload?.contextId === "string" && payload.contextId !== contextId) continue;
-			const ids = wakeTaskIds(payload);
-			if (!ids.some((id) => seenIds.has(id))) continue;
+			if (!wakeTaskIds(payload).some((id) => seenIds.has(id))) continue;
 			const next = withoutTasks(payload, seenIds);
 			const peer = typeof row.peer === "string" ? row.peer : "";
-			if (!next) {
-				await ctx.DB.prepare("UPDATE wakes SET pending_json = NULL, pending_since_ms = NULL WHERE context_id = ? AND peer = ? AND pending_json = ?").bind(contextId, peer, row.pending_json).run();
-				continue;
-			}
-			await ctx.DB.prepare("UPDATE wakes SET pending_json = ? WHERE context_id = ? AND peer = ? AND pending_json = ?").bind(JSON.stringify(next), contextId, peer, row.pending_json).run();
+			const res = next
+				? await ctx.DB.prepare("UPDATE wakes SET pending_json = ? WHERE context_id = ? AND peer = ? AND pending_json = ?").bind(JSON.stringify(next), contextId, peer, row.pending_json).run()
+				: await ctx.DB.prepare("UPDATE wakes SET pending_json = NULL, pending_since_ms = NULL WHERE context_id = ? AND peer = ? AND pending_json = ?").bind(contextId, peer, row.pending_json).run();
+			if (changed(res) !== 1) lost = true;
 		}
+		if (!lost) return;
 	}
+	log("wake_ack_failed", { contextId });
 }
 
 /** The owner answered in this conversation and nothing else is held for it. The busy cool-down only guards a

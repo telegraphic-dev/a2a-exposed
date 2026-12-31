@@ -198,6 +198,57 @@ test("a task read while its wake was in flight is not sent again, and an unread 
 	assert.equal(((await s.env.DB.prepare("SELECT COUNT(*) AS n FROM settings WHERE key GLOB 'wake_seen:*'").first()) as any).n <= 1, true);
 });
 
+/** Two requests that run this SELECT both have their rows before either goes on. */
+function meet(env: any, sql: RegExp) {
+	const db = env.DB;
+	let waiting: (() => void)[] = [], met = 0;
+	const together = async (rows: unknown) => {
+		await new Promise<void>((go) => {
+			waiting.push(go);
+			if (waiting.length === 2) { met++; for (const w of waiting) w(); waiting = []; } else setTimeout(go, 150);
+		});
+		return rows;
+	};
+	const held = (st: any): any => ({ bind: (...args: unknown[]) => held(st.bind(...args)), first: async () => together(await st.first()), all: async () => together(await st.all()), run: () => st.run() });
+	env.DB = new Proxy(db, { get: (o, k) => (k === "prepare" ? (q: string) => (sql.test(q) ? held(o.prepare(q)) : o.prepare(q)) : typeof o[k] === "function" ? o[k].bind(o) : o[k]) });
+	return { met: () => met, end: () => { env.DB = db; } };
+}
+
+test("reads at the same moment each keep the wake from coming back", async (t) => {
+	const s = setup(t, { WAKE_DEBOUNCE_SECONDS: "1" });
+	const send = await s.pair("ada");
+	// Three tasks wait for the machine in one wake.
+	const ids: string[] = [];
+	for (let i = 0; i < 3; i++) ids.push((await send("c1")).result.id);
+	s.pass(2 * MIN); await s.tick();
+	const mark = (id: string) => s.call("POST", `/owner/tasks/${id}/working`, {});
+	assert.deepEqual((await s.row("c1")).pending.taskIds, ids);
+	const acks = meet(s.env, /^SELECT peer, pending_json/);
+	await Promise.all(ids.slice(0, 2).map(mark));
+	acks.end();
+	assert.ok(acks.met() > 0, "both saw the same pending wake");
+	assert.deepEqual((await s.row("c1")).pending.taskIds, [ids[2]], "no read undoes another one's");
+	// The same while a request with all of them is under way.
+	const more: string[] = [];
+	for (let i = 0; i < 3; i++) more.push((await send("c2")).result.id);
+	let release = () => {};
+	const gate = new Promise<void>((r) => { release = r; });
+	const orig = globalThis.fetch;
+	globalThis.fetch = (async (_u: any, init: any) => { const body = JSON.parse(init.body); s.state.sent.push(body); if (body.contextId === "c2") await gate; return timeout(); }) as any;
+	s.pass(20 * MIN);
+	const flight = s.tick();
+	for (let i = 0; i < 100 && !s.state.sent.some((b) => b.contextId === "c2" && b.taskIds.length === 3); i++) await new Promise((r) => setTimeout(r, 10));
+	assert.equal((await s.row("c2")).pending, null, "in flight");
+	const notes = meet(s.env, /^SELECT value FROM settings WHERE key = \?$|^SELECT 1 AS n FROM wakes/);
+	await Promise.all(more.slice(0, 2).map(mark));
+	notes.end();
+	assert.ok(notes.met() > 0);
+	release(); await flight;
+	await new Promise((r) => setTimeout(r, 200));
+	globalThis.fetch = orig;
+	assert.deepEqual((await s.row("c2")).pending.taskIds, [more[2]]);
+});
+
 test("a failed wake gives back the hour that it used", async (t) => {
 	const s = setup(t, { WAKE_MAX_PER_HOUR: "5" });
 	const send = await s.pair("ada");
