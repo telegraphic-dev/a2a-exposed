@@ -99,7 +99,8 @@ test("60-second completion deadline releases all four slots and closes native re
 		assert.equal((await r.post(e.ingress, "busy")).status, 503);
 		// Wall clock, no fake timer or modified production limit; not even getReader
 		// until both local closure and fresh admission establish autonomous expiry.
-		await delay(59000); assert.equal(closed.size, 0, "completion must not expire early");
+		// Counted from the first request: on a slow machine the requests themselves take time.
+		await delay(Math.max(0, start + 59000 - Date.now())); assert.equal(closed.size, 0, "completion must not expire early");
 		await until(() => closed.size === 4, 5000);
 		const elapsed = Date.now() - start; assert.ok(elapsed >= 59000 && elapsed < 65000);
 		const fresh = await r.post(e.ingress, "fresh"); assert.equal(fresh.status, 200); await fresh.text();
