@@ -27,5 +27,7 @@ test("the encryption reference follows the CLI and Worker", () => {
 	for (const reason of ["encryption_disabled", "peer_keys_missing", "key_missing", "key_lost"])
 		assert.ok(sealed.includes(reason) && reference.includes(`\`${reason}\``), reason);
 	assert.match(read("worker/src/index.ts"), /preview = sealed \? "\[encrypted message\]"/);
+	const deploy = reference.indexOf('--config-dir "$HOME/.config/a2a-exposed" deploy');
+	assert.ok(deploy > 0 && deploy < reference.indexOf("keys publish --id"), "deploy uses the saved deployment, before the keys are published");
 	assert.doesNotMatch(read("cli/lib/deploy.mjs"), /A2A_SEALED_ENABLED/, "the reference says each deploy needs the setting");
 });
