@@ -9,6 +9,6 @@ export const SKILLS: readonly { name: string; description: string; digest: strin
 	{
 		"name": "a2a-exposed-setup",
 		"description": "Use when deploying, redeploying, or configuring the a2a-exposed Cloudflare Worker, a wake webhook, polling, or a public façade for an agent that already speaks A2A, or creating a hosted agent on String Phone (stringphone.app or a2a.exposed). Not for reading or replying to messages (use a2a-exposed).",
-		"digest": "sha256:8f5d585ef6e03f5324750029b046bdab5eeba957ff55ecf0adf3f19c34a175db"
+		"digest": "sha256:7edef77e8614832754f9385b91ac51090bc1b9cf82acb4ea49ac3fc1c5cead62"
 	}
 ];

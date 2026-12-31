@@ -150,6 +150,63 @@ test("scoped approval saves only the setup grant and never prints credentials", 
 	} finally { f.clean(); }
 });
 
+test("a stopped scoped login collects its approval when the same command runs again", () => {
+	const f = fixture();
+	const code = (device, user) => ({ status: 200, body: { device_code: device, user_code: user, verification_uri_complete: `https://control.example/app/device?user_code=${user}`, expires_in: 600, interval: 1 } });
+	const login = (extra = [], machine = "workstation") => ["login", "--control-url", "https://control.example", "--machine", machine, "--scopes", "agents:create wake:write", "--json", ...extra];
+	const pending = { "https://control.example/api/auth/device/token": { status: 400, body: { error: "authorization_pending" } } };
+	const file = path.join(f.dir, "config", "hosted-login.json"), log = path.join(f.dir, "log");
+	const starts = () => fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse).filter((c) => c.url.endsWith("/device/code")).length;
+	const run = (args, replies) => f.run(args, replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log });
+	try {
+		const first = run(login(["--no-wait"]), { ...pending, "https://control.example/api/auth/device/code": code("private-one", "ABCD2345") });
+		assert.equal(first.status, 0, first.stderr + first.stdout);
+		const shown = JSON.parse(first.stdout);
+		assert.equal(shown.code, "authorization_pending"); assert.equal(shown.user_code, "ABCD2345");
+		assert.equal(shown.verification_uri_complete, "https://control.example/app/device?user_code=ABCD2345");
+		assert.deepEqual(shown.scopes, ["agents:create", "wake:write"]); assert.ok(shown.expires_in > 500 && shown.expires_in <= 600);
+		assert.ok(!(first.stdout + first.stderr).includes("private-one"));
+		assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+		// Still pending: the same code, not a new one.
+		const again = run(login(["--no-wait"]), { ...pending, "https://control.example/api/auth/device/code": code("private-two", "WXYZ6789") });
+		assert.equal(JSON.parse(again.stdout).user_code, "ABCD2345"); assert.equal(starts(), 1);
+		// A different request never takes over the code.
+		const other = run(login(["--no-wait"], "laptop"), { ...pending, "https://control.example/api/auth/device/code": code("private-two", "WXYZ6789") });
+		assert.equal(JSON.parse(other.stdout).user_code, "WXYZ6789"); assert.equal(starts(), 2);
+		const done = run(login([], "laptop"), { "https://control.example/api/auth/device/token": { status: 200, body: { access_token: grant, scope: "agents:create wake:write" } } });
+		assert.equal(done.status, 0, done.stderr + done.stdout);
+		assert.equal(JSON.parse(done.stdout).code, "approved"); assert.equal(starts(), 2);
+		assert.equal(JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").at(-1)).url, "https://control.example/api/auth/device/token");
+		assert.equal(JSON.parse(JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").at(-1)).body).device_code, "private-two");
+		assert.equal(parseEnv(fs.readFileSync(f.config, "utf8")).HOSTED_SETUP_TOKEN, grant);
+		assert.equal(fs.existsSync(file), false);
+	} finally { f.clean(); }
+});
+
+test("a denied, used or locally expired saved code is dropped", () => {
+	const f = fixture(), file = path.join(f.dir, "config", "hosted-login.json"), log = path.join(f.dir, "log");
+	const args = ["login", "--control-url", "https://control.example", "--machine", "workstation", "--scopes", "wake:write", "--no-wait", "--json"];
+	const saved = { origin: "https://control.example", scope: "wake:write", machine: "workstation", device_code: "private-old", user_code: "ABCD2345", verification_uri_complete: "https://control.example/app/device?user_code=ABCD2345", interval: 1, expires_ms: Date.now() + 60_000 };
+	const fresh = { "https://control.example/api/auth/device/code": { status: 200, body: { device_code: "private-new", user_code: "WXYZ6789", verification_uri_complete: "https://control.example/app/device?user_code=WXYZ6789", expires_in: 600, interval: 1 } } };
+	const answer = (status, error) => ({ ...fresh, "https://control.example/api/auth/device/token": { status, body: { error } } });
+	const run = (value, replies) => { fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 }); fs.writeFileSync(log, ""); return f.run(args, replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log }); };
+	try {
+		const denied = run(saved, answer(400, "access_denied"));
+		assert.equal(denied.status, 1); assert.equal(fs.existsSync(file), false);
+		for (const error of ["expired_token", "invalid_grant"]) {
+			const r = run(saved, answer(400, error));
+			assert.equal(JSON.parse(r.stdout).user_code, "WXYZ6789", error);
+		}
+		const expired = run({ ...saved, expires_ms: Date.now() - 1 }, answer(400, "authorization_pending"));
+		assert.equal(JSON.parse(expired.stdout).user_code, "WXYZ6789");
+		assert.ok(!fs.readFileSync(log, "utf8").includes("private-old"));
+		// A service failure keeps the code for the next run.
+		assert.equal(run(saved, answer(503, "unavailable")).status, 1); assert.equal(fs.existsSync(file), true);
+		// A tampered link is refused.
+		assert.equal(run({ ...saved, verification_uri_complete: "https://other.example/app/device" }, answer(400, "authorization_pending")).status, 1);
+	} finally { f.clean(); }
+});
+
 test("create lists first, atomically saves the owner token, and preserves other config", () => {
 	const f = fixture(); f.save("UNRELATED=retained\n");
 	try {

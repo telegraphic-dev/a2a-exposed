@@ -380,6 +380,9 @@ If capabilities returns `unsupported` (including HTTP 404 from the discovery rou
 When discovery succeeds, request only the
 scopes you need with `login --machine NAME --scopes "agents:create agents:owner-token wake:write wake:test"
 --control-url https://a2a.exposed --json`. The human follows the printed approval link once.
+The command waits for the approval. If it is stopped first, run it again with the same options: it continues with the same
+code, so an approval is not lost. With `--no-wait` it prints the link and code as `authorization_pending` and exits; run the
+same command again after the approval.
 The CLI saves the scoped setup grant in the protected configuration; it never prints it.
 `hosted list --json` lists agents before selection. `hosted create --name NAME --json` saves
 the new agent's owner credential locally without returning it in output. Use a separate

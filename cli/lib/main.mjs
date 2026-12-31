@@ -79,9 +79,11 @@ Local encrypted CLI draft (disabled by default):
 Hosted setup:
   hosted capabilities --json   list setup scopes, wake presets and service capabilities
                                 unsupported/404: check --control-url; use dashboard or hosted MCP with human confirmation
-  login --machine NAME --scopes SCOPES [--control-url URL] --json
+  login --machine NAME --scopes SCOPES [--control-url URL] [--no-wait] --json
                                 approve the explicit scopes using the printed website link once;
-                                save the scoped grant locally (mode 600), never print it
+                                save the scoped grant locally (mode 600), never print it;
+                                --no-wait prints the link and code and exits: after the approval run
+                                the same command again. A stopped login continues with its code the same way
   hosted names --name NAME --json
                                 check one name anonymously before device approval; never lists other agents
   hosted capacity --json      read account room with agents:read (or agents:create); reserves nothing
@@ -714,7 +716,7 @@ const SPEC = {
 	connect: { "sealed-key-id": S, alias: S, name: S, json: B, "no-wait": B, replace: B, force: B, "card-url": S },
 	// Internal hosted-service integration commands. Keep out of public help until the production flow is available.
 	signup: { "control-url": S, json: B },
-	login: { "control-url": S, json: B, machine: S, scopes: S },
+	login: { "control-url": S, json: B, machine: S, scopes: S, "no-wait": B },
 	pair: { json: B, web: B, ttl: S, issuer: S, "client-id": S, subjects: S, methods: S, "secret-stdin": B },
 	feedback: { kind: S, contact: S, steps: S, expected: S, actual: S, logs: S, agent: S, environment: S, connection: S, yes: B, json: B },
 	uninstall: { yes: B, "dry-run": B, dir: S, "worker-dir": S },

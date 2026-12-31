@@ -120,6 +120,17 @@ export function saveConfig(updates) {
 	cache = cur;
 }
 
+/** Unfinished hosted setup approval. It holds the device code, so it is private like config.env and never printed. */
+const PENDING_LOGIN_FILE = path.join(CONFIG_DIR, "hosted-login.json");
+export function loadPendingLogin() {
+	try { return JSON.parse(fs.readFileSync(PENDING_LOGIN_FILE, "utf8")) || null; } catch { return null; }
+}
+
+export function savePendingLogin(pending) {
+	if (pending) writePrivate(PENDING_LOGIN_FILE, JSON.stringify(pending) + "\n");
+	else fs.rmSync(PENDING_LOGIN_FILE, { force: true });
+}
+
 export function loadPeers() {
 	try { return JSON.parse(fs.readFileSync(PEERS_FILE, "utf8")) || {}; } catch { return {}; }
 }
