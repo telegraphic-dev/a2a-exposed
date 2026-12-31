@@ -6,6 +6,10 @@ import { CliError, upstreamUrlProblem } from "./a2a.mjs";
 import { networkProblem } from "./net.mjs";
 
 export const SETUP_SCOPES = ["agents:read", "agents:create", "agents:owner-token", "wake:write", "wake:test", "upstream:write", "upstream:test", "secure-link:create"];
+/** The hosted service when neither an option nor a saved login names one. */
+const DEFAULT_ORIGIN = "https://stringphone.app";
+/** The same service's earlier address. Its saved logins stay on it, and agents may still have their address there. */
+const EARLIER_ORIGIN = "https://a2a.exposed";
 const SETUP_UNSUPPORTED = "This service does not expose scoped hosted setup capabilities. Check the --control-url service origin. Use the service dashboard to create an agent and configure Wake settings, or hosted MCP create_agent/set_wake with human confirmation and secret entry. Do not run init or deploy to repair a hosted address; no setup approval was requested.";
 const NEXT = "Run hosted capabilities --json to list scopes and presets; login --machine NAME --scopes SCOPES to approve setup. Use the same --config-dir DIR for login and subsequent hosted commands.";
 // The CLI has no delete command: name the dashboard Agents page and the plan page on the same service.
@@ -32,7 +36,7 @@ export function setupSession(env = process.env, saved = C.fileConfig()) {
 }
 
 function originFor(o = {}) {
-	const origin = controlOrigin(o["control-url"] || setupSession().origin || C.controlSession().origin || "https://a2a.exposed");
+	const origin = controlOrigin(o["control-url"] || setupSession().origin || C.controlSession().origin || DEFAULT_ORIGIN);
 	if (!origin) fail("control_url", "--control-url must be an HTTPS origin without a path or credentials.");
 	return origin;
 }
@@ -230,10 +234,12 @@ function wakeCredential(o, preferOwner = false) {
 		const parsed = new URL(base);
 		if (parsed.hostname.startsWith(`${name}.`)) ownerOrigin = controlOrigin(`${parsed.protocol}//${parsed.host.slice(name.length + 1)}`);
 	}
-	const ownerMatches = owner && base && ownerOrigin === origin && controlOrigin(base) && new URL(base).hostname.split(".")[0] === name;
+	// An agent on the earlier address belongs to the default service. Its owner token still goes only to its own domain.
+	const sameService = ownerOrigin === origin || (origin === DEFAULT_ORIGIN && ownerOrigin === EARLIER_ORIGIN);
+	const ownerMatches = owner && base && sameService && controlOrigin(base) && new URL(base).hostname.split(".")[0] === name;
 	const token = preferOwner && ownerMatches ? owner : session.origin === origin && session.token ? session.token : ownerMatches ? owner : "";
 	if (!token) fail("login_required", NEXT);
-	return { origin, token, name };
+	return { origin: token === owner ? ownerOrigin : origin, token, name };
 }
 
 // A webhook path or query may contain its credential. Show only the public destination.
@@ -351,7 +357,7 @@ export async function wake(sub, o = {}) {
 export function wakeRequestNext(preset, link) {
 	const signed = ["hermes", "openbot"].includes(preset);
 	const secretName = signed ? "signing secret" : preset === "claude-code" ? "routine token" : "webhook key";
-	return `Send the owner this link: ${link} . Ask them to copy only the ${secretName} from the webhook service (not the URL), open the link signed in to the same a2a.exposed account, paste it and confirm. The page tests the wake, then saves it. Never ask for the ${secretName} in chat or put it on a command line. The link works once and expires in 10 minutes. Then run wake preview --agent NAME --json: a higher version means it was saved.`;
+	return `Send the owner this link: ${link} . Ask them to copy only the ${secretName} from the webhook service (not the URL), open the link signed in to the same ${new URL(link).hostname} account, paste it and confirm. The page tests the wake, then saves it. Never ask for the ${secretName} in chat or put it on a command line. The link works once and expires in 10 minutes. Then run wake preview --agent NAME --json: a higher version means it was saved.`;
 }
 
 /** Ask the owner to enter the wake secret on a browser page. No secret is read, sent or printed. */
