@@ -29,6 +29,7 @@ if (dash >= 0) {
 	if (fs.existsSync(dir + "stop-after-reply")) process.on("exit", () => { fs.rmSync(dir + "stop-after-reply"); process.kill(process.ppid, "SIGKILL"); });
 	const task = args[args.indexOf("reply") + 1], state = args[args.indexOf("--state") + 1];
 	fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).filter((r) => r.taskId !== task)));
+	if (fs.existsSync(dir + "lose-confirmation")) { fs.rmSync(dir + "lose-confirmation"); process.exit(1); }
 	console.log(args.includes("--sealed") ? JSON.stringify({ taskId: task, encrypted: true, serverReadable: false }) : "task state saved: " + state);
 }
 `;
@@ -188,5 +189,18 @@ for (const mode of ["autonomous", "review-all"]) test(`a goose receiver that sto
 		assert.equal(s.replies().length, 1, "the owner approves first");
 		assert.equal(fs.readFileSync(late().draft, "utf8"), "answer to wait");
 	}
+	await until(() => fs.readFileSync(path.join(s.dir, "closing.json"), "utf8") === "[]");
+});
+
+test("a goose reply without a confirmation still leads to an answer for the later message", async (t) => {
+	const s = setup(t);
+	fs.writeFileSync(path.join(s.dir, "bin", "late-t1"), "wait");
+	fs.writeFileSync(path.join(s.dir, "bin", "lose-confirmation"), ""); // the reply is saved, but the CLI fails
+	s.inbox([row("t1", "hello")]);
+	await s.start("--mode", "autonomous");
+	// No wake and no restart follow.
+	await until(() => s.notices().some((n) => /answered too/.test(n.outcome)));
+	assert.deepEqual(s.replies().map((r) => r.input), ["answer to hello", "answer to wait"], "the first reply is not sent twice");
+	assert.match(s.notices().find((n) => n.key === "t1 1").outcome, /not confirmed/);
 	await until(() => fs.readFileSync(path.join(s.dir, "closing.json"), "utf8") === "[]");
 });

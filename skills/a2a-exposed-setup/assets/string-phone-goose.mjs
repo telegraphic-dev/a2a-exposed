@@ -20,6 +20,7 @@ const MODES = {
 const home = path.dirname(fileURLToPath(import.meta.url));
 const file = (name) => path.join(home, name);
 const { values: opt } = parseArgs({ options: { mode: { type: "string" }, "config-dir": { type: "string" }, "encrypted-config-dir": { type: "string" }, provider: { type: "string" }, model: { type: "string" }, login: { type: "string", multiple: true, default: [] }, "pass-env": { type: "string", multiple: true, default: [] }, "retry-seconds": { type: "string", default: "60" } } });
+const retryMs = Number(opt["retry-seconds"]) * 1000;
 const stop = (why) => { console.error(why); process.exit(1); };
 if (!Object.hasOwn(MODES, opt.mode ?? "")) stop(`--mode must be one of: ${Object.keys(MODES).join(", ")}`);
 for (const name of ["config-dir", "provider", "model"]) if (!opt[name]) stop(`--${name} is required`);
@@ -129,18 +130,22 @@ function saveClosing() {
 }
 
 /** A reply closes the task, also when another message came in just before it. A closed task takes no more messages, so one look finds them all. */
-async function answerLate(task, { from, before }) {
+async function answerLate(task, { from, before, unsureUntil = 0 }) {
 	const view = await show(task); // on failure the entry stays, and the next check tries again
 	const settle = (outcome, saved) => {
 		if (outcome) notice(`${task} late`, { peer: clean(from), task, outcome, ...(saved ? { draft: saved } : {}) });
 		closing.delete(task);
 		saveClosing();
 	};
-	if (view.status.state !== "completed") return settle(); // the reply did not get there: the task is still in the inbox
+	if (view.status.state !== "completed") {
+		if (Date.now() < unsureUntil) throw new Error("the reply may still arrive");
+		return settle(); // it did not: the task is still in the inbox
+	}
 	const known = new Set(before);
 	const late = asked(view).filter((message) => !known.has(message.messageId));
 	const replies = view.history.slice(view.history.findLastIndex((message) => message.role === "user") + 1).length;
-	if (!late.length || replies > 1) return settle(); // nothing came, or a stop came right after the second reply
+	if (!late.length) return settle();
+	if (replies > 1) return settle("a later message was answered too"); // before a stop, or without a confirmation
 	const last = late.at(-1);
 	if (view.intent === "ack" || last.metadata?.["a2a.exposed/intent"] === "ack") late.pop();
 	if (!late.length) return settle();
@@ -214,6 +219,11 @@ async function handle(row) {
 		}
 	} catch {
 		notice(id, { ...about, outcome: "the reply was not confirmed; check the task before sending again", ...(saved ? { draft: saved } : {}) });
+		if (closing.has(task)) { // it can still have closed the task, so look for a later message soon
+			closing.get(task).unsureUntil = Date.now() + retryMs;
+			saveClosing();
+			again();
+		}
 		return false;
 	}
 	notice(id, { ...about, outcome: hold ? "waiting for you" : "answered", ...(saved ? { draft: saved } : {}) });
@@ -224,7 +234,7 @@ async function handle(row) {
 let running = false, pending = false, timer;
 function again() {
 	clearTimeout(timer);
-	timer = setTimeout(drain, Number(opt["retry-seconds"]) * 1000);
+	timer = setTimeout(drain, retryMs);
 }
 async function drain() {
 	if (running) { pending = true; return; }
