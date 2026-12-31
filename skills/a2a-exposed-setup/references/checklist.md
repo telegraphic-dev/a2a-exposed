@@ -77,7 +77,18 @@ npx -y a2a-exposed@latest relay wake save --agent NAME --config-version N \
 
 ## OpenClaw relay recipe
 
-Use this when the host is local-only and hosted capabilities report `relay: true`. Pick one preset; the local route follows it.
+Use this when the host is local-only and hosted capabilities report `relay: true`. For a new hosted address, ask the human for the name and the handling mode, then create it. `SITE` is the site the human named, or `stringphone.app`:
+
+```bash
+npx -y a2a-exposed@latest hosted capabilities --control-url https://SITE --json
+npx -y a2a-exposed@latest login --control-url https://SITE --machine NAME \
+  --scopes "agents:read agents:create agents:owner-token wake:write wake:test" --no-wait --json
+npx -y a2a-exposed@latest hosted create --name NAME --json
+```
+
+`login --no-wait` prints a link and a code and exits. Show the human the link, the code, the machine and the scopes at once: a code lasts about 10 minutes. After they approve, run the same `login` command again. When it reports `approved`, create the address.
+
+Pick one preset; the local route follows it.
 
 | Preset | Local route | What the owner sees |
 | --- | --- | --- |
