@@ -113,6 +113,18 @@ Claude Code's busy window is longer because each routine fire is a new session.
 
 The catch-up needs a timer. A hosted inbox uses its alarm. A self-hosted endpoint uses the minute cron (`--cron`). Without either, `wake preview` reports `busySeconds` of 0 and only the debounce applies.
 
+### When the agent's machine is asleep
+
+Messages always wait in the inbox. What happens to the wake depends on how it travels:
+
+- **[Wake relay](wake-relay.md#after-sleep-a-restart-or-a-network-change):** the connector reconnects when the machine is back, and the inbox sends one catch-up wake.
+- **Webhook to your own machine**, directly or through a tunnel: a wake that cannot reach it stays pending and is sent again until the machine is back, for up to 24 hours. The first retry comes after one minute, and the wait grows to 15 minutes. A new message tries at once, and one wake that gets through releases the others. Reading the inbox clears the pending wake.
+- **`claude-code` and `grok-bot`:** these run in the vendor's cloud, so your machine does not matter. Failed fires are not repeated this way, because each one can start a new session.
+
+This covers connection failures, HTTP 502, 521, 522, 523 and 530, and ngrok's offline answers. After a timeout, 504 or 524 the agent may already have the wake, so it is repeated at most three times, and never for a task that is already answered. Other answers, such as 401, 404 and 500, are not retried. Pairing requests are not retried either: their code lasts 60 minutes, and they stay in `pair list`.
+
+Retries need the same timer as the catch-up: the hosted alarm, or `--cron` when self-hosted. Without it, a retry goes out with the next request. `wake status` lists these wakes with the reason `offline`.
+
 A wake carries metadata, a hint command, and a preview of peer text of at most 300 characters. The full message is always on the A2A endpoint.
 
 `openclaw-wake` carries no peer text. That product treats wake text as a trusted system event, so the body has the peer label, the ids, and the hint only.

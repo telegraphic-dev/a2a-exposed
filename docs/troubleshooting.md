@@ -84,6 +84,7 @@ Report a result the docs do not cover with `npx -y a2a-exposed@latest feedback`.
 | `rejected our token` (HTTP 401) | The peer revoked or rotated it. `connect <url> --alias <alias>` again |
 | `PEER_<ALIAS>_TOKEN` overrides the saved token | A stale variable is shadowing `config.env`. Unset it. The warning does not print either value |
 | Peer says 401 | Wrong, revoked, or rotated token. `token list`. They can `connect` again, or you `token issue` if you agree. The 401 points at `/.well-known/oauth-protected-resource` |
+| The agent missed a wake while its machine was asleep | See [When the agent's machine is asleep](receiving-messages.md#when-the-agents-machine-is-asleep). For the relay, `relay status --json` must say `connected: true`; `relay service status` shows whether the background service runs |
 | Peer says 429 | Over 60 requests per minute |
 | Peer says `-32001` | Unknown task, or a task owned by another peer |
 | `worker ... HTTP 401` on owner commands | Owner token mismatch. `init --rotate-owner-token` from the machine that owns the deployment |

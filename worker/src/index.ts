@@ -25,8 +25,9 @@ import { routeHttpRelay, httpRelayFetch, httpRelayEnrollment, isHttpRelayProfile
 import { relayFetch, relayTestOutcome, type RelayTestError } from "./relay-routing.ts";
 import { renderWake, relayWakeTestInput, mausbotConfigProblem, presetAuthProblem, redact, cloudflareErrorHint, wakeUrlIsTunnelHost, defaultBusySeconds, defaultDebounceSeconds, defaultMaxPerHour, type WakeConfig, type WakeEvent } from "./wake.ts";
 import { decideRoute, readRouteFields, routingMode, statusText, type Intent, type RouteDecision } from "./wake-route.ts";
-import { edgeFetch, edgeRetryAllowed, fetchCheckedPeer, fetchCheckedWake, getPinnedMetadata, lookupAddresses, MetadataTooLarge, relayRetryAllowed, type EdgeFetch, type PinnedRelay, type SocketAttempt } from "./wake-target.ts";
+import { edgeFetch, edgeRetryAllowed, fetchCheckedPeer, fetchCheckedWake, getPinnedMetadata, lookupAddresses, MetadataTooLarge, relayRetryAllowed, wakeAddressRefused, wakeConnection, type EdgeFetch, type PinnedRelay, type SocketAttempt } from "./wake-target.ts";
 import { egressRelay, EgressRelayError } from "./egress-relay.ts";
+import { nextOffline, outageOfError, outageOfResponse, type OfflineState, type Outage } from "./wake-offline.ts";
 import { withDeadline } from "./deadline.ts";
 import * as Addr from "./address.ts";
 import * as P from "./pairing.ts";
@@ -417,8 +418,8 @@ async function attemptWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 	const catchUp = !!payload.busy;
 	const delivered = { ...payload };
 	delete delivered.busy;
-	// shadowOnly is a routing counter flag, never part of the request.
-	const { shadowOnly: _counterFlag, batchConfig: _batchConfig, ...event } = delivered;
+	// shadowOnly is a routing counter flag and offline is retry state, never part of the request.
+	const { shadowOnly: _counterFlag, batchConfig: _batchConfig, offline: _offline, ...event } = delivered;
 	const ev: WakeEvent = { ...event, publicUrl: ctx.PUBLIC_URL, ...(receipt ? { receipt } : {}) };
 	let req;
 	try { req = await renderWake(wakeConfig(ctx), ev, receipt ? { requestId: receipt.id } : {}); } catch (e) {
@@ -469,16 +470,22 @@ async function attemptWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
    location: r.headers.get("location") || "",
 		});
 		log("wake_sent", { preset: preset(ctx), contextId: ev.contextId, taskId: ev.taskId, status: r.status, ...(catchUp ? { catchUp: true } : {}), ...(hint ? { hint } : {}) });
-		if (r.ok) { await armBusy(ctx, ectx, delivered, Date.now(), true); await recordDelivered(ctx, delivered); }
+		const outage = outageOfResponse(preset(ctx), r);
+		if (r.ok) { await armBusy(ctx, ectx, delivered, Date.now(), true); await recordDelivered(ctx, delivered); await receiverBack(ctx, ectx); }
 		else if (r.status === 429 || r.status === 503) {
 			// Retry-After owns the next POST. Drop the busy window so the retry is not held behind it.
 			await clearBusy(ctx, payload);
 			await requeueWake(ctx, ectx, queued, r.headers.get("retry-after"));
-		} else await clearBusy(ctx, payload);
+		} else {
+			await clearBusy(ctx, payload);
+			if (outage) await requeueOffline(ctx, ectx, queued, outage);
+		}
 		return { status: r.status, info: `HTTP ${r.status}${hint ? ` (${hint})` : ""}` };
 	} catch (e) {
 		log("wake_failed", { preset: preset(ctx), contextId: ev.contextId, error: String(e).slice(0, 200) });
 		await clearBusy(ctx, payload);
+		const outage = wakeAddressRefused(e) ? null : outageOfError(preset(ctx), e, wakeConnection(e));
+		if (outage) await requeueOffline(ctx, ectx, queued, outage);
 		return { status: null, info: String(e).slice(0, 200) };
 	}
 }
@@ -558,11 +565,49 @@ async function requeueWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 	if (attempts > WAKE_RETRIES) return log("wake_dropped", { contextId: payload.contextId, reason: "still rate limited", attempts: attempts - 1 });
 	const secs = Number(retryAfter);
 	const waitMs = Math.min(3600, Math.max(30, Number.isFinite(secs) && secs > 0 ? secs : 60)) * 1000;
+	await keepWake(ctx, payload, { attempts }, waitMs);
+	log("wake_requeued", { contextId: payload.contextId, retryInS: Math.round(waitMs / 1000), attempt: attempts });
+	// The row exists now. A hosted alarm has to be set from this turn: the request that started sendWake may already have returned.
+	await noteWakeWrite(ectx);
+}
+
+const OFFLINE_PENDING_SQL = "pending_json IS NOT NULL AND json_type(pending_json, '$.offline') IS NOT NULL";
+
+/** The agent's machine did not take the wake: keep it pending and try again until the machine is back, for up to a day.
+ *  Reading the inbox, answering, or a later wake that gets through ends the wait early. */
+async function requeueOffline(ctx: TenantContext, ectx: ExecutionContext, payload: Json, outage: Outage) {
+	if (!messageWake(String(payload.kind || ""))) return;
+	const now = Date.now(), contextId = payload.contextId;
+	const next = nextOffline(payload.offline as OfflineState | undefined, outage, now);
+	if (!next) return log("wake_dropped", { contextId, reason: outage === "unsure" ? "delivery unconfirmed" : "receiver offline for a day" });
+	// An agent that got the wake and lost the connection has already taken the task.
+	const ids = JSON.stringify(wakeTaskIds(payload));
+	const open = await ctx.DB.prepare(`SELECT 1 AS n FROM tasks WHERE id IN (SELECT value FROM json_each(?1)) AND state IN ('submitted', 'working')
+		UNION ALL SELECT 1 FROM outbound WHERE task_id IN (SELECT value FROM json_each(?1)) AND updates_seen = 0 LIMIT 1`).bind(ids).first();
+	if (!open) return log("wake_dropped", { contextId, reason: "already handled" });
+	await keepWake(ctx, payload, { offline: next.state }, next.waitMs);
+	// One failed request answers for the whole inbox: the other waiting conversations are not tried before this one.
+	await ctx.DB.prepare(`UPDATE wakes SET last_sent_ms = ?1 WHERE ${OFFLINE_PENDING_SQL} AND last_sent_ms < ?1`).bind(now + next.waitMs - debounceMs(ctx)).run();
+	// A wake that never arrived does not use up the hourly cap.
+	if (outage === "offline" && maxPerHour(ctx)) await ctx.DB.prepare("UPDATE wake_budget SET count = MAX(count - 1, 0) WHERE hour = ?").bind(Math.floor(now / 3600000)).run();
+	log("wake_requeued", { contextId, retryInS: Math.round(next.waitMs / 1000), reason: outage });
+	await noteWakeWrite(ectx);
+}
+
+/** A wake got through, so the wakes that waited for this machine are due now. */
+async function receiverBack(ctx: TenantContext, ectx: ExecutionContext) {
+	const res = await ctx.DB.prepare(`UPDATE wakes SET last_sent_ms = MIN(last_sent_ms, ?) WHERE ${OFFLINE_PENDING_SQL}`).bind(Date.now() - debounceMs(ctx)).run();
+	if (changed(res) > 0) await noteWakeWrite(ectx);
+}
+
+/** Put a failed wake back as pending, merged with whatever arrived meanwhile, due after `waitMs`. */
+async function keepWake(ctx: TenantContext, payload: Json, state: { attempts: number } | { offline: OfflineState }, waitMs: number) {
 	const now = Date.now(), contextId = payload.contextId;
 	const peer = typeof payload.from === "string" ? payload.from : "";
 	const cur: Json = await loadWake(ctx, contextId, peer);
 	const prev = cur?.pending_json ? JSON.parse(cur.pending_json) : null;
-	const merged = { ...payload, attempts, taskIds: [...new Set([...(prev?.taskIds || []), ...(payload.taskIds || [])])] };
+	const { attempts: _attempts, offline: _offline, ...sent } = payload;
+	const merged: Json = { ...sent, ...state, taskIds: [...new Set([...(prev?.taskIds || []), ...(payload.taskIds || [])])] };
 	if (ctx.pairingTrustEnabled) {
 		merged.peerTrustWork = [...new Map([...(payload.peerTrustWork || []), ...(prev?.peerTrustWork || [])])];
 		if (prev) merged.preview = "";
@@ -579,9 +624,6 @@ async function requeueWake(ctx: TenantContext, ectx: ExecutionContext, payload: 
 		ON CONFLICT(context_id, peer) DO UPDATE SET pending_json = excluded.pending_json, last_sent_ms = excluded.last_sent_ms,
 		pending_since_ms = COALESCE(wakes.pending_since_ms, excluded.pending_since_ms),
 		busy_until_ms = NULL`).bind(contextId, rowPeer === "" ? peer : rowPeer, due, JSON.stringify(merged), now).run();
-	log("wake_requeued", { contextId, retryInS: Math.round(waitMs / 1000), attempt: attempts });
-	// The row exists now. A hosted alarm has to be set from this turn: the request that started sendWake may already have returned.
-	await noteWakeWrite(ectx);
 }
 
 /** `shadowSuppress`: shadow routing proposed suppressing this task. Enforce would not have woken for it. */
@@ -628,7 +670,9 @@ async function wake(ctx: TenantContext, ectx: ExecutionContext, contextId: strin
 	const cur: Json = await loadWake(ctx, contextId, from);
 	const curPeer = cur?.peer ?? peer;
 	const prev = cur?.pending_json ? JSON.parse(cur.pending_json) : null;
-	const sentAt = Number(cur?.last_sent_ms) || 0;
+	// A new message is a reason to try an offline receiver now, not at its next retry.
+	const triedAt = Number(prev?.offline?.at) || null;
+	const sentAt = triedAt ?? (Number(cur?.last_sent_ms) || 0);
 	// After a sent wake, every later message waits for the busy deadline, including one inside the debounce.
 	// A debounce flush here would re-arm last_sent_ms, so closely spaced messages would never reach the cool-down.
 	const hold = wakeHooked(ctx) && messageWake(kind) && busyActive(ctx, ectx, cur, now) && !prev?.attempts;
@@ -647,6 +691,7 @@ async function wake(ctx: TenantContext, ectx: ExecutionContext, contextId: strin
 	} else {
 		await ctx.DB.prepare("UPDATE wakes SET pending_json = ?, pending_since_ms = COALESCE(pending_since_ms, ?) WHERE context_id = ? AND peer = ?")
 			.bind(JSON.stringify(payload), now, contextId, curPeer).run();
+		if (triedAt) await ctx.DB.prepare("UPDATE wakes SET last_sent_ms = ? WHERE context_id = ? AND peer = ?").bind(triedAt, contextId, curPeer).run();
 	}
 	// The pending row exists now. A hosted alarm is set in this turn, including when the delay is too long for waitUntil.
 	await noteWakeWrite(ectx);
@@ -656,7 +701,7 @@ async function wake(ctx: TenantContext, ectx: ExecutionContext, contextId: strin
 		log("wake_absorbed", { contextId, kind, tasks: payload.taskIds.length });
 		return;
 	}
-	const delay = Math.max(0, (startBatch ? now : (Number(cur?.last_sent_ms) || now)) + deb - now) + 100;
+	const delay = Math.max(0, (startBatch ? now : (sentAt || now)) + deb - now) + 100;
 	// waitUntil can outlive the response by ~30s. Longer windows are flushed by a later request, the optional
 	// single-inbox cron, or the registered alarm (set above).
 	if (delay <= 25000) ectx.waitUntil(new Promise((res) => setTimeout(res, delay)).then(() => flushWake(ctx, ectx, contextId, curPeer)));

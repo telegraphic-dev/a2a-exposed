@@ -79,23 +79,79 @@ for (const scenario of ['clock +20s', 'clock -10s', 'four cancels then fifth']) 
 function noHotLoop(times) {
 	for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 480, 'every reconnect waits at least 500ms (20ms scheduler tolerance)');
 }
-for (const status of [401, 503]) test(`actual CLI bounds repeated handshake HTTP ${status} with sanitized recovery`, { timeout: 15000 }, async t => {
+for (const status of [401, 404]) test(`actual CLI bounds repeated handshake HTTP ${status} with sanitized recovery`, { timeout: 15000 }, async t => {
 	const p = await peer(t, (_, socket) => socket.end(`HTTP/1.1 ${status} Refused\r\nContent-Length: 0\r\n\r\n`));
 	const child = spawn(process.execPath, ['--import', 'data:text/javascript,Math.random=()=>0', new URL('../bin/a2a-exposed.mjs', import.meta.url).pathname, 'relay', 'run', '--url', p.url, '--local-url', p.localUrl, '--token-env', 'TEST_RELAY_TOKEN'], { env: { ...process.env, TEST_RELAY_TOKEN: token, DO_NOT_TRACK: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
 	t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
 	let output = ''; child.stdout.on('data', b => output += b); child.stderr.on('data', b => output += b);
 	const [code, signal] = await once(child, 'close');
 	assert.equal(signal, null); assert.equal(code, 1); assert.equal(p.times.length, 3); noHotLoop(p.times);
-	assert.match(output, /handshake failed three consecutive times on Node v[0-9.]+; check endpoint, network reachability and credential enrollment/);
+	assert.match(output, new RegExp(`handshake failed three consecutive times on Node v[0-9.]+ \\(HTTP ${status}\\); the inbox refused .*run relay status before enrolling again`));
 	assert.doesNotMatch(output, /a2ar_|TEST_RELAY_TOKEN|Refused/);
 });
 
-test('native hello timeout is distinct, diagnosed and bounded', { timeout: 15000 }, async t => {
-	const p = await peer(t, () => {}), diagnostics = [], stop = new AbortController();
-	t.after(() => stop.abort());
-	await assert.rejects(runConnector({ ...p, token, signal: stop.signal, handshakeMs: 50, onDiagnostic: m => diagnostics.push(m) }), /handshake timed out three consecutive times/);
-	assert.equal(p.times.length, 3); noHotLoop(p.times); assert.equal(diagnostics.length, 2);
-	assert.ok(diagnostics.every(m => m.includes('handshake timed out')));
+test('hello timeouts are diagnosed and never stop the connector', { timeout: 15000 }, async t => {
+	const stop = new AbortController(), diagnostics = [], random = Math.random; Math.random = () => 0;
+	t.after(() => { Math.random = random; stop.abort(); });
+	const p = await peer(t, (req, s, n) => { if (n === 5) accept(req, s); });
+	await runConnector({ ...p, token, signal: stop.signal, handshakeMs: 50, onDiagnostic: m => diagnostics.push(m), onReady: () => stop.abort() });
+	assert.equal(p.times.length, 5); noHotLoop(p.times);
+	assert.equal(diagnostics.length, 4, 'three failures, then the recovery; the fourth failure stays quiet');
+	assert.ok(diagnostics.slice(0, 3).every(m => /handshake timed out .*retrying until/.test(m)));
+	assert.match(diagnostics[3], /connected again/);
+});
+
+test('an outage longer than three attempts never stops the connector', { timeout: 15000 }, async t => {
+	const stop = new AbortController(), random = Math.random; Math.random = () => 0;
+	t.after(() => { Math.random = random; stop.abort(); });
+	const p = await peer(t, (req, s, n) => {
+		if (n <= 3) s.end('HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n');
+		else if (n <= 6) s.destroy();
+		else accept(req, s);
+	});
+	await runConnector({ ...p, token, signal: stop.signal, onDiagnostic: () => {}, onReady: () => stop.abort() });
+	assert.equal(p.times.length, 7); noHotLoop(p.times);
+});
+
+test('after a connection, a missing relay is retried and only a refused credential stops the connector', { timeout: 15000 }, async t => {
+	const random = Math.random; Math.random = () => 0; t.after(() => { Math.random = random; });
+	const p = await peer(t, (req, s, n) => {
+		if (n === 1) { accept(req, s); setTimeout(() => s.destroy(), 30); }
+		else s.end(`HTTP/1.1 ${n <= 5 ? 404 : 401} Refused\r\nContent-Length: 0\r\n\r\n`);
+	});
+	await assert.rejects(runConnector({ ...p, token, onDiagnostic: () => {} }), /HTTP 401\); the inbox refused the connector credential/);
+	assert.equal(p.times.length, 8); noHotLoop(p.times);
+});
+
+test('a machine that slept reconnects even though its socket still looks open', { timeout: 20000 }, async t => {
+	const p = await peer(t, accept);
+	const preload = 'const now=Date.now,start=performance.now();Date.now=()=>now()+(performance.now()-start>3000?3600000:0);';
+	const child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), new URL('../bin/a2a-exposed.mjs', import.meta.url).pathname, 'relay', 'run', '--url', p.url, '--local-url', p.localUrl, '--token-env', 'TEST_RELAY_TOKEN'], { env: { ...process.env, TEST_RELAY_TOKEN: token, DO_NOT_TRACK: '1' }, stdio: 'ignore' });
+	t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+	const deadline = performance.now() + 15000;
+	while (p.times.length < 2 && performance.now() < deadline) await new Promise(r => setTimeout(r, 20));
+	assert.equal(p.times.length, 2); assert.equal(child.exitCode, null);
+	await new Promise(r => setTimeout(r, 1000));
+	assert.equal(p.times.length, 2, 'one reconnect for one sleep');
+	const closed = once(child, 'close'); child.kill('SIGTERM'); assert.equal((await closed)[0], 0);
+});
+
+test('a wake refused by a receiver that is not running reconnects once the receiver listens', { timeout: 20000 }, async t => {
+	const stop = new AbortController(), results = []; t.after(() => stop.abort());
+	const reserved = createServer(); reserved.listen(0, '127.0.0.1'); await once(reserved, 'listening');
+	const port = reserved.address().port; await new Promise(r => reserved.close(r));
+	const p = await peer(t, (req, s, n) => { accept(req, s); readResults(s, r => results.push(r)); if (n === 1) s.write(frame(wake(1))); });
+	const running = runConnector({ url: p.url, localUrl: `http://127.0.0.1:${port}/fixed`, token, signal: stop.signal, onDiagnostic: () => {} });
+	const until = async (check, ms) => { const end = performance.now() + ms; while (!check() && performance.now() < end) await new Promise(r => setTimeout(r, 20)); };
+	await until(() => results.length, 3000);
+	assert.equal(results[0].status, 0); assert.equal(p.times.length, 1);
+	let posts = 0; const local = createServer((_, res) => { posts++; res.writeHead(204).end(); });
+	local.listen(port, '127.0.0.1'); await once(local, 'listening');
+	t.after(() => new Promise(r => { local.closeAllConnections(); local.close(r); }));
+	await until(() => p.times.length > 1, 12000);
+	assert.equal(p.times.length, 2, 'the new connection makes the inbox send a fresh catch-up wake');
+	assert.equal(posts, 0, 'the refused POST itself is never replayed');
+	stop.abort(); await running;
 });
 
 test('native transient failures recover, healthy hello resets failure budget, disconnects never hot-loop', { timeout: 15000 }, async t => {
@@ -107,7 +163,7 @@ test('native transient failures recover, healthy hello resets failure budget, di
 	t.after(() => stop.abort());
 	await runConnector({ ...p, token, signal: stop.signal, onDiagnostic: m => diagnostics.push(m), onReady: () => { if (++ready === 2) stop.abort(); } });
 	assert.equal(ready, 2); assert.equal(p.times.length, 6); noHotLoop(p.times);
-	assert.equal(diagnostics.length, 4); assert.match(diagnostics[2], /\(1\/3\)/);
+	assert.equal(diagnostics.length, 6, 'two failures and a recovery, twice');
 });
 
 test('reconnect delay has an unconditional floor and capped jitter', () => {

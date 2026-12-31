@@ -2,7 +2,8 @@
 
 For the optional zero-dependency outbound connector, see [wake relay](wake-relay.md):
 `relay create|status|revoke|run`. It uses protected credential files/environment,
-a fixed loopback receiver, and no global install. Self-hosted `init`/`deploy` accept
+a fixed loopback receiver, and no global install. `relay service install|status|uninstall`
+[runs it in the background](wake-relay.md#run-it-as-a-background-service). Self-hosted `init`/`deploy` accept
 `--wake-relay 1` and `--wake-transport relay|webhook`; the feature defaults off.
 
 For original webhook payloads or native A2A JSON-RPC responses/SSE, use the

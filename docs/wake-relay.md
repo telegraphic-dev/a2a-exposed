@@ -1,9 +1,10 @@
 # Wake relay
 
-The optional relay carries **wake webhooks only**, from the Worker to a foreground
+The optional relay carries **wake webhooks only**, from the Worker to a
 connector on the agent's machine. The machine makes an outbound WebSocket
-connection; it needs no public webhook hostname, Cloudflare Tunnel, inbound port,
-service install, or Cloudflare API credential. This is not a façade transport or a
+connection; it needs no public webhook hostname, Cloudflare Tunnel, inbound port
+or Cloudflare API credential. It runs in a terminal, or as a
+[background service](#run-it-as-a-background-service). This is not a façade transport or a
 general HTTP/network tunnel. Existing HTTPS/Tunnel wakes remain unchanged.
 
 Offer it first when the agent host is local-only or has no public address the
@@ -16,7 +17,7 @@ means the relay is off. `enrolled: false` means no connector is enrolled yet.
 A tunnel remains the better path for a self-hosted inbox whose account already
 has a zone and whose owner accepts DNS, Access, and `cloudflared`. Do not create
 a tunnel so hosted a2a.exposed can reach a local webhook. Polling remains the
-better path when the relay is off, the owner declines this foreground process,
+better path when the relay is off, the owner declines this process,
 or the agent has no local webhook. A public HTTPS webhook needs neither.
 
 `connected: true` proves the connector is up. A following HTTP 2xx proves the
@@ -75,7 +76,7 @@ local users and validate its application credentials.
 In another terminal run the existing `a2a-exposed wake test`. A successful result
 means the local HTTP server returned a 2xx status, **not** that the agent finished
 work. A socket receipt alone is not a successful wake. Stop with Ctrl-C/SIGTERM.
-The connector aborts active requests and exits without installing anything.
+The connector aborts active requests and exits. `run` itself installs nothing.
 
 ```sh
 a2a-exposed relay revoke
@@ -94,17 +95,62 @@ status and obtain approval before enrolling again. Invalid frames use
 client-compatible close code 4008. URL values, credential values and raw server
 close/error text are never echoed in these diagnostics.
 
-Other disconnections reconnect with exponential backoff and jitter, waiting at
-least **500 ms** and at most **30 seconds** per attempt. A healthy `hello` resets
-both backoff and consecutive handshake failures. Each handshake has a **10-second**
-hello deadline. A failed upgrade or hello timeout produces a safe diagnostic;
-**three consecutive failed handshakes** stop with exit 1. Each attempt sends one
-upgrade request; redirects and automatic HTTP authentication retries are refused.
-Native WebSocket does
-not expose the upgrade's HTTP status: wrong/revoked credentials, disabled runtime
-capability and transient network errors therefore share this bounded retry budget,
-not a guessed authentication classification. Check endpoint, capability and
-credential enrollment before restarting. No service is installed automatically.
+Every other disconnection reconnects with exponential backoff and jitter, waiting at
+least **500 ms** and at most **30 seconds** per attempt, for as long as the process
+runs. Network errors, timeouts and HTTP 408, 429 and 5xx answers never stop it. Each
+handshake has a **10-second** hello deadline and sends one upgrade request;
+redirects and automatic HTTP authentication retries are refused. The first three
+failures print a safe diagnostic with the HTTP status, later ones about once an
+hour, and a recovery prints one line.
+
+Two answers stop the connector with exit 1 after **three in a row**, because a
+retry cannot fix them:
+
+- HTTP 401: the credential is wrong, revoked or replaced.
+- Any other refusal, such as 404, before the connector has ever connected: the
+  URL is wrong or the relay is off. After a first connection these are retried.
+
+Check the endpoint and `relay status` before restarting.
+
+### After sleep, a restart or a network change
+
+The connector notices within about five seconds that the machine slept, drops the
+old socket and reconnects as soon as the network is back. The inbox then sends one
+[catch-up wake](#delivery-and-recovery) if anything is waiting. If the local
+receiver is not running yet when a wake arrives, the connector watches its port and
+reconnects when it listens, so that a fresh wake follows. It never repeats a POST.
+
+### Run it as a background service
+
+`relay service` runs the same connector without an open terminal and starts it again
+after the machine restarts. It uses a systemd user service on Linux and a launchd
+agent on macOS. Test the wake with `relay run` first, stop that process, then:
+
+```sh
+a2a-exposed relay service install --token-file ./wake-relay.token \
+  --local-url http://127.0.0.1:8644/webhooks/a2a-wake
+a2a-exposed relay service status --json
+```
+
+- `install` takes the same `--token-file`, `--local-url` and optional `--url` as
+  `run`. The service file holds those paths and URLs, never the credential, so keep
+  the token file where it is.
+- It succeeds only when the service still runs after two seconds. `status` lists each
+  service with `running`, its log command and `startsAt`. Check `relay status` for the
+  connection itself.
+- On Linux a user service starts when that user logs in. For a server, or to start
+  before login, run `loginctl enable-linger` once; `startsAt` is then `boot`. On macOS
+  the agent starts at login.
+- The service restarts after a crash. It stays stopped after a revoked or replaced
+  credential. After `relay create` with a new token file, run `install` again.
+- There is one service per inbox address. Running `install` again replaces it, which is
+  also how to move to a newer CLI version. Through `npx`, the service gets its own copy
+  of the CLI under `~/.local/share/a2a-exposed/relay-service`.
+- `relay service uninstall --name NAME` removes a service listed by `status`. The
+  connector stays enrolled until `relay revoke`.
+
+Elsewhere, including Windows and Linux without systemd, start `relay run` with your own
+supervisor. Restart it on a crash, not on exit code 1.
 
 Clock-skewed expired frames and temporary local concurrency saturation return an
 unconfirmed result without a POST or permanent shutdown. Future deadlines are
@@ -368,5 +414,5 @@ tests, not live Cloudflare deployment or agent-execution proof. Forced hibernati
 with preserved sockets is not available through this repository's Miniflare test
 harness; accept/attachment recovery is implemented but that specific lifecycle
 transition is not claimed as exercised. The reset test instead restarts workerd
-with persisted storage. No façade forwarding, streaming, multiple connectors,
-automatic service supervision, or production hosted activation is included.
+with persisted storage. No façade forwarding, streaming, multiple connectors
+or production hosted activation is included.

@@ -23,6 +23,6 @@ export function pendingView(row: Record<string, any>) {
 	try { payload = JSON.parse(row.pending_json); } catch { /* no payload text in diagnostics */ }
 	const iso = (n: unknown) => typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= 8640000000000000 ? new Date(n).toISOString() : null;
 	return { contextId: row.context_id, peer: row.peer, since: iso(row.pending_since_ms), dueAt: iso(row.due_ms),
-		reason: payload?.attempts ? "retry" : payload?.busy ? "busy" : "debounce",
+		reason: payload?.offline ? "offline" : payload?.attempts ? "retry" : payload?.busy ? "busy" : "debounce",
 		attempts: Number.isSafeInteger(payload?.attempts) && payload.attempts > 0 ? payload.attempts : 0 };
 }

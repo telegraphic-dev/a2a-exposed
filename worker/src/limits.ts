@@ -8,6 +8,7 @@ import { WAKE_DUE_SQL } from "./wake-status.ts";
 export type LimitCode =
 	| "wakes_per_hour"
 	| "wake_receiver_busy"
+	| "wake_receiver_offline"
 	| "requests_per_minute"
 	| "pairing_requests_waiting"
 	| "pairing_requests_per_hour"
@@ -19,7 +20,7 @@ export type LimitCode =
 
 export interface ReachedLimit {
 	code: LimitCode;
-	/** The limit. Null for `wake_receiver_busy`: the receiver sets it and does not say. */
+	/** The limit. Null for `wake_receiver_busy` (the receiver sets it and does not say) and `wake_receiver_offline`. */
 	max: number | null;
 	/** When there is room again. Null when that depends on the owner, not on time. */
 	resetsAt: string | null;
@@ -69,8 +70,8 @@ export async function reachedLimits(db: SqlDb, s: LimitSettings): Promise<Reache
 	const perVisitor = messageLimits(s.visitors, s.scale);
 	const [budget, wakes, rates, counters, senders, requests, admitted] = await db.batch([
 		db.prepare("SELECT count FROM wake_budget WHERE hour = ?").bind(hour),
-		db.prepare(`SELECT SUM(due < ?1) AS held, SUM(retry AND due > ?2) AS retrying, MIN(CASE WHEN retry AND due > ?2 THEN due END) AS retry_ms
-			FROM (SELECT COALESCE(json_extract(pending_json, '$.attempts'), 0) > 0 AS retry, (${WAKE_DUE_SQL.replace("?", "?3")}) AS due FROM wakes WHERE pending_json IS NOT NULL)`)
+		db.prepare(`SELECT SUM(due < ?1) AS held, SUM(offline) AS offline, MIN(CASE WHEN offline THEN due END) AS offline_ms, SUM(retry AND due > ?2) AS retrying, MIN(CASE WHEN retry AND due > ?2 THEN due END) AS retry_ms
+			FROM (SELECT COALESCE(json_extract(pending_json, '$.attempts'), 0) > 0 AS retry, json_type(pending_json, '$.offline') IS NOT NULL AS offline, (${WAKE_DUE_SQL.replace("?", "?3")}) AS due FROM wakes WHERE pending_json IS NOT NULL)`)
 			.bind((hour + 1) * 3600000, s.now, s.debounceMs),
 		db.prepare("SELECT peer, MAX(minute) AS minute FROM rate WHERE minute > ? AND count > ? GROUP BY peer ORDER BY minute DESC, peer LIMIT ?")
 			.bind(minute - MINUTES_SHOWN, s.requestsPerMinute, PEERS_MAX),
@@ -89,6 +90,9 @@ export async function reachedLimits(db: SqlDb, s: LimitSettings): Promise<Reache
 	}
 	if (s.wakes && Number(held?.retrying ?? 0) > 0) {
 		out.push({ code: "wake_receiver_busy", max: null, resetsAt: iso(Number(held.retry_ms)), waiting: Number(held.retrying) });
+	}
+	if (s.wakes && Number(held?.offline ?? 0) > 0) {
+		out.push({ code: "wake_receiver_offline", max: null, resetsAt: iso(Number(held.offline_ms)), waiting: Number(held.offline) });
 	}
 
 	for (const r of rates?.results ?? []) {

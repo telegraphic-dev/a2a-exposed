@@ -71,13 +71,13 @@ export function isSocketPolicyRefusal(e: unknown): boolean {
 }
 
 /** One pinned socket: the checked IP it dialled, and whether the socket policy refused it. */
-export type SocketAttempt = { ip: string; refused: boolean; settled?: Promise<void> };
+export type SocketAttempt = { ip: string; refused: boolean; opened?: boolean; close?: () => void; settled?: Promise<void> };
 
 /** Record a socket (or the error `connect` threw) on `attempt`. */
 export function noteSocket(attempt: SocketAttempt, socket: { opened?: Promise<unknown> } | undefined, thrown?: unknown): void {
 	if (thrown !== undefined && isSocketPolicyRefusal(thrown)) attempt.refused = true;
 	const opened = socket?.opened;
-	if (opened) attempt.settled = opened.then(() => {}, (e) => { if (isSocketPolicyRefusal(e)) attempt.refused = true; });
+	if (opened) attempt.settled = opened.then(() => { attempt.opened = true; }, (e) => { if (isSocketPolicyRefusal(e)) attempt.refused = true; });
 }
 
 /** `connect`, recording each attempt. */
@@ -88,6 +88,7 @@ function watchConnect(connect: WakeConnect, attempts: SocketAttempt[]): WakeConn
 		try {
 			const socket = connect(address, options);
 			noteSocket(attempt, socket);
+			attempt.close = () => { void Promise.resolve(socket.close?.()).catch(() => {}); };
 			return socket;
 		} catch (e) {
 			noteSocket(attempt, undefined, e);
@@ -247,6 +248,12 @@ export async function publicWakeProblem(url: string, lookup: AddressLookup = loo
 	return "refused" in checked ? checked.refused : "";
 }
 
+const connections = new WeakMap<object, boolean>();
+/** For an error fetchCheckedWake threw: whether the receiver could have got the request. Null when that is not known. */
+export const wakeConnection = (error: unknown): boolean | null => (error && typeof error === "object" ? connections.get(error) ?? null : null);
+/** The platform refuses to dial this address, and no later attempt changes that. */
+export const wakeAddressRefused = isSocketPolicyRefusal;
+
 /** Every public address from one lookup. The socket uses the first. The TLS name is the URL host. */
 async function checkedWakeAddresses(url: string, lookup: AddressLookup): Promise<{ hostname: string; ips: string[] } | { refused: string }> {
 	let parsed: URL;
@@ -311,16 +318,24 @@ async function deliverPinned(
 		keepAlive: false,
 		timeouts: { totalMs: Math.max(1, timeoutMs) },
 	});
-	const onAbort = () => { void client.close().catch(() => {}); };
+	// The client waits for a socket that never opens (a machine that is off drops the packets), so the caller's
+	// deadline ends the wait here.
+	let onAbort = () => {};
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => { void client.close().catch(() => {}); reject(init.signal!.reason); };
+	});
+	aborted.catch(() => {});
 	init.signal?.addEventListener("abort", onAbort, { once: true });
 	try {
-		const res = await client.fetch(url, {
+		const sent = client.fetch(url, {
 			method: init.method,
 			headers: init.headers,
 			body: init.body,
 			redirect: "manual",
 			signal: init.signal ?? undefined,
 		});
+		sent.catch(() => {});
+		const res = await Promise.race([sent, aborted]);
 		init.signal?.throwIfAborted();
 		return await responseForCaller(res);
 	} catch (e) {
@@ -329,7 +344,8 @@ async function deliverPinned(
 		throw e;
 	} finally {
 		init.signal?.removeEventListener("abort", onAbort);
-		await client.close().catch(() => {});
+		const closed = client.close().catch(() => {});
+		if (!init.signal?.aborted) await closed;
 	}
 }
 
@@ -530,6 +546,9 @@ export async function fetchCheckedWake(
 			try {
 				res = await deliverPinned(current, nextInit, target, watchConnect(deps.connect ?? wakeNet.connect ?? await runtimeConnect(), attempts), left);
 			} catch (e) {
+				// A failed TLS handshake sent no request either.
+				if (e && typeof e === "object") connections.set(e, attempts.some((a) => a.opened) && !(e instanceof Error && e.message === "TLS Handshake Failed."));
+				for (const a of attempts) if (!a.opened) a.close?.();
 				if (init.signal?.aborted || !(deps.relay || deps.edge)) throw e;
 				remainingMs();
 				if (deps.relay) {
