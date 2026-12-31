@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import worker, { nextCronAt } from "../src/index.ts";
 import { nextOffline, outageOfError, outageOfResponse, OFFLINE_RETRY_MS } from "../src/wake-offline.ts";
 import { fetchCheckedWake, wakeConnection } from "../src/wake-target.ts";
+import { EgressRelayError } from "../src/egress-relay.ts";
 import { resolveTenant } from "../src/tenancy.ts";
 import { d1 } from "./d1.ts";
 
@@ -144,6 +145,71 @@ test("an unconfirmed wake is repeated three times at most, and never for a task 
 	}
 });
 
+test("a receiver that times out and answers 503 in turns uses up both counts", async (t) => {
+	const s = setup(t);
+	const send = await s.pair("ada");
+	let n = 0;
+	s.state.answer = () => (n++ % 2 ? new Response("", { status: 503 }) : timeout());
+	await send("c1");
+	for (let i = 0; i < 12; i++) { s.pass(61 * MIN); await s.tick(); }
+	assert.equal(s.state.sent.length, 7);
+	assert.equal(s.state.sent.some((b) => "carried" in b || "chargedHour" in b), false);
+	assert.equal((await s.row("c1")).pending, null);
+	// Outages between the timeouts do not allow more of them.
+	n = 0;
+	s.state.sent.length = 0;
+	s.state.answer = () => (n++ % 2 ? down() : timeout());
+	await send("c2");
+	for (let i = 0; i < 12; i++) { s.pass(20 * MIN); await s.tick(); }
+	assert.equal(s.state.sent.length, 7);
+});
+
+test("a task read while its wake was in flight is not sent again, and an unread one is", async (t) => {
+	const s = setup(t);
+	const send = await s.pair("ada");
+	let release = () => {};
+	const hold = () => { let end = () => {}; const gate = new Promise<void>((r) => { end = r; }); release = end; return gate; };
+	const orig = globalThis.fetch;
+	const slow = (gate: Promise<void>) => { globalThis.fetch = (async (_u: any, init: any) => { s.state.sent.push(JSON.parse(init.body)); await gate; return timeout(); }) as any; };
+	slow(hold());
+	const first = (await send("c1")).result.id;
+	await s.call("GET", "/owner/inbox");
+	release();
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal((await s.row("c1")).pending, null);
+	globalThis.fetch = orig;
+	// A message that arrives after the read keeps its own wake, without the task already read.
+	s.pass(2 * MIN);
+	slow(hold());
+	await send("c1");
+	await s.call("GET", "/owner/inbox");
+	const third = (await send("c1")).result.id;
+	release();
+	await new Promise((r) => setTimeout(r, 300));
+	globalThis.fetch = orig;
+	const waiting = (await s.row("c1")).pending;
+	assert.deepEqual(waiting?.taskIds ?? s.state.sent.at(-1).taskIds, [third]);
+	assert.notEqual(first, third);
+	// An earlier read says nothing about a later request.
+	s.pass(5 * MIN);
+	s.state.answer = timeout;
+	const fourth = (await send("c2")).result.id;
+	assert.deepEqual((await s.row("c2")).pending.taskIds, [fourth]);
+	assert.equal(((await s.env.DB.prepare("SELECT COUNT(*) AS n FROM settings WHERE key GLOB 'wake_seen:*'").first()) as any).n <= 1, true);
+});
+
+test("a failed wake gives back the hour that it used", async (t) => {
+	const s = setup(t, { WAKE_MAX_PER_HOUR: "5" });
+	const send = await s.pair("ada");
+	const hour = () => Math.floor(Date.now() / 3600_000);
+	const start = hour();
+	s.state.answer = () => { s.pass(3600_000); s.env.DB.db?.prepare("INSERT INTO wake_budget (hour, count) VALUES (?, 1)").run(hour()); return down(); };
+	await send("c1");
+	if (!s.env.DB.db) return t.skip("needs direct SQLite access");
+	const rows = (await s.env.DB.prepare("SELECT hour, count FROM wake_budget ORDER BY hour").all()).results.map((r: any) => ({ ...r }));
+	assert.deepEqual(rows, [{ hour: start, count: 0 }, { hour: start + 1, count: 1 }]);
+});
+
 test("a wake that never arrived does not use up the hourly cap", async (t) => {
 	const s = setup(t, { WAKE_MAX_PER_HOUR: "2" });
 	const send = await s.pair("ada");
@@ -175,7 +241,9 @@ test("outages are told apart from refusals", () => {
 	assert.equal(outageOfError("generic", slow, false), "offline");
 	assert.equal(outageOfError("generic", slow, true), "unsure");
 	assert.equal(outageOfError("generic", slow, null), "unsure");
-	assert.equal(outageOfError("generic", new TypeError("fetch failed"), null), "offline");
+	assert.equal(outageOfError("generic", new TypeError("fetch failed"), null), "unsure", "the answer may be what was lost");
+	assert.equal(outageOfError("generic", new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }), null), "offline");
+	assert.equal(outageOfError("generic", new EgressRelayError("unreachable"), null), "unsure");
 	assert.equal(outageOfError("grok-bot", slow, false), null);
 });
 

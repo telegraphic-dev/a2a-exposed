@@ -121,7 +121,7 @@ Messages always wait in the inbox. What happens to the wake depends on how it tr
 - **Webhook to your own machine**, directly or through a tunnel: a wake that cannot reach it stays pending and is sent again until the machine is back, for up to 24 hours. The first retry comes after one minute, and the wait grows to 15 minutes. A new message tries at once, and one wake that gets through releases the others. Reading the inbox clears the pending wake.
 - **`claude-code` and `grok-bot`:** these run in the vendor's cloud, so your machine does not matter. Failed fires are not repeated this way, because each one can start a new session.
 
-This covers connection failures, HTTP 502, 521, 522, 523 and 530, and ngrok's offline answers. After a timeout, 504 or 524 the agent may already have the wake, so it is repeated at most three times, and never for a task that is already answered. Other answers, such as 401, 404 and 500, are not retried. Pairing requests are not retried either: their code lasts 60 minutes, and they stay in `pair list`.
+This covers connection failures, HTTP 502, 521, 522, 523 and 530, and ngrok's offline answers. After a timeout, a lost answer, 504 or 524 the agent may already have the wake, so it is repeated at most three times, and never for a task that the agent already read or answered. Other answers, such as 401, 404 and 500, are not retried. Pairing requests are not retried either: their code lasts 60 minutes, and they stay in `pair list`.
 
 Retries need the same timer as the catch-up: the hosted alarm, or `--cron` when self-hosted. Without it, a retry goes out with the next request. `wake status` lists these wakes with the reason `offline`.
 

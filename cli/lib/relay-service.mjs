@@ -119,7 +119,8 @@ function backend(platform) {
 }
 
 const dataDir = () => path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "a2a-exposed", "relay-service");
-const serviceName = (url) => PREFIX + new URL(url).host.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/** One name per address: a character that a service name cannot hold becomes `_` and its code, so no two hosts share a name. */
+export const serviceName = (url) => PREFIX + new URL(url).host.replace(/[^a-z0-9.-]/g, (c) => `_${c.charCodeAt(0).toString(16)}`);
 
 /** The npx cache can be cleaned at any time, so a service gets its own copy of this version. */
 function cliPath(cli) {

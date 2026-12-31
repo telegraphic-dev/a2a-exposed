@@ -4,10 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { launchdPlist, systemdUnit } from "../lib/relay-service.mjs";
+import { launchdPlist, serviceName, systemdUnit } from "../lib/relay-service.mjs";
 
 const module = new URL("../lib/relay-service.mjs", import.meta.url).href;
-const URL_ = "wss://agent.example.com/relay/connect", LOCAL = "http://127.0.0.1:18789/hooks/wake", NAME = "a2a-exposed-relay-agent-example-com";
+const URL_ = "wss://agent.example.com/relay/connect", LOCAL = "http://127.0.0.1:18789/hooks/wake", NAME = "a2a-exposed-relay-agent.example.com";
 
 /** HOME with stubs for the service managers and npm. The stubs record their arguments and keep "running" in a file. */
 function machine(t, { linger = "no", session = true, starts = true } = {}) {
@@ -71,6 +71,30 @@ test("launchd: install, list and uninstall", { skip: process.platform === "win32
 	assert.equal(m.call("status", {}, "darwin").data.services[0].running, true);
 	assert.equal(m.call("uninstall", { name: NAME }, "darwin").code, 0);
 	assert.deepEqual(m.call("status", {}, "darwin").data.services, []);
+});
+
+for (const [platform, dir] of [["linux", ".config/systemd/user"], ["darwin", "Library/LaunchAgents"]]) {
+	test(`${platform}: similar addresses get their own service, and one address keeps its own`, { skip: process.platform === "win32" }, (t) => {
+		const m = machine(t), other = "http://127.0.0.1:9000/hooks/wake";
+		const urls = ["wss://agent-test.example.com/relay/connect", "wss://agent.test.example.com/relay/connect"];
+		const install = (url, local) => { const r = m.call("install", { "token-file": m.token, "local-url": local, url }, platform); assert.equal(r.code, 0, r.err); return r.data; };
+		const first = install(urls[0], LOCAL), second = install(urls[1], LOCAL);
+		assert.notEqual(first.installed, second.installed); assert.notEqual(first.file, second.file);
+		assert.equal(path.dirname(first.file), path.join(m.home, dir));
+		assert.equal(install(urls[0], other).file, first.file, "the same address is replaced");
+		const listed = () => m.call("status", {}, platform).data.services.map((s) => [s.name, s.url, s.localUrl]);
+		assert.deepEqual(listed(), [[first.installed, urls[0], other], [second.installed, urls[1], LOCAL]]);
+		assert.equal(m.call("uninstall", { name: first.installed }, platform).code, 0);
+		assert.deepEqual(listed(), [[second.installed, urls[1], LOCAL]]);
+	});
+}
+
+test("a service name never stands for two hosts", () => {
+	const hosts = ["a-b.example.com", "a.b.example.com", "a_b.example.com", "a_2db.example.com", "localhost:87", "localhost_87", "localhost_3a87", "[::1]:87"];
+	const names = hosts.map((host) => serviceName(`wss://${host}/relay/connect`));
+	assert.equal(new Set(names).size, hosts.length);
+	for (const name of names) assert.match(name, /^[a-z0-9._-]+$/);
+	assert.equal(serviceName("wss://Agent.Example.com/relay/connect"), NAME);
 });
 
 test("install fails clearly", { skip: process.platform === "win32" }, (t) => {

@@ -11,7 +11,7 @@ const MAX_WAIT_MS = 15 * 60000;
 /** offline: the receiver did not get the request. unsure: it may have, and no answer came back. */
 export type Outage = "offline" | "unsure";
 
-/** What a pending wake remembers about the outage. `at` is the last attempt, `unsure` the unconfirmed ones in a row. */
+/** What a pending wake remembers about the outage. `at` is the last attempt, `unsure` how many were unconfirmed. */
 export type OfflineState = { since: number; at: number; unsure: number };
 
 /** Gateway, tunnel and edge answers for "nothing is listening there". 504 and 524 come after the request was passed on. */
@@ -28,18 +28,21 @@ export function outageOfResponse(preset: string, response: Response): Outage | n
 	return UNSURE_STATUS.has(response.status) ? "unsure" : null;
 }
 
+/** Errors that come before any request is sent. Every other error can also mean that only the answer was lost. */
+const NOT_CONNECTED = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
 /** `connected`: false when no connection was made, true when one was, null when the transport does not say. */
 export function outageOfError(preset: string, error: unknown, connected: boolean | null): Outage | null {
 	if (CLOUD_PRESETS.has(preset)) return null;
 	if (connected !== null) return connected ? "unsure" : "offline";
-	const name = (error as { name?: unknown } | null)?.name;
-	return name === "TimeoutError" || name === "AbortError" ? "unsure" : "offline";
+	const e = error as { code?: unknown; cause?: { code?: unknown } } | null;
+	return NOT_CONNECTED.has(String(e?.cause?.code ?? e?.code)) ? "offline" : "unsure";
 }
 
 /** The state to store and how long to wait, or null when it is time to give up. The wait grows with the outage. */
 export function nextOffline(prev: OfflineState | undefined, outage: Outage, now: number): { state: OfflineState; waitMs: number } | null {
 	const since = prev?.since ?? now;
-	const unsure = outage === "unsure" ? (prev?.unsure ?? 0) + 1 : 0;
+	const unsure = (prev?.unsure ?? 0) + (outage === "unsure" ? 1 : 0);
 	if (now - since >= OFFLINE_RETRY_MS || unsure > UNSURE_RETRIES) return null;
 	return { state: { since, at: now, unsure }, waitMs: Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, now - since)) };
 }
