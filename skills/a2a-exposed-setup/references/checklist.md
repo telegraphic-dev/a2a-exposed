@@ -38,7 +38,7 @@ Keep a slow cron (`every 6h`) when a webhook or the relay is the fast path. Pres
 
 ## Create the hosted address
 
-The relay recipes below start here for a new hosted address. Ask the human for the name and the handling mode (`autonomous`, `review-all` or `escalate`), then create it. `SITE` is the site the human named, or `stringphone.app`. Use the site the human named even when these pages do not list it, and pass it on both commands: without `--control-url` the CLI signs in to https://a2a.exposed.
+The relay recipes below start here for a new hosted address. Ask the human for the name and the handling mode (`autonomous`, `review-all` or `escalate`), then create it. `SITE` is the site the human named, or `stringphone.app`. Use the site the human named even when these pages do not list it, and pass it on both commands: without `--control-url` the CLI signs in to https://stringphone.app.
 
 ```bash
 npx -y a2a-exposed@latest hosted capabilities --control-url https://SITE --json
