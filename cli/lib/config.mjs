@@ -120,15 +120,34 @@ export function saveConfig(updates) {
 	cache = cur;
 }
 
-/** Unfinished hosted setup approval. It holds the device code, so it is private like config.env and never printed. */
-const PENDING_LOGIN_FILE = path.join(CONFIG_DIR, "hosted-login.json");
-export function loadPendingLogin() {
-	try { return JSON.parse(fs.readFileSync(PENDING_LOGIN_FILE, "utf8")) || null; } catch { return null; }
+/**
+ * Unfinished hosted setup approvals, one file for each origin, scope and machine, so that a second
+ * login never discards the first one. A file holds the device code, so it is private like config.env
+ * and never printed.
+ */
+const PENDING_LOGIN_NAME = /^hosted-login-[a-f0-9]{32}\.json$/;
+export function pendingLoginFile({ origin, scope, machine }) {
+	const id = crypto.createHash("sha256").update(JSON.stringify([origin, scope, machine])).digest("hex").slice(0, 32);
+	return path.join(CONFIG_DIR, `hosted-login-${id}.json`);
 }
 
-export function savePendingLogin(pending) {
-	if (pending) writePrivate(PENDING_LOGIN_FILE, JSON.stringify(pending) + "\n");
-	else fs.rmSync(PENDING_LOGIN_FILE, { force: true });
+function readPendingLogin(file) {
+	try { return JSON.parse(fs.readFileSync(file, "utf8")) || null; } catch { return null; }
+}
+
+export const loadPendingLogin = (request) => readPendingLogin(pendingLoginFile(request));
+
+/** Save or (null) remove the approval of this request. Expired approvals of other requests are removed too. */
+export function savePendingLogin(request, pending) {
+	const file = pendingLoginFile(request);
+	if (pending) writePrivate(file, JSON.stringify(pending) + "\n");
+	else fs.rmSync(file, { force: true });
+	let names = [];
+	try { names = fs.readdirSync(CONFIG_DIR); } catch { /* no directory yet */ }
+	for (const name of names) {
+		const other = path.join(CONFIG_DIR, name);
+		if (PENDING_LOGIN_NAME.test(name) && other !== file && readPendingLogin(other)?.expires_ms <= Date.now()) fs.rmSync(other, { force: true });
+	}
 }
 
 export function loadPeers() {

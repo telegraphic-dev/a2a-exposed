@@ -5,12 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseEnv } from "../lib/config.mjs";
+import { parseEnv, pendingLoginFile } from "../lib/config.mjs";
 import { setupSession } from "../lib/hosted.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const grant = "a2asg_" + "a".repeat(64), owner = "a2aot_" + "x".repeat(43);
 const capabilities = { scopes: ["agents:create", "agents:owner-token", "wake:write", "wake:test"], wake: { presets: ["generic", "hermes"], secure_link_create: false } };
+
+const pendingFile = (f, scope, machine) => path.join(f.dir, "config", path.basename(pendingLoginFile({ origin: "https://control.example", scope, machine })));
 
 test("hosted prepare capacity errors report the wait without retrying or writing a reference", () => {
 	const f = fixture(); f.save("HOSTED_AGENT_NAME=sample-agent\n");
@@ -155,7 +157,7 @@ test("a stopped scoped login collects its approval when the same command runs ag
 	const code = (device, user) => ({ status: 200, body: { device_code: device, user_code: user, verification_uri_complete: `https://control.example/app/device?user_code=${user}`, expires_in: 600, interval: 1 } });
 	const login = (extra = [], machine = "workstation") => ["login", "--control-url", "https://control.example", "--machine", machine, "--scopes", "agents:create wake:write", "--json", ...extra];
 	const pending = { "https://control.example/api/auth/device/token": { status: 400, body: { error: "authorization_pending" } } };
-	const file = path.join(f.dir, "config", "hosted-login.json"), log = path.join(f.dir, "log");
+	const file = pendingFile(f, "agents:create wake:write", "workstation"), laptop = pendingFile(f, "agents:create wake:write", "laptop"), log = path.join(f.dir, "log");
 	const starts = () => fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse).filter((c) => c.url.endsWith("/device/code")).length;
 	const run = (args, replies) => f.run(args, replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log });
 	try {
@@ -179,7 +181,39 @@ test("a stopped scoped login collects its approval when the same command runs ag
 		assert.equal(JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").at(-1)).url, "https://control.example/api/auth/device/token");
 		assert.equal(JSON.parse(JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").at(-1)).body).device_code, "private-two");
 		assert.equal(parseEnv(fs.readFileSync(f.config, "utf8")).HOSTED_SETUP_TOKEN, grant);
-		assert.equal(fs.existsSync(file), false);
+		assert.equal(fs.existsSync(laptop), false); assert.equal(fs.existsSync(file), true);
+	} finally { f.clean(); }
+});
+
+test("a second hosted login keeps the first pending approval", () => {
+	const f = fixture(), log = path.join(f.dir, "log"), url = "https://control.example/api/auth/device/";
+	const start = (device, user) => ({ [url + "code"]: { status: 200, body: { device_code: device, user_code: user, verification_uri_complete: `https://control.example/app/device?user_code=${user}`, expires_in: 600, interval: 1 } } });
+	const pending = { [url + "token"]: { status: 400, body: { error: "authorization_pending" } } };
+	const run = (machine, scopes, replies) => {
+		fs.writeFileSync(log, "");
+		const r = f.run(["login", "--control-url", "https://control.example", "--machine", machine, "--scopes", scopes, "--no-wait", "--json"], replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log });
+		assert.equal(r.status, 0, r.stderr + r.stdout);
+		const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+		return { out: JSON.parse(r.stdout), starts: calls.filter(c => c.url === url + "code").length, codes: calls.filter(c => c.url === url + "token").map(c => JSON.parse(c.body).device_code) };
+	};
+	try {
+		const requests = [["workstation", "wake:write", "private-one", "ABCD2345"], ["laptop", "wake:write", "private-two", "WXYZ6789"], ["workstation", "agents:create", "private-three", "MNPQ2345"]];
+		for (const [machine, scopes, device, user] of requests) assert.equal(run(machine, scopes, start(device, user)).out.user_code, user);
+		// Every request still shows and polls its own code.
+		for (const [machine, scopes, device, user] of requests) {
+			const r = run(machine, scopes, { ...pending, ...start("private-wrong", "BBBB2222") });
+			assert.equal(r.out.user_code, user); assert.equal(r.starts, 0); assert.deepEqual(r.codes, [device]);
+		}
+		// Approving the first one collects it and leaves the others.
+		const done = run("workstation", "wake:write", { [url + "token"]: { status: 200, body: { access_token: grant, scope: "wake:write" } } });
+		assert.equal(done.out.code, "approved"); assert.equal(done.starts, 0); assert.deepEqual(done.codes, ["private-one"]);
+		assert.equal(fs.existsSync(pendingFile(f, "wake:write", "workstation")), false);
+		const second = pendingFile(f, "wake:write", "laptop"), third = pendingFile(f, "agents:create", "workstation");
+		for (const file of [second, third]) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+		// An expired approval of another request is cleaned up; an unexpired one stays.
+		fs.writeFileSync(second, JSON.stringify({ ...JSON.parse(fs.readFileSync(second, "utf8")), expires_ms: Date.now() - 1 }));
+		run("server", "wake:write", start("private-four", "RSTV2345"));
+		assert.equal(fs.existsSync(second), false); assert.equal(fs.existsSync(third), true);
 	} finally { f.clean(); }
 });
 
@@ -192,7 +226,7 @@ test("account sign-in refuses --no-wait instead of waiting", () => {
 });
 
 test("a denied, used or locally expired saved code is dropped", () => {
-	const f = fixture(), file = path.join(f.dir, "config", "hosted-login.json"), log = path.join(f.dir, "log");
+	const f = fixture(), file = pendingFile(f, "wake:write", "workstation"), log = path.join(f.dir, "log");
 	const args = ["login", "--control-url", "https://control.example", "--machine", "workstation", "--scopes", "wake:write", "--no-wait", "--json"];
 	const saved = { origin: "https://control.example", scope: "wake:write", machine: "workstation", device_code: "private-old", user_code: "ABCD2345", verification_uri_complete: "https://control.example/app/device?user_code=ABCD2345", interval: 1, expires_ms: Date.now() + 60_000 };
 	const fresh = { "https://control.example/api/auth/device/code": { status: 200, body: { device_code: "private-new", user_code: "WXYZ6789", verification_uri_complete: "https://control.example/app/device?user_code=WXYZ6789", expires_in: 600, interval: 1 } } };
