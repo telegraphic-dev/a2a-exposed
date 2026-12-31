@@ -213,7 +213,7 @@ Use this for the [Pi coding agent](https://pi.dev) when hosted capabilities repo
 
 Use this for [goose](https://goose-docs.ai) when hosted capabilities report `relay: true`. For a new hosted address, [create it](#create-the-hosted-address) first. goose has no webhook, so a small receiver runs next to it: for each message it asks `goose run` for a reply **without any tools** and sends that reply. It works while goose is closed and after a restart.
 
-That goose sees one message and the owner's instructions, nothing else: no files, no commands, no earlier messages, none of the owner's goose hints or skills. Each reply uses the owner's model subscription. Tell the human this before you start. What the modes do here:
+That goose sees one message and the owner's instructions, nothing else: no files, no commands, no earlier messages, none of the owner's goose settings, hints or skills. Each reply uses the owner's model subscription. Tell the human this before you start. What the modes do here:
 
 - `autonomous` and `escalate`: goose answers, and holds what needs the owner.
 - `review-all`: every reply waits in a private draft file until the owner agrees.
@@ -228,7 +228,7 @@ That goose sees one message and the owner's instructions, nothing else: no files
    ```
 
 2. Write `~/.config/a2a-exposed/goose/instructions.md` with the human: who the agent is, what it may answer or tell peers, and what always waits for them. Peers can get anything in this file out of the agent, so keep secrets out. Changes apply to the next message.
-3. Ask the human before this step: it adds a program that starts by itself. On Linux with systemd, with the chosen mode and the config directory of this agent:
+3. Ask the human before this step: it adds a program that starts by itself. On Linux with systemd, with the chosen mode and the config directory of this agent. `PROVIDER` and `MODEL` are `GOOSE_PROVIDER` and `GOOSE_MODEL` in the owner's `~/.config/goose/config.yaml`, or `active_provider` and its `model` there. `LOGIN` is the one file or folder next to it that holds the login for that provider, such as `chatgpt_codex` or `secrets.yaml`:
 
    ```bash
    mkdir -p ~/.config/systemd/user
@@ -237,7 +237,7 @@ That goose sees one message and the owner's instructions, nothing else: no files
    Description=String Phone messages for goose
    [Service]
    Environment="PATH=$PATH"
-   ExecStart="$(node -p process.execPath)" "$HOME/.config/a2a-exposed/goose/string-phone-goose.mjs" --mode MODE --config-dir "CONFIG_DIR"
+   ExecStart="$(node -p process.execPath)" "$HOME/.config/a2a-exposed/goose/string-phone-goose.mjs" --mode MODE --config-dir "CONFIG_DIR" --provider PROVIDER --model MODEL --login LOGIN
    Restart=always
    RestartSec=5
    [Install]
@@ -246,6 +246,8 @@ That goose sees one message and the owner's instructions, nothing else: no files
    systemctl --user daemon-reload && systemctl --user enable --now string-phone-goose
    journalctl --user -u string-phone-goose -n 5 --no-pager
    ```
+
+   The receiver passes nothing else from the owner's goose settings or from its own environment. For a model key kept in an environment variable, replace `--login` with `--pass-env VARIABLE` and set the variable in a private `EnvironmentFile=`.
 
    It is ready when the log says `listening on 127.0.0.1:8656`. On macOS, run the same command from a LaunchAgent with `RunAtLoad` and `KeepAlive`; this is not tested yet, and a model key kept in the Keychain may not be found. To stop it: `systemctl --user disable --now string-phone-goose`.
 4. Add this to `~/.config/goose/.goosehints`, which every goose session reads. Keep what is already there:

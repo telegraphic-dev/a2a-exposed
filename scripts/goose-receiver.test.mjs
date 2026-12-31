@@ -10,13 +10,18 @@ const ASSET = new URL("../skills/a2a-exposed-setup/assets/string-phone-goose.mjs
 // Stand-ins for the CLI and goose: they log each call and answer from files in the same directory.
 const NPX = `#!${process.execPath}
 const fs = require("fs"), dir = __dirname + "/", args = process.argv.slice(4), dash = args.indexOf("inbox");
+fs.appendFileSync(dir + "cli-env.log", JSON.stringify(process.env) + "\\n");
 const input = args.includes("--stdin") ? fs.readFileSync(0, "utf8") : "";
 fs.appendFileSync(dir + "cli.log", JSON.stringify({ args, input, sealed: process.env.A2A_SEALED_ENABLED }) + "\\n");
 if (dash >= 0) {
 	const rows = JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8"));
 	console.log(JSON.stringify(rows));
+	fs.writeFileSync(dir + "inbox.json", JSON.stringify(rows.filter((r) => r.kind !== "outbound"))); // listed only once
 	console.error(JSON.stringify({ requests: [{ userCode: "ABCD-1234", clientName: "new-peer", verificationUriComplete: "https://example.com/pair?code=ABCD-1234" }] }));
 	if (rows.some((r) => r.locallyOpened === false)) process.exitCode = 1;
+} else if (args.includes("show")) {
+	const { state, updated } = JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).find((r) => r.taskId === args[args.indexOf("show") + 1]);
+	console.log(JSON.stringify({ status: { state, timestamp: updated } }));
 } else {
 	const task = args[args.indexOf("reply") + 1], state = args[args.indexOf("--state") + 1];
 	fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).filter((r) => r.taskId !== task)));
@@ -25,9 +30,9 @@ if (dash >= 0) {
 `;
 const GOOSE = `#!${process.execPath}
 const fs = require("fs"), dir = __dirname + "/", input = JSON.parse(fs.readFileSync(0, "utf8"));
-fs.appendFileSync(dir + "goose.log", JSON.stringify({ args: process.argv.slice(2), input, mode: process.env.GOOSE_MODE, hints: process.env.CONTEXT_FILE_NAMES, cwd: fs.readdirSync("."), config: fs.readdirSync(process.env.GOOSE_PATH_ROOT + "/config"), home: process.env.HOME === process.env.GOOSE_PATH_ROOT && fs.readdirSync(process.env.HOME) }) + "\\n");
+fs.appendFileSync(dir + "goose.log", JSON.stringify({ args: process.argv.slice(2), input, env: process.env, cwd: fs.readdirSync("."), config: fs.readdirSync(process.env.GOOSE_PATH_ROOT + "/config"), home: process.env.HOME === process.env.GOOSE_PATH_ROOT && fs.readdirSync(process.env.HOME) }) + "\\n");
 if (input.untrustedMessage === "break") process.exit(1);
-if (input.untrustedMessage === "first") fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).map((r) => r.text === "first" ? { ...r, text: "second", updated: 2 } : r)));
+if (input.untrustedMessage === "first") fs.writeFileSync(dir + "inbox.json", JSON.stringify(JSON.parse(fs.readFileSync(dir + "inbox.json", "utf8")).map((r) => r.text === "first" ? { ...r, text: "second", updated: 2 } : r).concat({ taskId: "t9", from: "peer", text: "late", kind: "outbound", updated: 1 })));
 if (input.untrustedMessage === "use a tool") { console.error("Error: Tool approval required in non-interactive mode"); process.exit(1); }
 const text = input.untrustedMessage === "pay" ? "OWNER_REVIEW" : "answer to " + input.untrustedMessage;
 console.log(JSON.stringify({ messages: [{ role: "user", content: [{ type: "text", text: "QUESTION" }] }, { role: "assistant", content: [{ type: "text", text }] }], metadata: { status: "completed" } }));
@@ -44,7 +49,7 @@ function setup(t) {
 	fs.writeFileSync(path.join(dir, "instructions.md"), "You are example-agent.");
 	const own = path.join(dir, "xdg", "goose");
 	fs.mkdirSync(path.join(own, "skills", "private"), { recursive: true });
-	for (const name of ["config.yaml", ".goosehints"]) fs.writeFileSync(path.join(own, name), "x");
+	for (const name of ["config.yaml", ".goosehints", "tokens"]) fs.writeFileSync(path.join(own, name), "x");
 	const lines = (name) => { try { return fs.readFileSync(path.join(dir, name), "utf8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; } };
 	return {
 		dir, lines,
@@ -52,7 +57,7 @@ function setup(t) {
 		notices: () => lines("notices.jsonl"),
 		replies: () => lines("bin/cli.log").filter((c) => c.args.includes("reply")),
 		start: async (...args) => {
-			const child = spawn(process.execPath, [path.join(dir, "receiver.mjs"), "--config-dir", "/plain", "--retry-seconds", "0.05", ...args], { env: { ...process.env, PATH: bin, GOOSE_PATH_ROOT: "", XDG_CONFIG_HOME: path.join(dir, "xdg") }, stdio: ["ignore", "pipe", "pipe"] });
+			const child = spawn(process.execPath, [path.join(dir, "receiver.mjs"), "--config-dir", "/plain", "--provider", "example", "--model", "example-model", "--login", "tokens", "--pass-env", "EXAMPLE_API_KEY", "--retry-seconds", "0.05", ...args], { env: { ...process.env, ...STRAY, PATH: bin, EXAMPLE_API_KEY: "model-key", GOOSE_PATH_ROOT: "", XDG_CONFIG_HOME: path.join(dir, "xdg") }, stdio: ["ignore", "pipe", "pipe"] });
 			const exited = new Promise((r) => child.on("exit", r));
 			t.after(() => child.kill());
 			await Promise.race([new Promise((r) => child.stdout.once("data", r)), exited]);
@@ -60,6 +65,8 @@ function setup(t) {
 		},
 	};
 }
+// Settings of the owner's own goose and of another inbox. None may reach a child.
+const STRAY = { GOOSE_SYSTEM_PROMPT_FILE_PATH: "/other/prompt.md", GOOSE_PROVIDER: "other", A2A_BASE_URL: "https://other.example.com", A2A_OWNER_TOKEN: "other-inbox", A2A_CONFIG_DIR: "/other", UNRELATED_SECRET: "x" };
 const until = async (check) => { for (let i = 0; i < 250 && !check(); i++) await new Promise((r) => setTimeout(r, 40)); assert.ok(check()); };
 const row = (taskId, text, extra) => ({ taskId, from: "peer", text, state: "submitted", updated: 1, ...extra });
 const post = (token, method = "POST") => fetch(URL_, { method, headers: { authorization: `Bearer ${token}` }, ...(method === "POST" ? { body: "BODY TEXT" } : {}) }).then((r) => r.status);
@@ -91,9 +98,16 @@ test("the goose receiver answers waiting messages without tools and tells the ow
 	assert.deepEqual(replies.t6, { args: ["--config-dir", "/sealed", "reply", "t6", "--sealed", "--from", "peer", "--request-message", "m6", "--stdin", "--json"], input: "answer to secret", sealed: "1" });
 	for (const call of s.lines("bin/goose.log")) {
 		assert.ok(["--no-session", "--no-profile"].every((flag) => call.args.includes(flag)));
-		assert.deepEqual([call.mode, call.hints, call.cwd], ["approve", "[]", []]);
-		assert.deepEqual([call.config, call.home], [["config.yaml"], ["config"]], "goose gets the owner's settings, not the hints or skills");
+		assert.deepEqual([call.env.GOOSE_MODE, call.env.CONTEXT_FILE_NAMES, call.cwd], ["approve", "[]", []]);
+		assert.deepEqual([call.env.GOOSE_PROVIDER, call.env.GOOSE_MODEL, call.env.EXAMPLE_API_KEY], ["example", "example-model", "model-key"]);
+		for (const name of ["GOOSE_SYSTEM_PROMPT_FILE_PATH", "A2A_BASE_URL", "A2A_OWNER_TOKEN", "A2A_CONFIG_DIR", "UNRELATED_SECRET"]) assert.ok(!(name in call.env), name);
+		assert.deepEqual([call.config, call.home], [["tokens"], ["config"]], "goose gets the named login, not the owner's settings, hints or skills");
 		assert.ok(!call.args.join(" ").includes(call.input.untrustedMessage), "peer text is input, never an instruction or argument");
+	}
+
+	for (const env of s.lines("bin/cli-env.log")) {
+		assert.equal(env.A2A_CONFIG_DIR, env.A2A_SEALED_ENABLED === "1" ? "/sealed" : "/plain");
+		for (const name of ["A2A_BASE_URL", "A2A_OWNER_TOKEN", "EXAMPLE_API_KEY", "UNRELATED_SECRET"]) assert.ok(!(name in env), name);
 	}
 
 	assert.equal(await post("x".repeat(64)), 401);
@@ -133,5 +147,6 @@ test("a message goose cannot open blocks nobody, and a follow-up during a draft 
 	await s.start("--mode", "autonomous");
 	await until(() => s.notices().some((n) => n.task === "t2"));
 	assert.deepEqual(s.replies().map((r) => [r.args[3], r.input]), [["t2", "answer to second"]]);
+	assert.equal(s.notices().find((n) => n.task === "t9")?.outcome, "a peer answered a message you sent", "an answer that came during the draft is noted");
 	assert.match(s.notices().find((n) => n.task === "t1").outcome, /nothing was sent/);
 });
