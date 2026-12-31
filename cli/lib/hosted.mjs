@@ -125,7 +125,9 @@ export async function login(o = {}) {
 	const result = await deviceLogin({
 		controlUrl: origin, scope: request.scope, machine: request.machine, wait: !o["no-wait"],
 		pending: { load: () => C.loadPendingLogin(request), save: pending => C.savePendingLogin(request, pending) }, save: updates => C.saveConfig(updates),
-	}).catch(error => fail("login_failed", error instanceof CliError ? error.message : "Sign-in did not finish. Run the same login command again; it continues with the same code."));
+	}).catch(error => fail("login_failed", error instanceof CliError ? error.message : C.loadPendingLogin(request)
+		? "Sign-in did not finish. Run the same login command again; it continues with the same code."
+		: "Sign-in did not finish and its code is not saved. Check that the config directory is writable, then run login again for a new approval."));
 	if (result.pending) return {
 		ok: true, code: "authorization_pending", next: "Show the human the link, the code, the machine and the scopes. After they approve, run the same login command again before the code expires.",
 		control_url: origin, machine: machine.trim(), scopes, user_code: result.userCode, verification_uri_complete: result.verificationUrl, expires_in: result.expiresIn,

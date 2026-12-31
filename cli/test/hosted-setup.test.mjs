@@ -234,6 +234,11 @@ test("a denied, used or locally expired saved code is dropped", () => {
 		assert.equal(JSON.parse(slowed.stdout).user_code, "ABCD2345");
 		const kept = JSON.parse(fs.readFileSync(file, "utf8"));
 		assert.equal(kept.interval, 6); assert.ok(kept.next_poll_ms > Date.now() + 3000);
+		// An approved credential that cannot be saved never promises the same code.
+		fs.mkdirSync(f.config);
+		const unsaved = run(saved, { ...fresh, "https://control.example/api/auth/device/token": { status: 200, body: { access_token: grant, scope: "wake:write" } } });
+		fs.rmdirSync(f.config);
+		assert.equal(unsaved.status, 1); assert.match(unsaved.stdout, /its code is not saved.*config directory is writable/); assert.ok(!(unsaved.stdout + unsaved.stderr).includes(grant));
 		// A tampered link is refused.
 		assert.equal(run({ ...saved, verification_uri_complete: "https://other.example/app/device" }, answer(400, "authorization_pending")).status, 1);
 	} finally { f.clean(); }
