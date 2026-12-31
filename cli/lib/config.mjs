@@ -131,6 +131,15 @@ const readPendingLogin = (file) => { try { return JSON.parse(fs.readFileSync(fil
 
 export const loadPendingLogin = (request) => readPendingLogin(pendingLoginFile(request));
 
+/** Origins that still wait for an approval of this machine and these scopes. */
+export function pendingLoginOrigins({ scope, machine }) {
+	let names = [];
+	try { names = fs.readdirSync(CONFIG_DIR).filter((name) => PENDING_LOGIN.test(name)); } catch { /* no config directory yet */ }
+	const waiting = names.map((name) => readPendingLogin(path.join(CONFIG_DIR, name)))
+		.filter((p) => p?.expires_ms > Date.now() && p.scope === scope && p.machine === machine && typeof p.origin === "string");
+	return [...new Set(waiting.map((p) => p.origin))];
+}
+
 /** Save the approval of one request, or drop it when `pending` is null. Expired ones of other requests are removed. */
 export function savePendingLogin(request, pending) {
 	const file = pendingLoginFile(request);

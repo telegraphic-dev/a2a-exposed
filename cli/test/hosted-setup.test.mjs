@@ -171,6 +171,7 @@ test("a stopped scoped login collects its approval when the same command runs ag
 		assert.equal(shown.verification_uri_complete, "https://control.example/app/device?user_code=ABCD2345");
 		assert.deepEqual(shown.scopes, ["agents:create", "wake:write"]); assert.ok(shown.expires_in > 500 && shown.expires_in <= 600);
 		assert.ok(!(first.stdout + first.stderr).includes("private-one"));
+		assert.ok(shown.next.includes('login --control-url https://control.example --machine workstation --scopes "agents:create wake:write" --no-wait --json'), shown.next);
 		assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 		// Still pending: the same code, not a new one.
 		const again = run(login(["--no-wait"]), { ...pending, "https://control.example/api/auth/device/code": code("private-two", "WXYZ6789") });
@@ -195,6 +196,35 @@ test("a stopped scoped login collects its approval when the same command runs ag
 		const saved = parseEnv(fs.readFileSync(f.config, "utf8"));
 		assert.equal(saved.HOSTED_SETUP_TOKEN, firstGrant); assert.equal(saved.HOSTED_SETUP_MACHINE, "workstation");
 		assert.equal(fs.existsSync(file), false);
+	} finally { f.clean(); }
+});
+
+test("a login repeated without --control-url finishes the one that waits for its approval", () => {
+	const f = fixture(), log = path.join(f.dir, "log"), machine = "workstation", scope = "agents:create wake:write";
+	const args = ["login", "--machine", machine, "--scopes", scope, "--no-wait", "--json"];
+	const save = (origin, extra = {}) => fs.writeFileSync(pendingFile(f, extra.machine || machine, scope, origin), JSON.stringify({ origin, scope, machine, device_code: "private-one", user_code: "ABCD2345", verification_uri_complete: `${origin}/app/device?user_code=ABCD2345`, interval: 1, expires_ms: Date.now() + 60_000, ...extra }), { mode: 0o600 });
+	const replies = {
+		"https://site.example/api/v1/setup/capabilities": { status: 200, body: capabilities }, "https://a2a.exposed/api/v1/setup/capabilities": { status: 200, body: capabilities },
+		"https://site.example/api/auth/device/token": { status: 200, body: { access_token: grant, scope } },
+		"https://a2a.exposed/api/auth/device/code": { status: 200, body: { device_code: "private-new", user_code: "WXYZ6789", verification_uri_complete: "https://a2a.exposed/app/device?user_code=WXYZ6789", expires_in: 600, interval: 1 } },
+		"https://a2a.exposed/api/auth/device/token": { status: 400, body: { error: "authorization_pending" } },
+	};
+	const run = () => { fs.writeFileSync(log, ""); return JSON.parse(f.run(args, replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log }).stdout); };
+	const reset = () => { fs.rmSync(path.join(f.dir, "config"), { recursive: true, force: true }); fs.mkdirSync(path.join(f.dir, "config"), { recursive: true }); };
+	try {
+		reset(); save("https://site.example");
+		const done = run();
+		assert.equal(done.code, "approved"); assert.equal(done.control_url, "https://site.example");
+		// An expired code, another machine or two candidates leave the default service in place.
+		for (const prepare of [
+			() => save("https://site.example", { expires_ms: Date.now() - 1 }),
+			() => save("https://site.example", { machine: "laptop" }),
+			() => { save("https://site.example"); save("https://second.example"); },
+		]) {
+			reset(); prepare();
+			assert.equal(run().control_url, "https://a2a.exposed");
+			assert.ok(!fs.readFileSync(log, "utf8").includes("private-one"));
+		}
 	} finally { f.clean(); }
 });
 
