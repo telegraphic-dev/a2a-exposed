@@ -32,7 +32,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
  const consoleMethods=["log","info","warn","error"] as const,originalConsole=Object.fromEntries(consoleMethods.map(m=>[m,console[m]]));
  for(const m of consoleMethods)console[m]=(...values:any[])=>{logs.push(values.map(v=>typeof v==="string"?v:JSON.stringify(v)).join(" "));(originalConsole[m] as any)(...values);};
  // Pinned peer deliveries (A2A push) are captured instead of opening a socket.
- wakeNet.deliver=async(url:string,init:RequestInit)=>{const body=typeof init.body==="string"?init.body:"";const entry={url,headers:Object.fromEntries(new Headers(init.headers)),body};if(url==="https://events.example.net/messages"){messageEvents.push(entry);workerFetches.push(entry);return new Response("",{status:200});}pushes.push(entry);workerFetches.push(entry);return new Response("",{status:200});};
+ wakeNet.deliver=async(url:string,init:RequestInit)=>{const body=typeof init.body==="string"?init.body:"";const entry={url,headers:Object.fromEntries(new Headers(init.headers)),body};if(url==="https://events.example.net/messages"){messageEvents.push(entry);workerFetches.push(entry);return new Response("",{status:200});}pushes.push(entry);workerFetches.push(entry);const own=/^https:\/\/(alice|bob)\.example\.com\/push$/.exec(url);return own?dispatch(own[1],new Request(url,{method:"POST",headers:entry.headers,body})):new Response("",{status:200});};
  t.after(()=>{globalThis.fetch=originalFetch;wakeNet.deliver=originalDeliver;for(const m of consoleMethods)console[m]=originalConsole[m] as any;});
  for(const name of ["alice","bob"]){
   envs[name]={DB:d1(new URL("../migrations/",import.meta.url)),PUBLIC_URL:`https://${name}.example.com`,OWNER_TOKEN:"dummy-owner",AGENT_NAME:name,A2A_SEALED_ENABLED:"1",WAKE_BUSY_SECONDS:"0",WAKE_DEBOUNCE_SECONDS:"0",WAKE_PRESET:"generic",WAKE_WEBHOOK_URL:"https://hook.example.net/wake",WAKE_WEBHOOK_KEY:"dummy-hook-key",RATE_PER_MIN:"1000",ENABLE_CRON:"1",MESSAGE_EVENT_URL:"https://events.example.net/messages",MESSAGE_EVENT_SECRET:"synthetic-message-feed-key-1234567890"};
@@ -44,7 +44,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
  const owner=(name:string,route:string,method="GET",body?:any)=>dispatch(name,new Request(`https://${name}.example.com${route}`,{method,headers:{authorization:"Bearer dummy-owner","content-type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})}));
  let trackingFailure=false;
  let pollFault: string|null=null;
- let conflictingReply: any=null;
+ let conflictingReply: any=null, hideNotice=false;
  let publishError:{status:number,error:string}|null=null;
  let refuseSend: "encryption_disabled" | "peer_keys_missing" | "sealed_invalid" | "unknown" | "unknown_reason" | null=null;
  const server=http.createServer(async(req,res)=>{try{
@@ -61,6 +61,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   try{result=await dispatch(name,new Request(`https://${name}.example.com${req.url}`,{method:req.method,headers,...(["GET","HEAD"].includes(req.method!)?{}:{body})}));}
   finally{envs[name].A2A_SEALED_ENABLED=originalFlag;if(keyRow)await envs[name].DB.prepare("UPDATE peers SET sealed_requester=? WHERE label=?").bind(keyRow.sealed_requester,keyRow.label).run();}
   let responseBody=await result.text();
+  if(hideNotice)responseBody=responseBody.replace(/,\s*"replyNotice":\s*true/,"");
   if(pollFault&&req.url==="/"&&req.method==="POST"&&["GetTask","tasks/get"].includes(JSON.parse(body).method)){
    const payload=JSON.parse(responseBody);const task=payload.result;
    if(pollFault==="context")task.contextId="forged-context";
@@ -307,16 +308,67 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   assert.equal(refusedPlain.code,1);assert.match(refusedPlain.err,/reply --sealed/);
   const refusedStale=await mcp("bob","reply",{taskId,from:p.peer,requestMessageId:"wrong",text:replySecret});
   assert.equal(refusedStale.isError,true);
+  // The sender's own inbox asked to be told; nothing is announced before the answer is stored.
+  assert.equal(mcpSent.structuredContent.replyNotice,"requested");
+  // Marking the task working reaches the sender as a text-free state change: no wake and no plaintext refusal.
+  const quiet=wakes.length;
+  assert.equal((await owner("bob",`/owner/tasks/${taskId}/working`,"POST",{})).status,200);assert.equal(wakes.length,quiet);
+  const progress=await cli("alice",["inbox","--all","--context",mcpContext,"--json"]);assert.equal(progress.code,0,progress.err+progress.out);
+  const progressRow=JSON.parse(progress.out).find((r:any)=>r.taskId===taskId);assert.equal(progressRow.state,"working");assert.equal(progressRow.text,null);assert.equal(progressRow.encryptedReply,undefined);
+  const progressMcp=await mcp("alice","inbox",{contextId:mcpContext,all:true});assert.ok(!progressMcp.isError,JSON.stringify(progressMcp));assert.equal(progressMcp.structuredContent.rows.find((r:any)=>r.taskId===taskId).eventOnly,true);
+  // Real plaintext in a stored update is still refused, in the CLI and in local MCP.
+  const goodUpdates=(await envs.alice.DB.prepare("SELECT updates_json FROM outbound WHERE task_id=?").bind(taskId).first()).updates_json;
+  await envs.alice.DB.prepare("UPDATE outbound SET updates_json=? WHERE task_id=?").bind(JSON.stringify([{receivedAt:new Date().toISOString(),payload:{kind:"task",id:taskId,contextId:mcpContext,status:{state:"working",message:{role:"agent",parts:[{kind:"text",text:"plaintext-update-fixture"}]}}}}]),taskId).run();
+  const plainUpdate=await cli("alice",["inbox","--all","--context",mcpContext,"--json"]);assert.equal(plainUpdate.code,1);assert.equal(plainUpdate.out.includes("plaintext-update-fixture"),false);
+  assert.equal(JSON.parse(plainUpdate.out).find((r:any)=>r.taskId===taskId).reason,"plaintext_from_pinned_peer");
+  const plainMcp=await mcp("alice","inbox",{contextId:mcpContext,all:true});assert.equal(plainMcp.isError,true);assert.equal(JSON.stringify(plainMcp).includes("plaintext-update-fixture"),false);
+  await envs.alice.DB.prepare("UPDATE outbound SET updates_json=? WHERE task_id=?").bind(goodUpdates,taskId).run();
+  // A registration that lands while the reply (0.3) or a working mark (1.0) is in flight is not lost.
+  const registeredConfigs=(await envs.bob.DB.prepare("SELECT push_configs_json FROM tasks WHERE id=?").bind(taskId).first()).push_configs_json;
+  await envs.bob.DB.prepare("UPDATE tasks SET push_configs_json='[]' WHERE id=?").bind(taskId).run();
+  const bobDb=envs.bob.DB;
+  let landed=false;
+  const land=async()=>{if(!landed){landed=true;await bobDb.prepare("UPDATE tasks SET push_configs_json=? WHERE id=?").bind(registeredConfigs,taskId).run();}};
+  envs.bob.DB=new Proxy(bobDb,{get(target,key){
+   if(key==="batch")return async(statements:any[])=>{if(proto==="1.0")await land();return target.batch(statements);};
+   if(key==="prepare")return(sql:string)=>{const st=target.prepare(sql);if(proto!=="0.3"||!sql.startsWith("UPDATE tasks SET sealed_reply_json"))return st;return{bind:(...args:any[])=>({run:async()=>{await land();return st.bind(...args).run();}})};};
+   const value=(target as any)[key];return typeof value==="function"?value.bind(target):value;
+  }});
+  if(proto==="1.0"){assert.equal((await owner("bob",`/owner/tasks/${taskId}/working`,"POST",{})).status,200);envs.bob.DB=bobDb;assert.ok(landed);}
   const counts=[pushes.length,wakes.length];
   if(proto==="0.3"){
    const stored=await cli("bob",["reply",taskId,"--sealed","--from",p.peer,"--request-message",requestId,"--stdin","--json"],true,replySecret);
-   assert.equal(stored.code,0,stored.err);assert.equal(JSON.parse(stored.out).delivery,"poll-only");
+   assert.equal(stored.code,0,stored.err);assert.equal(JSON.parse(stored.out).delivery,"poll-only");assert.equal(JSON.parse(stored.out).senderNotice,true);
+   envs.bob.DB=bobDb;assert.ok(landed);
   } else {
    const winner = await Promise.all([1,2].map(()=>mcp("bob","reply",{taskId,from:p.peer,requestMessageId:requestId,text:replySecret})));
    assert.equal(winner.filter(x=>!x.isError).length,1);
    assert.equal(winner.find(x=>!x.isError).structuredContent.delivery,"poll-only");
   }
-  assert.deepEqual([pushes.length,wakes.length],counts);
+  // One content-free notice reaches the asking inbox and wakes its agent once, also when two replies race.
+  assert.deepEqual([pushes.length,wakes.length],counts.map(n=>n+1));
+  const noticePush=pushes.at(-1),answerWake=wakes.at(-1);
+  assert.equal(noticePush.url,"https://alice.example.com/push");assert.equal(noticePush.body.includes('"ct"'),false,"the notice carries no ciphertext");
+  assert.match(noticePush.body,/\[encrypted answer\]/);assert.equal(noticePush.body.includes(replySecret),false);
+  const woke=JSON.parse(answerWake.body);assert.equal(woke.kind,"outbound_update");assert.equal(woke.taskId,taskId);
+  assert.match(woke.hint,new RegExp(`poll --to bob ${taskId} --json$`));assert.match(woke.preview,/completed\] \[encrypted answer\]$/);
+  // An authenticated notice cannot smuggle text into the inbox, history or a wake: only its state is used.
+  const forgedPush=await dispatch("alice",new Request("https://alice.example.com/push",{method:"POST",headers:noticePush.headers,body:JSON.stringify({id:taskId,contextId:mcpContext,kind:"task",status:{state:"completed",message:{role:"agent",messageId:"forged",parts:[{kind:"text",text:"forged-notice-text"}]}},artifacts:[{artifactId:"x",parts:[{kind:"text",text:"forged-notice-text"}]}]})}));
+  assert.equal(forgedPush.status,200);assert.equal(wakes.length,counts[1]+1,"a repeated notice does not wake again");
+  for(const table of EXPORT_TABLES)assert.equal(JSON.stringify((await envs.alice.DB.prepare(`SELECT * FROM "${table}"`).all()).results).includes("forged-notice-text"),false,table);
+  assert.equal(JSON.stringify(wakes).includes("forged-notice-text"),false);
+  assert.equal((await dispatch("alice",new Request("https://alice.example.com/push",{method:"POST",headers:{"x-a2a-notification-token":"wrong"},body:noticePush.body}))).status,401);
+  const aliceHistory=await cli("alice",["history",mcpContext,"--json"]);assert.equal(aliceHistory.code,0,aliceHistory.err);
+  assert.ok(JSON.parse(aliceHistory.out).some((r:any)=>r.encryptedReply===true&&r.text===null&&r.next.includes(`poll --to bob ${taskId}`)));
+  const aliceInbox=proto==="0.3"?await cli("alice",["inbox","--context",mcpContext,"--json"]):await mcp("alice","inbox",{contextId:mcpContext});
+  const waiting=(proto==="0.3"?JSON.parse(aliceInbox.out):aliceInbox.structuredContent.rows).find((r:any)=>r.taskId===taskId);
+  assert.ok(proto==="0.3"?aliceInbox.code===0:!aliceInbox.isError,JSON.stringify(aliceInbox));
+  assert.equal(waiting.encryptedReply,true);assert.equal(waiting.text,null);assert.match(waiting.next,new RegExp(`poll --to bob ${taskId} --json`));
+  // Asking after the answer is stored is refused, so the sender knows to poll now.
+  const late=await call({jsonrpc:"2.0",id:"late-"+proto,method:proto==="1.0"?"CreateTaskPushNotificationConfig":"tasks/pushNotificationConfig/set",params:{taskId,pushNotificationConfig:{url:"https://alice.example.com/push",token:"late"}}});
+  assert.match(late.error.message,/already has its encrypted reply/);
+  // The saved ciphertext stays readable after a notice.
+  assert.equal((await cli("alice",["outbound",taskId,"--to","bob","--json"])).code,0);
   const submission=records.findLast(r=>r.path===`/owner/tasks/${taskId}/sealed-reply`)!;
   const submitted=JSON.parse(submission.body);
   assert.equal((await dispatch("bob",new Request(`https://bob.example.com${submission.path}`,{method:"POST",body:submission.body}))).status,401);
@@ -411,7 +463,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   await envs.bob.DB.prepare("UPDATE messages SET message_json=? WHERE seq=?").bind(JSON.stringify(oldCarrier),stored.seq).run();
   const tooOld=await cli("bob",["inbox","--json"]);assert.equal(tooOld.code,1);assert.ok(JSON.parse(tooOld.out).some((x:any)=>x.taskId===sent.taskId&&x.reason==="too_old"));
   await envs.bob.DB.prepare("UPDATE messages SET message_json=? WHERE seq=?").bind(stored.message_json,stored.seq).run();
-  // Encrypted push delivery (#384): the CLI refuses --push and the Worker refuses a push config inside a
+  // Encrypted push delivery (#384): the CLI registers a notice after sending and the Worker refuses a push config inside a
   // sealed send, but an A2A client may register one on its stored sealed task. That push carries ciphertext only.
   {
    const pushSecret="push-private-fixture-"+proto+"-"+crypto.randomUUID();privateTexts.push(pushSecret);
@@ -439,6 +491,24 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
    assert.ok(pushed[0].body.includes(envelope.recipient.ct),"the push carries the sealed envelope");
    assert.equal(pushed[0].body.includes(pushSecret),false,"push body excludes plaintext");
    assert.equal(JSON.stringify((await envs.bob.DB.prepare("SELECT * FROM history WHERE task_id=?").bind(pushTask).all()).results).includes(pushSecret),false,"push history row excludes plaintext");
+   // The owner's wake choice for this pairing also governs the notice: skip stays quiet, batch waits for the next wake.
+   const action=proto==="0.3"?"skip":"batch",policySecret="wake-policy-fixture-"+proto;privateTexts.push(policySecret);
+   assert.equal((await owner("alice","/owner/outbound-peers/bob","PUT",{url:"https://bob.example.com"})).status,200);
+   const pairing=(await (await owner("alice","/owner/outbound-peers")).json()).find((r:any)=>r.alias==="bob");
+   assert.equal((await owner("alice","/owner/wake/peers","PUT",{peerId:pairing.peerId,policy:{inbound:"wake",update:"wake",completed:action,attention:"wake",empty:"skip",ack:"skip"}})).status,200);
+   const chosen=await cli("alice",["send","--to","bob","--text",policySecret,"--json","--proto",proto]);assert.equal(chosen.code,0,chosen.err);
+   const chosenSent=JSON.parse(chosen.out);assert.equal(chosenSent.replyNotice,"requested");
+   const quietWakes=wakes.length;
+   const chosenReply=await cli("bob",["reply",chosenSent.taskId,"--sealed","--from",p.peer,"--request-message",chosenSent.messageId,"--stdin","--json"],true,policySecret);
+   assert.equal(chosenReply.code,0,chosenReply.err);assert.equal(JSON.parse(chosenReply.out).senderNotice,true);
+   assert.equal(wakes.length,quietWakes,`${action} sends no immediate wake`);
+   const batched=(await envs.alice.DB.prepare("SELECT peer_id FROM peer_wake_batch WHERE task_id=?").bind(chosenSent.taskId).all()).results;
+   assert.deepEqual(batched.map((r:any)=>r.peer_id),action==="batch"?[pairing.peerId]:[]);
+   assert.equal((await owner("alice","/owner/outbound-peers/bob","DELETE")).status,200);
+   // An older recipient does not advertise notices: the send still succeeds and says to poll.
+   hideNotice=true;
+   try{const older=await cli("alice",["send","--to","bob","--push","--text","older-recipient-fixture","--json","--proto",proto]);assert.equal(older.code,0,older.err);assert.equal(JSON.parse(older.out).replyNotice,"peer-unsupported");privateTexts.push("older-recipient-fixture");}
+   finally{hideNotice=false;}
    // Marking the task working and the push status are event rows, not messages: history still reads
    // cleanly. The push row's server-written text is withheld; an inbound row with text still refuses.
    const pushedRead=await cli("bob",["history",pushContext,"--json"]);assert.equal(pushedRead.code,0,pushedRead.err);
@@ -578,7 +648,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
  };
  assert.ok(wakes.length>0,"wake webhooks were exercised");
  assert.ok(wakes.some(w=>w.body.includes("[encrypted message]")),"encrypted wakes carry only the fixed preview");
- assert.equal(pushes.length,2,"one encrypted push per protocol");
+ assert.equal(pushes.filter(p=>p.url==="https://alice.example.com/push"&&p.body.includes("[encrypted answer]")).length,4,"one encrypted-answer notice per answered task");assert.equal(pushes.filter(p=>p.url.startsWith("https://push.example.net/")).length,2,"one encrypted push per protocol");
  console.log(`Side-channel evidence: ${wakes.length} wake webhooks, ${pushes.length} push deliveries, ${workerFetches.length-wakes.length-pushes.length} other Worker outbound requests, ${logs.length} log lines, ${cliRuns.length} command runs, ${privateTexts.length} encrypted fixture texts.`);
  scan("wake webhook bodies",JSON.stringify(wakes));scan("push delivery bodies and headers",JSON.stringify(pushes));scan("Worker outbound fetches",JSON.stringify(workerFetches));
  scan("Worker and test logs",logs.join("\n"));scan("fixture request bodies",JSON.stringify(records));
