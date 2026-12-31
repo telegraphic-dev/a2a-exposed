@@ -74,7 +74,7 @@ export function projectRow(row) {
  if (row.locallyOpened === undefined && row.encryptedReply === true && !row.text) { result.text = null; result.encryption = "e2e"; result.eventOnly = true; result.encryptedReply = true; result.next = row.next; }
  else if (opened) { result.text = row.text; result.historical = row.historical === true; }
  // A text-free event row (a state change or a push status with its text withheld) is not a message.
- else if (row.locallyOpened === undefined && typeof row.event === "string" && row.event !== "" && (row.text === null || row.text === undefined || row.text === "")) { result.text = null; result.eventOnly = true; if (row.textWithheld === true) result.textWithheld = true; }
+ else if (row.locallyOpened === undefined && (row.statusOnly === true || (typeof row.event === "string" && row.event !== "")) && (row.text === null || row.text === undefined || row.text === "")) { result.text = null; result.eventOnly = true; if (row.textWithheld === true) result.textWithheld = true; }
  else {
   result.text = row.locallyOpened === false ? row.reason === "plaintext_from_pinned_peer" ? "[unencrypted message refused from pinned peer]" : "[encrypted message]" : "[message content withheld]";
   result.reason = row.locallyOpened === false ? row.reason : "server_readable_content_withheld";

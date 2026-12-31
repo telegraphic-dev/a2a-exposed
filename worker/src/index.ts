@@ -97,11 +97,12 @@ async function loadTask(ctx: TenantContext, id: string, checkOwner?: (source: un
 	};
 }
 
+/** Saves state, never the push configs of a stored task: a peer can register one between this task's read and save. */
 function saveTaskStmt(ctx: TenantContext, t: Json) {
 	return ctx.DB.prepare(
 		`INSERT INTO tasks (id, context_id, peer, state, protocol, created_at, updated_at, status_json, artifacts_json, metadata_json, push_configs_json)
 		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-		 ON CONFLICT(id) DO UPDATE SET state=?4, updated_at=?7, status_json=?8, artifacts_json=?9, metadata_json=?10, push_configs_json=?11
+		 ON CONFLICT(id) DO UPDATE SET state=?4, updated_at=?7, status_json=?8, artifacts_json=?9, metadata_json=?10
    WHERE tasks.sealed_reply_json IS NULL`,
 	).bind(t.id, t.contextId, t._peer, t.status.state, t._protocol, t._createdAt, A.nowIso(), JSON.stringify(t.status),
 		JSON.stringify(t.artifacts || []), t.metadata ? JSON.stringify(t.metadata) : null, JSON.stringify(t._push || []));
@@ -1423,6 +1424,14 @@ const rpcCancel: Rpc = async (p, label, version, ctx) => {
 	return A.publicTask(t, version);
 };
 
+/** Only the configs: an encrypted sender registers right after sending, while the recipient may already be marking
+ *  the task working. Saving the whole task here would put back the state read earlier. */
+async function savePushConfigs(ctx: TenantContext, t: Json): Promise<void> {
+	const saved = await ctx.DB.prepare("UPDATE tasks SET push_configs_json=?, updated_at=? WHERE id=? AND sealed_reply_json IS NULL")
+		.bind(JSON.stringify(t._push), A.nowIso(), t.id).run();
+	if (!changed(saved)) throw new RpcError(-32602, "This task already has its encrypted reply; read it by polling");
+}
+
 const rpcPushSet: Rpc = async (p, label, version, ctx) => {
 	let taskId: string, cfg: Json;
 	if (p.pushNotificationConfig && typeof p.pushNotificationConfig === "object") { taskId = p.taskId; cfg = p.pushNotificationConfig; }
@@ -1431,11 +1440,7 @@ const rpcPushSet: Rpc = async (p, label, version, ctx) => {
 	const t = await ownedTask(ctx, taskId, label);
 	const c = { ...normPushCfg(cfg, version), _role: "task push config" };
 	t._push = [...t._push.filter((x: Json) => x.id !== c.id), c];
-	// Only the configs: an encrypted sender registers right after sending, while the recipient may already be
-	// marking the task working. Saving the whole task here would put back the state read above.
-	const saved = await ctx.DB.prepare("UPDATE tasks SET push_configs_json=?, updated_at=? WHERE id=? AND sealed_reply_json IS NULL")
-		.bind(JSON.stringify(t._push), A.nowIso(), t.id).run();
-	if (!changed(saved)) throw new RpcError(-32602, "This task already has its encrypted reply; read it by polling");
+	await savePushConfigs(ctx, t);
 	return pubCfg(t.id, c, version);
 };
 
@@ -1481,7 +1486,7 @@ const rpcPushDel: Rpc = async (p, label, version, ctx) => {
 	const kept = (t._push || []).filter((c: Json) => c.id !== id);
 	if (kept.length !== (t._push || []).length) {
 		t._push = kept;
-		if (!changed(await saveTaskStmt(ctx, t).run())) throw new RpcError(-32602, "Sealed replies are read by polling");
+		await savePushConfigs(ctx, t);
 	}
 	// Idempotent: a missing config on this peer's task is the same as a config already removed.
 	return version.startsWith("1") ? {} : null;
@@ -2888,6 +2893,9 @@ async function storeSealedReply(ctx: TenantContext, task: Json, input: Json): Pr
   if (!current?.sealed_reply_json || SealedKeys.canonical(JSON.parse(current.sealed_reply_json)) !== SealedKeys.canonical(JSON.parse(stored)))
    return error(409, "The task changed or already has a reply");
  }
+ // Registration can land while the reply is being checked. It is refused once the reply is stored, so this read is final.
+ const saved: Json = await ctx.DB.prepare("SELECT push_configs_json FROM tasks WHERE id=?").bind(task.id).first();
+ task._push = JSON.parse(saved?.push_configs_json || "[]");
  // delivery stays "poll-only": the ciphertext itself is never pushed. senderNotice says whether the sender asked to be told.
  return out(json({taskId:task.id, contextId:task.contextId, messageId:h.messageId, encrypted:true, delivery:"poll-only", senderNotice:!!task._push?.length}), fresh, h.messageId);
 }

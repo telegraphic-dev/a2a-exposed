@@ -280,6 +280,8 @@ export async function openRows(rows, o, { historical = false, markFailure = true
      out.push({ ...row, text: null, encryptedReply: true, next: `An encrypted answer is waiting. Open it with poll --to ${peer} ${taskId} --json (local MCP: poll_outbound).` });
      continue;
     }
+    // Any other text-free update on a sent task (the peer marked it working) is a state change, not a message.
+    if (row.kind === "outbound" && !row.text && !row.parts && !row.message && !row.artifacts) { out.push({ ...row, text: null, statusOnly: true }); continue; }
     // An event row without a message body is task metadata, not a message. With no text (the owner
     // marking a task working, a peer cancel) it carries nothing to refuse. An owner-side event with text
     // (a push status) is kept with its server-written text withheld for a pinned peer. Message rows and

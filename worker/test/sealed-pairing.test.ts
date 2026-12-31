@@ -310,10 +310,36 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
   assert.equal(refusedStale.isError,true);
   // The sender's own inbox asked to be told; nothing is announced before the answer is stored.
   assert.equal(mcpSent.structuredContent.replyNotice,"requested");
+  // Marking the task working reaches the sender as a text-free state change: no wake and no plaintext refusal.
+  const quiet=wakes.length;
+  assert.equal((await owner("bob",`/owner/tasks/${taskId}/working`,"POST",{})).status,200);assert.equal(wakes.length,quiet);
+  const progress=await cli("alice",["inbox","--all","--context",mcpContext,"--json"]);assert.equal(progress.code,0,progress.err+progress.out);
+  const progressRow=JSON.parse(progress.out).find((r:any)=>r.taskId===taskId);assert.equal(progressRow.state,"working");assert.equal(progressRow.text,null);assert.equal(progressRow.encryptedReply,undefined);
+  const progressMcp=await mcp("alice","inbox",{contextId:mcpContext,all:true});assert.ok(!progressMcp.isError,JSON.stringify(progressMcp));assert.equal(progressMcp.structuredContent.rows.find((r:any)=>r.taskId===taskId).eventOnly,true);
+  // Real plaintext in a stored update is still refused, in the CLI and in local MCP.
+  const goodUpdates=(await envs.alice.DB.prepare("SELECT updates_json FROM outbound WHERE task_id=?").bind(taskId).first()).updates_json;
+  await envs.alice.DB.prepare("UPDATE outbound SET updates_json=? WHERE task_id=?").bind(JSON.stringify([{receivedAt:new Date().toISOString(),payload:{kind:"task",id:taskId,contextId:mcpContext,status:{state:"working",message:{role:"agent",parts:[{kind:"text",text:"plaintext-update-fixture"}]}}}}]),taskId).run();
+  const plainUpdate=await cli("alice",["inbox","--all","--context",mcpContext,"--json"]);assert.equal(plainUpdate.code,1);assert.equal(plainUpdate.out.includes("plaintext-update-fixture"),false);
+  assert.equal(JSON.parse(plainUpdate.out).find((r:any)=>r.taskId===taskId).reason,"plaintext_from_pinned_peer");
+  const plainMcp=await mcp("alice","inbox",{contextId:mcpContext,all:true});assert.equal(plainMcp.isError,true);assert.equal(JSON.stringify(plainMcp).includes("plaintext-update-fixture"),false);
+  await envs.alice.DB.prepare("UPDATE outbound SET updates_json=? WHERE task_id=?").bind(goodUpdates,taskId).run();
+  // A registration that lands while the reply (0.3) or a working mark (1.0) is in flight is not lost.
+  const registeredConfigs=(await envs.bob.DB.prepare("SELECT push_configs_json FROM tasks WHERE id=?").bind(taskId).first()).push_configs_json;
+  await envs.bob.DB.prepare("UPDATE tasks SET push_configs_json='[]' WHERE id=?").bind(taskId).run();
+  const bobDb=envs.bob.DB;
+  let landed=false;
+  const land=async()=>{if(!landed){landed=true;await bobDb.prepare("UPDATE tasks SET push_configs_json=? WHERE id=?").bind(registeredConfigs,taskId).run();}};
+  envs.bob.DB=new Proxy(bobDb,{get(target,key){
+   if(key==="batch")return async(statements:any[])=>{if(proto==="1.0")await land();return target.batch(statements);};
+   if(key==="prepare")return(sql:string)=>{const st=target.prepare(sql);if(proto!=="0.3"||!sql.startsWith("UPDATE tasks SET sealed_reply_json"))return st;return{bind:(...args:any[])=>({run:async()=>{await land();return st.bind(...args).run();}})};};
+   const value=(target as any)[key];return typeof value==="function"?value.bind(target):value;
+  }});
+  if(proto==="1.0"){assert.equal((await owner("bob",`/owner/tasks/${taskId}/working`,"POST",{})).status,200);envs.bob.DB=bobDb;assert.ok(landed);}
   const counts=[pushes.length,wakes.length];
   if(proto==="0.3"){
    const stored=await cli("bob",["reply",taskId,"--sealed","--from",p.peer,"--request-message",requestId,"--stdin","--json"],true,replySecret);
    assert.equal(stored.code,0,stored.err);assert.equal(JSON.parse(stored.out).delivery,"poll-only");assert.equal(JSON.parse(stored.out).senderNotice,true);
+   envs.bob.DB=bobDb;assert.ok(landed);
   } else {
    const winner = await Promise.all([1,2].map(()=>mcp("bob","reply",{taskId,from:p.peer,requestMessageId:requestId,text:replySecret})));
    assert.equal(winner.filter(x=>!x.isError).length,1);
@@ -608,7 +634,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
  };
  assert.ok(wakes.length>0,"wake webhooks were exercised");
  assert.ok(wakes.some(w=>w.body.includes("[encrypted message]")),"encrypted wakes carry only the fixed preview");
- assert.equal(pushes.length,4,"per protocol: one encrypted push and one encrypted-answer notice");
+ assert.equal(pushes.filter(p=>p.url==="https://alice.example.com/push"&&p.body.includes("[encrypted answer]")).length,2,"one encrypted-answer notice per protocol");assert.equal(pushes.filter(p=>p.url.startsWith("https://push.example.net/")).length,2,"one encrypted push per protocol");
  console.log(`Side-channel evidence: ${wakes.length} wake webhooks, ${pushes.length} push deliveries, ${workerFetches.length-wakes.length-pushes.length} other Worker outbound requests, ${logs.length} log lines, ${cliRuns.length} command runs, ${privateTexts.length} encrypted fixture texts.`);
  scan("wake webhook bodies",JSON.stringify(wakes));scan("push delivery bodies and headers",JSON.stringify(pushes));scan("Worker outbound fetches",JSON.stringify(workerFetches));
  scan("Worker and test logs",logs.join("\n"));scan("fixture request bodies",JSON.stringify(records));
