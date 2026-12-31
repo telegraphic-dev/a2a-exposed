@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import * as C from "./config.mjs";
 import { CliError, ID_RE, checkId, fetchCard, httpJson, newId, pickEndpoint } from "./a2a.mjs";
-import { owner, peerToken } from "./commands.mjs";
+import { outboundPeerId, owner, peerToken } from "./commands.mjs";
 import { gate, sdk, openState, URI, encryptionDisabled, peerKeysChanged, archiveOnly, refuseArchiveOnly } from "./sealed-keys.mjs";
 import * as outbox from "./sealed-outbox.mjs";
 const fail = (message, code = "verification_failed") => { const error = new CliError(message); error.code = code; throw error; };
@@ -160,6 +160,8 @@ async function transmit({ api, url, protocol, token, envelope, b, o, record, emi
  const recover = `Do not send a new message. To reconcile, run send --to ${o.to} --recover ${b.messageId}: it re-submits the same encrypted message and ID, which the recipient inbox stores at most once. You can also ask the recipient's owner to check history for context ${b.contextId} and message ${b.messageId}. No plaintext fallback.`;
  const mark = changes => { const next = outbox.update(record, changes); if (next) record = next; return next; };
  const message = api.makeMessageCarrier(envelope, protocol);
+ // Snapshot the owner's pairing before the send, like ordinary sends, so the notice follows its wake policy.
+ const peerId = await outboundPeerId(o.to, C.loadPeers()[o.to].url);
  let response;
  try {
   response = await httpJson(url, { redirect: "error", maxResponseBytes: 1024 * 1024, body: { jsonrpc: "2.0", id: b.messageId, method: protocol === "1.0" ? "SendMessage" : "message/send", params: { message, configuration: protocol === "1.0" ? { returnImmediately: true, historyLength: 1 } : { blocking: false, historyLength: 1 } } }, headers: { authorization: `Bearer ${token}`, "A2A-Version": protocol, "A2A-Extensions": URI, ...(protocol === "0.3" ? { "X-A2A-Extensions": URI } : {}) } });
@@ -209,7 +211,7 @@ async function transmit({ api, url, protocol, token, envelope, b, o, record, emi
  } else console.error("warning: encrypted message delivered; sender history was not saved because A2A_BASE_URL / A2A_OWNER_TOKEN is missing. Do not resend.");
  try {
   const safeTask = { id: task.id, contextId: b.contextId, status: { state: taskState(task) }, sealed: envelope };
-  await owner("POST", "/owner/outbound", { taskId: task.id, contextId: b.contextId, peer: o.to, endpoint: url, protocol, task: safeTask, ...(noticeToken ? { pushToken: noticeToken } : {}) });
+  await owner("POST", "/owner/outbound", { taskId: task.id, contextId: b.contextId, peer: o.to, peerId, endpoint: url, protocol, task: safeTask, ...(noticeToken ? { pushToken: noticeToken } : {}) });
   outboundSaved = true;
  } catch { console.error("warning: encrypted message delivered; outbound tracking was not saved. Use poll --to ALIAS TASK_ID or history with the original context; do not resend."); }
  // Ask only after the own inbox knows the token, so even an immediate answer is recognised.

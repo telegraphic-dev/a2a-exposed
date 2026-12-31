@@ -17,6 +17,16 @@ export async function owner(method, path, body, timeout) {
 	return data;
 }
 
+/** The owner's own pairing ID for an alias at this address, so answers follow that pairing's wake policy. */
+export async function outboundPeerId(alias, base) {
+	if (!ownerConfigured()) return null;
+	try {
+		const rows = (await ownerTry("GET", "/owner/outbound-peers")).data;
+		if (Array.isArray(rows)) return rows.find(row => row.alias === alias && String(row.url).replace(/\/$/, "") === base.replace(/\/$/, ""))?.peerId || null;
+	} catch { /* Optional history cannot prevent a send. Legacy rows use defaults only. */ }
+	return null;
+}
+
 /** Owner API call that returns { status, data, headers } instead of dying, so callers can explain errors themselves. */
 export async function ownerTry(method, path, body, timeout) {
 	const base = baseUrl(), tok = C.get("A2A_OWNER_TOKEN");
@@ -537,13 +547,7 @@ export async function send(o) {
 		pushToken = randomToken(24);
 		conf[v1 ? "taskPushNotificationConfig" : "pushNotificationConfig"] = { url: baseUrl() + "/push", token: pushToken };
 	}
- let peerId = null;
- if (ownerConfigured()) {
-  try {
-   const rows = (await ownerTry("GET", "/owner/outbound-peers")).data;
-   if (Array.isArray(rows)) peerId = rows.find(row => row.alias === alias && String(row.url).replace(/\/$/, "") === base.replace(/\/$/, ""))?.peerId || null;
-  } catch { /* Optional history cannot prevent a send. Legacy rows use defaults only. */ }
- }
+ const peerId = await outboundPeerId(alias, base);
 	const res = await rpc(url, version, tok, "message/send", "SendMessage", { message: msg, configuration: conf }, { alias: C.loadPeers()[alias] ? alias : null, base });
 	// Preserve the peer's wire format after validating the ID used for tracking.
 	const obj = res && typeof res === "object" && ("task" in res || "message" in res) ? res.task || res.message : res;

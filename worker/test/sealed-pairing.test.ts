@@ -491,6 +491,20 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
    assert.ok(pushed[0].body.includes(envelope.recipient.ct),"the push carries the sealed envelope");
    assert.equal(pushed[0].body.includes(pushSecret),false,"push body excludes plaintext");
    assert.equal(JSON.stringify((await envs.bob.DB.prepare("SELECT * FROM history WHERE task_id=?").bind(pushTask).all()).results).includes(pushSecret),false,"push history row excludes plaintext");
+   // The owner's wake choice for this pairing also governs the notice: skip stays quiet, batch waits for the next wake.
+   const action=proto==="0.3"?"skip":"batch",policySecret="wake-policy-fixture-"+proto;privateTexts.push(policySecret);
+   assert.equal((await owner("alice","/owner/outbound-peers/bob","PUT",{url:"https://bob.example.com"})).status,200);
+   const pairing=(await (await owner("alice","/owner/outbound-peers")).json()).find((r:any)=>r.alias==="bob");
+   assert.equal((await owner("alice","/owner/wake/peers","PUT",{peerId:pairing.peerId,policy:{inbound:"wake",update:"wake",completed:action,attention:"wake",empty:"skip",ack:"skip"}})).status,200);
+   const chosen=await cli("alice",["send","--to","bob","--text",policySecret,"--json","--proto",proto]);assert.equal(chosen.code,0,chosen.err);
+   const chosenSent=JSON.parse(chosen.out);assert.equal(chosenSent.replyNotice,"requested");
+   const quietWakes=wakes.length;
+   const chosenReply=await cli("bob",["reply",chosenSent.taskId,"--sealed","--from",p.peer,"--request-message",chosenSent.messageId,"--stdin","--json"],true,policySecret);
+   assert.equal(chosenReply.code,0,chosenReply.err);assert.equal(JSON.parse(chosenReply.out).senderNotice,true);
+   assert.equal(wakes.length,quietWakes,`${action} sends no immediate wake`);
+   const batched=(await envs.alice.DB.prepare("SELECT peer_id FROM peer_wake_batch WHERE task_id=?").bind(chosenSent.taskId).all()).results;
+   assert.deepEqual(batched.map((r:any)=>r.peer_id),action==="batch"?[pairing.peerId]:[]);
+   assert.equal((await owner("alice","/owner/outbound-peers/bob","DELETE")).status,200);
    // An older recipient does not advertise notices: the send still succeeds and says to poll.
    hideNotice=true;
    try{const older=await cli("alice",["send","--to","bob","--push","--text","older-recipient-fixture","--json","--proto",proto]);assert.equal(older.code,0,older.err);assert.equal(JSON.parse(older.out).replyNotice,"peer-unsupported");privateTexts.push("older-recipient-fixture");}
@@ -634,7 +648,7 @@ test("two local CLIs pair, seal and locally open messages while both servers sto
  };
  assert.ok(wakes.length>0,"wake webhooks were exercised");
  assert.ok(wakes.some(w=>w.body.includes("[encrypted message]")),"encrypted wakes carry only the fixed preview");
- assert.equal(pushes.filter(p=>p.url==="https://alice.example.com/push"&&p.body.includes("[encrypted answer]")).length,2,"one encrypted-answer notice per protocol");assert.equal(pushes.filter(p=>p.url.startsWith("https://push.example.net/")).length,2,"one encrypted push per protocol");
+ assert.equal(pushes.filter(p=>p.url==="https://alice.example.com/push"&&p.body.includes("[encrypted answer]")).length,4,"one encrypted-answer notice per answered task");assert.equal(pushes.filter(p=>p.url.startsWith("https://push.example.net/")).length,2,"one encrypted push per protocol");
  console.log(`Side-channel evidence: ${wakes.length} wake webhooks, ${pushes.length} push deliveries, ${workerFetches.length-wakes.length-pushes.length} other Worker outbound requests, ${logs.length} log lines, ${cliRuns.length} command runs, ${privateTexts.length} encrypted fixture texts.`);
  scan("wake webhook bodies",JSON.stringify(wakes));scan("push delivery bodies and headers",JSON.stringify(pushes));scan("Worker outbound fetches",JSON.stringify(workerFetches));
  scan("Worker and test logs",logs.join("\n"));scan("fixture request bodies",JSON.stringify(records));

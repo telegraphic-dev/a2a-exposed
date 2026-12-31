@@ -378,7 +378,8 @@ After a confirmed delivery, `send` registers your inbox's `/push` address on the
 new task with the standard A2A push configuration call. When the recipient stores
 the encrypted reply, its Worker posts a notice there. The notice holds the task,
 context and message IDs, the state and the fixed text `[encrypted answer]`, never
-the ciphertext. Your inbox then wakes your agent under its normal wake rules, and
+the ciphertext. Your inbox then wakes your agent under its normal wake rules,
+including any wake policy you set for that alias at the same address, and
 the wake names the `poll --to ALIAS TASK_ID --json` command that opens the answer.
 
 `replyNotice` in the send result says what to expect:
