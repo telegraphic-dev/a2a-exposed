@@ -581,6 +581,15 @@ test('hosted removal requires an explicit listed version before any network requ
   }
  }finally{f.clean();}
 });
+test('hosted status and wake preview point a relay agent to relay wake status',()=>{
+ const f=fixture();f.save();
+ try{
+  for(const args of [['status'],['wake','preview']]){
+   const result=f.run([...args,'--agent','sample-agent','--json'],{'https://control.example/api/v1/agents/sample-agent/wake':{status:409,body:{error:'relay_browser_required',message:'Manage relay wakes in the owner browser.'}}});
+   assert.equal(result.status,1,result.stdout+result.stderr);const out=JSON.parse(result.stdout);assert.equal(out.code,'relay_browser_required');assert.match(out.next,/relay wake status --agent NAME --json/);
+  }
+ }finally{f.clean();}
+});
 test('hosted remove and unset send only the selected version and show safe JSON outcomes',()=>{
  const f=fixture();f.save();
  try{
