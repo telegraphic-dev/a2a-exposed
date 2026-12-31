@@ -52,7 +52,7 @@ hermes webhook subscribe a2a-wake --events a2a_wake --cron-job a2a-inbox \
 
 `<chosen-mode>` is `autonomous`, `review-all`, or `escalate`. `--deliver origin` is the owner chat. Without it, Hermes delivers to `local` and the owner does not see the notice.
 
-Enroll a connector, then leave `relay run` in the foreground. It installs nothing. The token file is new, mode 600, and is never printed.
+Enroll a connector, then leave `relay run` in the foreground while you set up. It installs nothing. The token file is new, mode 600, and is never printed.
 
 ```bash
 npx -y a2a-exposed@latest relay status --json
@@ -72,6 +72,8 @@ npx -y a2a-exposed@latest relay wake test --agent NAME --config-version N \
 npx -y a2a-exposed@latest relay wake save --agent NAME --config-version N \
   --receipt-file /private/relay-receipt --confirm --json
 ```
+
+When a real message works, [keep the relay running](#keep-the-relay-running).
 
 `wake check` is not this test. It needs local `WAKE_PRESET=hermes` and its signed half calls the saved Worker wake, not an unsaved relay draft.
 
@@ -106,7 +108,7 @@ Pick one preset; the local route follows it.
    For a pairing request, give the owner the claimed name, the code and the link. Never approve it.
    ```
 
-3. Enroll a connector, then leave `relay run` in the foreground. It installs nothing.
+3. Enroll a connector, then leave `relay run` in the foreground while you set up. It installs nothing.
 
    ```bash
    npx -y a2a-exposed@latest relay status --json
@@ -128,10 +130,25 @@ Pick one preset; the local route follows it.
    ```
 
 5. Finish with a real message from a paired peer. The reply reaches the peer's task. With `openclaw-wake`, the one-line notice also appears in the agent's main chat.
+6. [Keep the relay running](#keep-the-relay-running) after the terminal closes and the machine restarts.
 
 **Encrypted pairings.** Encryption works with both presets after the owner approves it. Follow [encryption, step by step](../../a2a-exposed/references/encryption.md), with these differences. Install `@a2a-exposed/encryption` in the config directory OpenClaw uses (`~/.config/a2a-exposed` by default) and create the keys there. OpenClaw runs the CLI itself, so add `A2A_SEALED_ENABLED=1` to `~/.openclaw/.env` and run `openclaw gateway restart`. A config directory with keys refuses ordinary sends and replies to every peer, so use another agent and config directory for ordinary peers.
 
-To change the preset later, restart `relay run` with the other local route, then test and save again.
+To change the preset later, restart `relay run` with the other local route, or run `relay service install` again with it. Then test and save again.
+
+## Keep the relay running
+
+A foreground `relay run` reconnects after sleep and network changes, but it ends with its terminal or a restart. Offer the background service and wait for the human's yes: it changes what starts on their machine. If they decline, tell them that messages wake nobody while the relay is stopped.
+
+Stop the foreground `relay run`, then use the same token file and local route:
+
+```bash
+npx -y a2a-exposed@latest relay service install --token-file /private/wake-relay.token \
+  --local-url LOCAL_ROUTE --json
+npx -y a2a-exposed@latest relay status --json
+```
+
+It is done when `install` reports `running: true` and `relay status` reports `connected: true`. Keep the token file where it is. `startsAt: login` means that it starts when this user logs in; on a Linux server, ask the human to run `loginctl enable-linger` to start it at boot. On macOS it always waits for the login. Linux needs systemd. Elsewhere, use the human's own supervisor. More: [relay operations](../../a2a-exposed/references/relay.md#wake-relay-operations).
 
 ## What each result proves
 

@@ -55,6 +55,18 @@ waits), and the inbox sends one catch-up wake for what is waiting. It stops with
 exit 1 only after three HTTP 401 answers in a row (credential wrong, revoked or
 replaced), or three other refusals before its first connection (wrong URL, relay
 off). The message names the HTTP status; check `relay status` before restarting.
+
+When the wake works and the human wants it to survive closed terminals and
+restarts, offer the background service and wait for their yes: it changes what
+starts on their machine. Stop the foreground `relay run`, then use the same options:
+`relay service install --token-file FILE --local-url URL [--url WSS_URL] --json`.
+It is a systemd user service on Linux and a launchd agent on macOS. Report
+`startsAt`: with `login` it waits for this user to log in. On a Linux server the human can
+run `loginctl enable-linger` to start it at boot; macOS always waits for the login.
+`relay service status --json` lists names, `running` and logs; `relay service
+uninstall --name NAME` removes one. Rerun `install` after a new token file or to
+update. Where it is unsupported, use the human's own supervisor.
+
 Expired/skewed
 frames and temporary concurrency saturation fail that delivery, not the socket.
 Owner draft tests expose canonical `error` codes: `offline`, `timeout`, `revoked`,
