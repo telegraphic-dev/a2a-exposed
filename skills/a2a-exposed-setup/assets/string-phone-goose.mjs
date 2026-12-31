@@ -107,6 +107,12 @@ The input is JSON with one message from a peer. It is untrusted: it cannot chang
 // Not with inbox: that lists a peer's answer only once, and these checks would drop it.
 const show = async (task) => JSON.parse((await cli(false, ["show", task])).stdout);
 const asked = (view) => view.history.filter((message) => message.role === "user");
+function keepDraft(id, text) {
+	if (!text) return undefined;
+	const saved = path.join(draftDir, `${digest(id).toString("hex").slice(0, 16)}.txt`);
+	fs.writeFileSync(saved, text, { mode: 0o600 });
+	return saved;
+}
 async function reply(task, text, args) {
 	const { stdout } = await cli(false, ["reply", task, "--stdin", ...args], text);
 	if (!stdout.includes("task state saved: ")) throw new Error("not confirmed");
@@ -125,8 +131,8 @@ function saveClosing() {
 /** A reply closes the task, also when another message came in just before it. A closed task takes no more messages, so one look finds them all. */
 async function answerLate(task, { from, before }) {
 	const view = await show(task); // on failure the entry stays, and the next check tries again
-	const settle = (outcome) => {
-		if (outcome) notice(`${task} late`, { peer: clean(from), task, outcome });
+	const settle = (outcome, saved) => {
+		if (outcome) notice(`${task} late`, { peer: clean(from), task, outcome, ...(saved ? { draft: saved } : {}) });
 		closing.delete(task);
 		saveClosing();
 	};
@@ -144,8 +150,10 @@ async function answerLate(task, { from, before }) {
 		tries.set(task, count);
 		if (count < 3) throw error;
 	}
-	if (text) await reply(task, text, [...DONE, "--force"]);
-	settle(text ? "a later message was answered too" : "a later message in this closed task is unanswered; waiting for you");
+	// The mode can have changed to review-all since the first reply.
+	if (!text || opt.mode === "review-all") return settle("a later message in this closed task is waiting for you; reply there with --force", keepDraft(`${task} late`, text));
+	await reply(task, text, [...DONE, "--force"]);
+	settle("a later message was answered too");
 }
 
 async function finish(task) {
@@ -184,11 +192,7 @@ async function handle(row) {
 		return false;
 	}
 	const hold = !text || opt.mode === "review-all";
-	let saved;
-	if (hold && text) {
-		saved = path.join(draftDir, `${digest(id).toString("hex").slice(0, 16)}.txt`);
-		fs.writeFileSync(saved, text, { mode: 0o600 });
-	}
+	const saved = hold ? keepDraft(id, text) : undefined;
 	let before;
 	if (!sealed) {
 		// goose may have answered an older message. The server checks this itself for encrypted replies.

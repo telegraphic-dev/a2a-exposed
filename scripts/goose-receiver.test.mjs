@@ -173,15 +173,20 @@ test("a message that arrives just before the goose receiver's reply is answered 
 	assert.deepEqual(s.notices().filter((n) => /later message/.test(n.outcome)).map((n) => [n.task, /answered too/.test(n.outcome)]), [["t1", true], ["t2", false]]);
 });
 
-test("a goose receiver that stops right after its reply still answers the later message", async (t) => {
+for (const mode of ["autonomous", "review-all"]) test(`a goose receiver that stops right after its reply still handles the later message (${mode})`, async (t) => {
 	const s = setup(t);
 	fs.writeFileSync(path.join(s.dir, "bin", "late-t1"), "wait");
 	fs.writeFileSync(path.join(s.dir, "bin", "stop-after-reply"), "");
 	s.inbox([row("t1", "hello")]);
 	await (await s.start("--mode", "autonomous")).exited;
 	assert.equal(s.replies().length, 1);
-	await s.start("--mode", "autonomous");
-	await until(() => s.notices().some((n) => /answered too/.test(n.outcome)));
-	assert.deepEqual(s.replies().map((r) => r.input), ["answer to hello", "answer to wait"]);
-	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.dir, "closing.json"), "utf8")), []);
+	await s.start("--mode", mode);
+	const late = () => s.notices().find((n) => /later message/.test(n.outcome));
+	await until(late);
+	if (mode === "autonomous") assert.deepEqual(s.replies().map((r) => r.input), ["answer to hello", "answer to wait"]);
+	else {
+		assert.equal(s.replies().length, 1, "the owner approves first");
+		assert.equal(fs.readFileSync(late().draft, "utf8"), "answer to wait");
+	}
+	await until(() => fs.readFileSync(path.join(s.dir, "closing.json"), "utf8") === "[]");
 });
