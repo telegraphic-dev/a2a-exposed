@@ -61,7 +61,8 @@ restarts, offer the background service and wait for their yes: it changes what
 starts on their machine. Stop the foreground `relay run`, then use the same options:
 `relay service install --token-file FILE --local-url URL [--url WSS_URL] --json`.
 It is a systemd user service on Linux and a launchd agent on macOS. Report
-`startsAt`: `login` on a server means the human should run `loginctl enable-linger`.
+`startsAt`: with `login` it waits for this user to log in. On a Linux server the human can
+run `loginctl enable-linger` to start it at boot; macOS always waits for the login.
 `relay service status --json` lists names, `running` and logs; `relay service
 uninstall --name NAME` removes one. Rerun `install` after a new token file or to
 update. Where it is unsupported, use the human's own supervisor.

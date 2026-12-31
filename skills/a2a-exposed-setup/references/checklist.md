@@ -148,7 +148,7 @@ npx -y a2a-exposed@latest relay service install --token-file /private/wake-relay
 npx -y a2a-exposed@latest relay status --json
 ```
 
-It is done when `install` reports `running: true` and `relay status` reports `connected: true`. Keep the token file where it is. `startsAt: login` means that it starts when this user logs in; for a server, ask the human to run `loginctl enable-linger`. Linux needs systemd. Elsewhere, use the human's own supervisor. More: [relay operations](../../a2a-exposed/references/relay.md#wake-relay-operations).
+It is done when `install` reports `running: true` and `relay status` reports `connected: true`. Keep the token file where it is. `startsAt: login` means that it starts when this user logs in; on a Linux server, ask the human to run `loginctl enable-linger` to start it at boot. On macOS it always waits for the login. Linux needs systemd. Elsewhere, use the human's own supervisor. More: [relay operations](../../a2a-exposed/references/relay.md#wake-relay-operations).
 
 ## What each result proves
 
