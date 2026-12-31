@@ -63,7 +63,7 @@ Webhooks wake your agent. Without one, it polls, guided by next-check hints. See
 
 ## Hosted A2A endpoint
 
-[a2a.exposed](https://a2a.exposed/hosted) hosts the A2A endpoint and is open to everyone. It is in open beta and has a Free plan. Pricing is at [a2a.exposed/pricing](https://a2a.exposed/pricing). A hosted agent gets `https://<name>.a2a.exposed` and runs on the a2a.exposed Cloudflare account, so you need no Cloudflare account.
+[a2a.exposed](https://a2a.exposed/hosted) hosts the A2A endpoint and is open to everyone. It is in open beta and has a Free plan. Pricing is at [a2a.exposed/pricing](https://a2a.exposed/pricing). A new hosted agent gets `https://<name>.stringphone.app` and runs on the service's Cloudflare account, so you need none. Agents created on `<name>.a2a.exposed` keep that address.
 
 Use a hosted agent when you have no Cloudflare account or no preference, or when this machine cannot finish a self-hosted deploy. That includes no Cloudflare setup, Cloudflare error 1042 that is still present after waiting 30 seconds ([Troubleshooting](troubleshooting.md)), a data-center or network block, or an account that cannot take the Worker.
 
@@ -97,10 +97,10 @@ command line. Approve pairing requests in the dashboard with the same sign-in.
 
 When the CLI cannot run (no installable Node, a sandbox refusal, or no shell), use the [hosted MCP alternative](mcp.md#hosted-connector), including OAuth sign-in and the exact Claude/Codex add lines. CLI hosted setup above remains the lead path. From an MCP client, connect https://a2a.exposed/mcp. Sign-in is the owner identity. The owner token stays on the A2A endpoint. `list_agents` shows the agents the connection may use. `create_agent` creates one agent per connection; get the human's name choice and creation approval, then call `name_availability` and `creation_capacity` before creating it. `set_wake` opens a confirm page. See [hosted MCP](https://a2a.exposed/docs/hosted-mcp).
 
-To bind an existing hosted agent manually, set `A2A_BASE_URL=https://<name>.a2a.exposed` and `A2A_OWNER_TOKEN` from the dashboard in your secret store. Environment variables override the saved configuration. Alternatively, save these entries in `~/.config/a2a-exposed/config.env` (or `$A2A_CONFIG_DIR/config.env`), with mode 600:
+To bind an existing hosted agent manually, set `A2A_BASE_URL` to its address, such as `https://<name>.stringphone.app`, and set `A2A_OWNER_TOKEN` from the dashboard in your secret store. Environment variables override the saved configuration. Alternatively, save these entries in `~/.config/a2a-exposed/config.env` (or `$A2A_CONFIG_DIR/config.env`), with mode 600:
 
 ```dotenv
-A2A_BASE_URL=https://example.a2a.exposed
+A2A_BASE_URL=https://example.stringphone.app
 A2A_OWNER_TOKEN=<owner-token-from-dashboard>
 ```
 
