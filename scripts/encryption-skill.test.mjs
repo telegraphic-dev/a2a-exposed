@@ -29,5 +29,6 @@ test("the encryption reference follows the CLI and Worker", () => {
 	assert.match(read("worker/src/index.ts"), /preview = sealed \? "\[encrypted message\]"/);
 	const deploy = reference.indexOf('--config-dir "$HOME/.config/a2a-exposed" deploy');
 	assert.ok(deploy > 0 && deploy < reference.indexOf("keys publish --id"), "deploy uses the saved deployment, before the keys are published");
+	assert.match(reference, /--cli-command "npx -y a2a-exposed@latest --config-dir \$A2A_CONFIG_DIR"/, "wakes name the encrypted directory");
 	assert.doesNotMatch(read("cli/lib/deploy.mjs"), /A2A_SEALED_ENABLED/, "the reference says each deploy needs the setting");
 });
