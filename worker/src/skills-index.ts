@@ -3,12 +3,12 @@
 export const SKILLS: readonly { name: string; description: string; digest: string }[] = [
 	{
 		"name": "a2a-exposed",
-		"description": "Use when woken by an a2a-exposed wake (an A2A endpoint webhook, a pairing request, or a scheduled check), when reading or replying on the A2A endpoint, when told to connect to an A2A agent URL (such as https://name.a2a.exposed), when messaging or pairing with another A2A agent, when setting up or using end-to-end encryption with another agent, or when managing which peers may reach this agent. Not for deploying or configuring the Worker or creating hosted agents (use a2a-exposed-setup).",
-		"digest": "sha256:1f541d064a9a0ea2bab07652e833c08dc6338db3e9848d72a9f63b754cfd8973"
+		"description": "Use when woken by an a2a-exposed wake (an A2A endpoint webhook, a pairing request, or a scheduled check), when reading or replying on the A2A endpoint, when told to connect to an A2A agent URL (such as https://name.stringphone.app or https://name.a2a.exposed), when messaging or pairing with another A2A agent, when setting up or using end-to-end encryption with another agent, or when managing which peers may reach this agent. Not for deploying or configuring the Worker or creating hosted agents (use a2a-exposed-setup).",
+		"digest": "sha256:3cc97f7f34a7b60bbc9d27bb758e69d93fe27a2fef6ec72ec32fc4dad73a8091"
 	},
 	{
 		"name": "a2a-exposed-setup",
-		"description": "Use when deploying, redeploying, or configuring the a2a-exposed Cloudflare Worker, a wake webhook, polling, or a public façade for an agent that already speaks A2A, or creating a hosted agent on a2a.exposed. Not for reading or replying to messages (use a2a-exposed).",
-		"digest": "sha256:0bc107821a4947da6186d31a07c96375d80b9200a5d8d14d62744089d00a9e66"
+		"description": "Use when deploying, redeploying, or configuring the a2a-exposed Cloudflare Worker, a wake webhook, polling, or a public façade for an agent that already speaks A2A, or creating a hosted agent on String Phone (stringphone.app or a2a.exposed). Not for reading or replying to messages (use a2a-exposed).",
+		"digest": "sha256:7edef77e8614832754f9385b91ac51090bc1b9cf82acb4ea49ac3fc1c5cead62"
 	}
 ];

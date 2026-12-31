@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "../lib/config.mjs";
 import { setupSession } from "../lib/hosted.mjs";
+import { deviceLogin } from "../lib/account.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const grant = "a2asg_" + "a".repeat(64), owner = "a2aot_" + "x".repeat(43);
@@ -147,6 +149,98 @@ test("scoped approval saves only the setup grant and never prints credentials", 
 		assert.match(r.stderr, /Permissions: agents:create, agents:owner-token, wake:write, wake:test/);
 		assert.ok(!r.stdout.includes(grant) && !r.stderr.includes(grant));
 		assert.ok(!r.stdout.includes("private-device") && !r.stderr.includes("private-device"));
+	} finally { f.clean(); }
+});
+
+const pendingFile = (f, machine, scope, origin = "https://control.example") =>
+	path.join(f.dir, "config", `hosted-login-${crypto.createHash("sha256").update(JSON.stringify([origin, scope, machine])).digest("hex")}.json`);
+
+test("a stopped scoped login collects its approval when the same command runs again", () => {
+	const f = fixture();
+	const code = (device, user) => ({ status: 200, body: { device_code: device, user_code: user, verification_uri_complete: `https://control.example/app/device?user_code=${user}`, expires_in: 600, interval: 1 } });
+	const login = (extra = [], machine = "workstation") => ["login", "--control-url", "https://control.example", "--machine", machine, "--scopes", "agents:create wake:write", "--json", ...extra];
+	const pending = { "https://control.example/api/auth/device/token": { status: 400, body: { error: "authorization_pending" } } };
+	const file = pendingFile(f, "workstation", "agents:create wake:write"), laptop = pendingFile(f, "laptop", "agents:create wake:write"), log = path.join(f.dir, "log");
+	const starts = () => fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse).filter((c) => c.url.endsWith("/device/code")).length;
+	const run = (args, replies) => f.run(args, replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log });
+	try {
+		const first = run(login(["--no-wait"]), { ...pending, "https://control.example/api/auth/device/code": code("private-one", "ABCD2345") });
+		assert.equal(first.status, 0, first.stderr + first.stdout);
+		const shown = JSON.parse(first.stdout);
+		assert.equal(shown.code, "authorization_pending"); assert.equal(shown.user_code, "ABCD2345");
+		assert.equal(shown.verification_uri_complete, "https://control.example/app/device?user_code=ABCD2345");
+		assert.deepEqual(shown.scopes, ["agents:create", "wake:write"]); assert.ok(shown.expires_in > 500 && shown.expires_in <= 600);
+		assert.ok(!(first.stdout + first.stderr).includes("private-one"));
+		assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+		// Still pending: the same code, not a new one.
+		const again = run(login(["--no-wait"]), { ...pending, "https://control.example/api/auth/device/code": code("private-two", "WXYZ6789") });
+		assert.equal(JSON.parse(again.stdout).user_code, "ABCD2345"); assert.equal(starts(), 1);
+		// A different request never takes over the code.
+		const other = run(login(["--no-wait"], "laptop"), { ...pending, "https://control.example/api/auth/device/code": code("private-two", "WXYZ6789") });
+		assert.equal(JSON.parse(other.stdout).user_code, "WXYZ6789"); assert.equal(starts(), 2);
+		const done = run(login([], "laptop"), { "https://control.example/api/auth/device/token": { status: 200, body: { access_token: grant, scope: "agents:create wake:write" } } });
+		assert.equal(done.status, 0, done.stderr + done.stdout);
+		assert.equal(JSON.parse(done.stdout).code, "approved"); assert.equal(starts(), 2);
+		assert.equal(JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").at(-1)).url, "https://control.example/api/auth/device/token");
+		assert.equal(JSON.parse(JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").at(-1)).body).device_code, "private-two");
+		assert.equal(parseEnv(fs.readFileSync(f.config, "utf8")).HOSTED_SETUP_TOKEN, grant);
+		assert.equal(fs.existsSync(laptop), false);
+		// The first login still has its own code, and collects its own approval.
+		const kept = run(login(["--no-wait"]), { ...pending, "https://control.example/api/auth/device/code": code("private-three", "MNPQ2345") });
+		assert.equal(JSON.parse(kept.stdout).user_code, "ABCD2345"); assert.equal(starts(), 2);
+		const firstGrant = `a2asg_${"e".repeat(64)}`;
+		const resumed = run(login(), { "https://control.example/api/auth/device/token": { status: 200, body: { access_token: firstGrant, scope: "agents:create wake:write" } } });
+		assert.equal(JSON.parse(resumed.stdout).code, "approved", resumed.stderr); assert.equal(starts(), 2);
+		assert.equal(JSON.parse(JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").at(-1)).body).device_code, "private-one");
+		const saved = parseEnv(fs.readFileSync(f.config, "utf8"));
+		assert.equal(saved.HOSTED_SETUP_TOKEN, firstGrant); assert.equal(saved.HOSTED_SETUP_MACHINE, "workstation");
+		assert.equal(fs.existsSync(file), false);
+	} finally { f.clean(); }
+});
+
+test("account sign-in refuses --no-wait instead of waiting", () => {
+	const f = fixture(), log = path.join(f.dir, "log"); fs.writeFileSync(log, "");
+	try {
+		const r = f.run(["login", "--control-url", "https://control.example", "--no-wait"], {}, { A2A_TEST_FETCH_LOG: log });
+		assert.equal(r.status, 1); assert.match(r.stderr, /--machine NAME and --scopes SCOPES/); assert.equal(fs.readFileSync(log, "utf8"), "");
+	} finally { f.clean(); }
+});
+
+test("a denied, used or locally expired saved code is dropped", () => {
+	const f = fixture(), file = pendingFile(f, "workstation", "wake:write"), log = path.join(f.dir, "log");
+	const args = ["login", "--control-url", "https://control.example", "--machine", "workstation", "--scopes", "wake:write", "--no-wait", "--json"];
+	const saved = { origin: "https://control.example", scope: "wake:write", machine: "workstation", device_code: "private-old", user_code: "ABCD2345", verification_uri_complete: "https://control.example/app/device?user_code=ABCD2345", interval: 1, expires_ms: Date.now() + 60_000 };
+	const fresh = { "https://control.example/api/auth/device/code": { status: 200, body: { device_code: "private-new", user_code: "WXYZ6789", verification_uri_complete: "https://control.example/app/device?user_code=WXYZ6789", expires_in: 600, interval: 1 } } };
+	const answer = (status, error) => ({ ...fresh, "https://control.example/api/auth/device/token": { status, body: { error } } });
+	const run = (value, replies) => { fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 }); fs.writeFileSync(log, ""); return f.run(args, replies, { A2A_POLL_SCALE: "0.001", A2A_TEST_FETCH_LOG: log }); };
+	try {
+		const denied = run(saved, answer(400, "access_denied"));
+		assert.equal(denied.status, 1); assert.match(denied.stdout, /"code":"login_failed","next":"sign-in was denied"/); assert.equal(fs.existsSync(file), false);
+		for (const error of ["expired_token", "invalid_grant"]) {
+			const r = run(saved, answer(400, error));
+			assert.equal(JSON.parse(r.stdout).user_code, "WXYZ6789", error);
+		}
+		const expired = run({ ...saved, expires_ms: Date.now() - 1 }, answer(400, "authorization_pending"));
+		assert.equal(JSON.parse(expired.stdout).user_code, "WXYZ6789");
+		assert.ok(!fs.readFileSync(log, "utf8").includes("private-old"));
+		// A temporary failure keeps the code for the next run.
+		for (const [status, error] of [[503, "unavailable"], [429, "rate_limited"], [408, undefined], [400, owner]]) {
+			const failed = run(saved, answer(status, error));
+			assert.equal(failed.status, 1); assert.match(failed.stderr + failed.stdout, /continue with the same code/); assert.ok(!(failed.stderr + failed.stdout).includes(owner));
+			assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).device_code, "private-old");
+		}
+		// The next run keeps the slower pace that the service asked for.
+		const slowed = run(saved, answer(400, "slow_down"));
+		assert.equal(JSON.parse(slowed.stdout).user_code, "ABCD2345");
+		const kept = JSON.parse(fs.readFileSync(file, "utf8"));
+		assert.equal(kept.interval, 6); assert.ok(kept.next_poll_ms > Date.now() + 3000);
+		// An approved credential that cannot be saved never promises the same code.
+		fs.mkdirSync(f.config);
+		const unsaved = run(saved, { ...fresh, "https://control.example/api/auth/device/token": { status: 200, body: { access_token: grant, scope: "wake:write" } } });
+		fs.rmdirSync(f.config);
+		assert.equal(unsaved.status, 1); assert.match(unsaved.stdout, /its code is not saved.*config directory is writable/); assert.ok(!(unsaved.stdout + unsaved.stderr).includes(grant));
+		// A tampered link is refused.
+		assert.equal(run({ ...saved, verification_uri_complete: "https://other.example/app/device" }, answer(400, "authorization_pending")).status, 1);
 	} finally { f.clean(); }
 });
 
@@ -899,4 +993,16 @@ test("a hosted config refuses init --rotate-owner-token and points to the dashbo
 		assert.equal(fs.readFileSync(f.config, "utf8"), before);
 		assert.ok(!(r.stdout + r.stderr).includes(owner));
 	} finally { f.clean(); }
+});
+
+test("a resumed code waits for its next allowed poll", async () => {
+	const now = Date.now(), waits = [], saves = [];
+	const stored = { origin: "https://control.example", scope: "wake:write", machine: "workstation", device_code: "private-old", user_code: "ABCD2345", verification_uri_complete: "https://control.example/app/device?user_code=ABCD2345", interval: 10, expires_ms: now + 60_000, next_poll_ms: now + 8000 };
+	const result = await deviceLogin({
+		controlUrl: stored.origin, scope: stored.scope, machine: stored.machine, wait: false, write: () => {},
+		pending: { load: () => stored, save: (value) => saves.push({ ...value }) }, sleep: async (ms) => { waits.push(ms); },
+		fetchImpl: async () => Response.json({ error: "authorization_pending" }, { status: 400 }),
+	});
+	assert.equal(result.pending, true); assert.equal(waits.length, 1); assert.ok(waits[0] > 6000 && waits[0] <= 8000);
+	assert.ok(saves.at(-1).next_poll_ms >= now + 10_000);
 });
