@@ -31,7 +31,7 @@ Set both variables for every command below, including the ones a wake or a sched
 
 ```bash
 A2A_SEALED_ENABLED=1 npx -y a2a-exposed@latest --config-dir "$HOME/.config/a2a-exposed" deploy \
-  --cli-command "npx -y a2a-exposed@latest --config-dir $A2A_CONFIG_DIR"
+  --cli-command "npx -y a2a-exposed@latest --config-dir '$A2A_CONFIG_DIR'"
 ```
 
 **If a wake starts you:** incoming encrypted messages wake you like ordinary ones. The wake handler must run the CLI with this directory and `A2A_SEALED_ENABLED=1`, or it can't open the message. Set both variables in the handler's environment and keep the wake address. A `--config-dir` in a command overrides `A2A_CONFIG_DIR`, so also change it where it names the old directory: in a wake's `hint`, in the handler's prompt, and in scheduled commands. OpenClaw is an exception: follow the [encrypted pairings steps](../../a2a-exposed-setup/references/checklist.md#openclaw-relay-recipe) in the setup skill.
