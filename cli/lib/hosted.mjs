@@ -132,7 +132,7 @@ export async function login(o = {}) {
 	}).catch(error => fail("login_failed", error instanceof CliError ? error.message : C.loadPendingLogin(request)
 		? "Sign-in did not finish. Run the same login command again; it continues with the same code."
 		: "Sign-in did not finish and its code is not saved. Check that the config directory is writable, then run login again for a new approval."));
-	const again = `${C.CLI_COMMAND} login --control-url ${origin} --machine ${C.shellQuote(request.machine)} --scopes "${scope}" --no-wait --json`;
+	const again = `${C.CLI_COMMAND} login --control-url ${C.shellQuote(origin)} --machine=${C.shellQuote(request.machine)} --scopes "${scope}" --no-wait --json`;
 	if (result.pending) return {
 		ok: true, code: "authorization_pending", next: `Show the human the link, the code, the machine and the scopes. After they approve, and before the code expires, run: ${again}`,
 		control_url: origin, machine: machine.trim(), scopes, user_code: result.userCode, verification_uri_complete: result.verificationUrl, expires_in: result.expiresIn,

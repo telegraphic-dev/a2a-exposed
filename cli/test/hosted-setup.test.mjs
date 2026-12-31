@@ -171,7 +171,7 @@ test("a stopped scoped login collects its approval when the same command runs ag
 		assert.equal(shown.verification_uri_complete, "https://control.example/app/device?user_code=ABCD2345");
 		assert.deepEqual(shown.scopes, ["agents:create", "wake:write"]); assert.ok(shown.expires_in > 500 && shown.expires_in <= 600);
 		assert.ok(!(first.stdout + first.stderr).includes("private-one"));
-		assert.ok(shown.next.includes('login --control-url https://control.example --machine workstation --scopes "agents:create wake:write" --no-wait --json'), shown.next);
+		assert.ok(shown.next.includes('login --control-url https://control.example --machine=workstation --scopes "agents:create wake:write" --no-wait --json'), shown.next);
 		assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 		// Still pending: the same code, not a new one.
 		const again = run(login(["--no-wait"]), { ...pending, "https://control.example/api/auth/device/code": code("private-two", "WXYZ6789") });
@@ -225,6 +225,21 @@ test("a login repeated without --control-url finishes the one that waits for its
 			assert.equal(run().control_url, "https://a2a.exposed");
 			assert.ok(!fs.readFileSync(log, "utf8").includes("private-one"));
 		}
+	} finally { f.clean(); }
+});
+
+test("the command to repeat a login is safe to paste into a shell", () => {
+	const f = fixture(), origin = "https://$(id).example.com", machine = "-it's a vm";
+	const r = f.run(["login", "--control-url", origin, `--machine=${machine}`, "--scopes", "wake:write", "--no-wait", "--json"], {
+		[`${origin}/api/v1/setup/capabilities`]: { status: 200, body: capabilities },
+		[`${origin}/api/auth/device/code`]: { status: 200, body: { device_code: "private-one", user_code: "ABCD2345", verification_uri_complete: `${origin}/app/device?user_code=ABCD2345`, expires_in: 600, interval: 1 } },
+		[`${origin}/api/auth/device/token`]: { status: 400, body: { error: "authorization_pending" } },
+	}, { A2A_POLL_SCALE: "0.001" });
+	try {
+		assert.equal(r.status, 0, r.stderr + r.stdout);
+		const command = JSON.parse(r.stdout).next.match(/ login (--control-url .*)$/)[1];
+		const words = spawnSync("sh", ["-c", `printf '%s\\n' ${command}`], { encoding: "utf8" }).stdout.trimEnd().split("\n");
+		assert.deepEqual(words, ["--control-url", origin, `--machine=${machine}`, "--scopes", "wake:write", "--no-wait", "--json"]);
 	} finally { f.clean(); }
 });
 
