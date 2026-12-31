@@ -120,15 +120,26 @@ export function saveConfig(updates) {
 	cache = cur;
 }
 
-/** Unfinished hosted setup approval. It holds the device code, so it is private like config.env and never printed. */
-const PENDING_LOGIN_FILE = path.join(CONFIG_DIR, "hosted-login.json");
-export function loadPendingLogin() {
-	try { return JSON.parse(fs.readFileSync(PENDING_LOGIN_FILE, "utf8")) || null; } catch { return null; }
-}
+/**
+ * Unfinished hosted setup approvals, one file per request (origin, scope, machine), so that starting another login
+ * keeps the first one's code. They hold device codes, so they are private like config.env and never printed.
+ */
+const PENDING_LOGIN = /^hosted-login-[a-f0-9]{64}\.json$/;
+const pendingLoginFile = ({ origin, scope, machine }) =>
+	path.join(CONFIG_DIR, `hosted-login-${crypto.createHash("sha256").update(JSON.stringify([origin, scope, machine])).digest("hex")}.json`);
+const readPendingLogin = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")) || null; } catch { return null; } };
 
-export function savePendingLogin(pending) {
-	if (pending) writePrivate(PENDING_LOGIN_FILE, JSON.stringify(pending) + "\n");
-	else fs.rmSync(PENDING_LOGIN_FILE, { force: true });
+export const loadPendingLogin = (request) => readPendingLogin(pendingLoginFile(request));
+
+/** Save the approval of one request, or drop it when `pending` is null. Expired ones of other requests are removed. */
+export function savePendingLogin(request, pending) {
+	const file = pendingLoginFile(request);
+	if (!pending) return fs.rmSync(file, { force: true });
+	writePrivate(file, JSON.stringify(pending) + "\n");
+	for (const name of fs.readdirSync(CONFIG_DIR)) {
+		const other = path.join(CONFIG_DIR, name);
+		if (PENDING_LOGIN.test(name) && other !== file && !(readPendingLogin(other)?.expires_ms > Date.now())) fs.rmSync(other, { force: true });
+	}
 }
 
 export function loadPeers() {
