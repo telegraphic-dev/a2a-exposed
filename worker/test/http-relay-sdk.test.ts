@@ -44,7 +44,9 @@ for (const legacy of [false, true]) test(`official A2A SDK 1.3 / protocol ${lega
 			const req = new Request(input, init); const url = new URL(req.url);
 			assert.equal(url.origin, publicOrigin, "SDK must use the rewritten public endpoint, not the receiver");
 			const headers = new Headers(req.headers); headers.set("x-a2a-relay-authorization", `Bearer ${ingress}`);
-			return fetch(new Request(new URL(url.pathname + url.search, local), { method: req.method, headers, body: req.body, signal: req.signal, duplex: "half" } as RequestInit));
+			// Not a signal derived through a temporary Request: garbage collection can drop it before the abort.
+			const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+			return fetch(new URL(url.pathname + url.search, local), { method: req.method, headers, body: req.body, signal, duplex: "half" } as RequestInit);
 		};
 		const receipts = await exerciseSDK({ base: publicOrigin + "/relay/a2a", fetchImpl: publicFetch, fixture, versions: [legacy], onStep: (step: string) => t.diagnostic(step) });
 		assert.equal(receipts.length, 1);
