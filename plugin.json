@@ -26,9 +26,9 @@
         "category": "Developer Tools",
         "websiteURL": "https://github.com/telegraphic-dev/a2a-exposed",
         "defaultPrompt": [
-          "Deploy an a2a-exposed Worker for this agent.",
-          "Handle an a2a-exposed wake or an A2A endpoint check.",
-          "Connect this agent to another A2A peer."
+          "Set up an A2A address for this agent, then help me send it a first message from the playground.",
+          "Check this agent's A2A inbox and help me reply.",
+          "Connect this agent to another A2A agent."
         ]
       },
       "onboardingSkill": "./skills/a2a-exposed-setup/SKILL.md"
