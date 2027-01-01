@@ -65,7 +65,9 @@ export async function exerciseSDK({ base, fetchImpl = fetch, fixture, versions =
   const receipts = [];
   for (const legacy of versions) {
     const version = legacy ? '0.3' : '1.0';
-    const wrap = secret => async (input, init) => { const req = new Request(input, init); const headers = new Headers(req.headers); headers.set('authorization', `Bearer ${secret}`); return fetchImpl(new Request(req, { headers })); };
+    const wrap = secret => async (input, init) => { const req = new Request(input, init); const headers = new Headers(req.headers); headers.set('authorization', `Bearer ${secret}`); // Pass the caller's own signal on: one derived through a temporary Request is lost when that Request is collected.
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      return fetchImpl(new Request(req, { headers }), signal ? { signal } : undefined); };
     const make = async secret => {
       const customFetch = wrap(secret);
       return new ClientFactory({ transports: [new JsonRpcTransportFactory({ fetchImpl: customFetch, legacyCompat: { enabled: true } })], cardResolver: new DefaultAgentCardResolver({ fetchImpl: customFetch, legacyCompat: { enabled: true } }) }).createFromUrl(base + '/.well-known/' + (legacy ? 'agent.json' : 'agent-card.json'), '');
